@@ -228,12 +228,12 @@ private final class KaraokeLyricUIView: UIView {
 
     private func startDisplayLink() {
         guard displayLink == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(step))
+        let link = CADisplayLink(target: self, selector: #selector(step(_:)))
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
 
-    @objc private func step() {
+    @objc private func step(_ displayLink: CADisplayLink) {
         guard player?.isPlaying == true else { return }
         setNeedsDisplay()
     }
