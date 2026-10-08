@@ -4,6 +4,7 @@ options:
   deploymentTarget:
     iOS: "17.0"
   xcodeVersion: "15.0"
+  objectVersion: 56
   createIntermediateGroups: true
 settings:
   base:
