@@ -21,6 +21,10 @@ struct NowPlayingView: View {
 
     var body: some View {
         ZStack {
+            background
+                .offset(y: activePanel == .none ? max(0, dragOffset) : 0)
+                .compositingGroup()
+
             VStack(spacing: 0) {
                 if activePanel == .none {
                     standardHeader
@@ -40,10 +44,8 @@ struct NowPlayingView: View {
                 bottomChrome
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                background
-            }
             .offset(y: activePanel == .none ? max(0, dragOffset) : 0)
+            .geometryGroup()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)

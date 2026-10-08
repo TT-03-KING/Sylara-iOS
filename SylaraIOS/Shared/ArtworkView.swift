@@ -93,7 +93,8 @@ struct ArtworkView: View {
         GeometryReader { geometry in
             ZStack {
                 placeholder
-                if let image = ArtworkImageCache.shared.image(for: song) {
+                if let song,
+                   let image = ArtworkImageCache.shared.image(for: song) {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
