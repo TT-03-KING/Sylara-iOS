@@ -40,7 +40,6 @@ enum MediaLibraryService {
 
     static func fetchSongs() async -> [ImportedSongCandidate] {
         let query = MPMediaQuery.songs()
-        query.groupingType = .song
         let items = query.items ?? []
         var candidates: [ImportedSongCandidate] = []
         candidates.reserveCapacity(items.count)

@@ -57,7 +57,7 @@ struct SettingsView: View {
         @Bindable var settings = model
 
         return Section("外观") {
-            Picker("主题", selection: settings.appearance) {
+            Picker("主题", selection: $settings.appearance) {
                 ForEach(AppAppearance.allCases) { appearance in
                     Text(appearance.title).tag(appearance)
                 }
@@ -69,13 +69,13 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     ForEach(AccentColorChoice.allCases) { choice in
                         Button {
-                            settings.wrappedValue.accentColor = choice
+                            settings.accentColor = choice
                         } label: {
                             Circle()
                                 .fill(choice.color)
                                 .frame(width: 30, height: 30)
                                 .overlay {
-                                    if settings.wrappedValue.accentColor == choice {
+                                    if settings.accentColor == choice {
                                         Image(systemName: "checkmark")
                                             .font(.system(size: 11, weight: .black))
                                             .foregroundStyle(.white)
@@ -93,7 +93,7 @@ struct SettingsView: View {
             }
             .padding(.vertical, 4)
 
-            Picker("封面密度", selection: settings.gridDensity) {
+            Picker("封面密度", selection: $settings.gridDensity) {
                 ForEach(GridDensity.allCases) { density in
                     Text(density.title).tag(density)
                 }
@@ -103,10 +103,10 @@ struct SettingsView: View {
                 HStack {
                     Text("封面圆角")
                     Spacer()
-                    Text("\(Int(settings.wrappedValue.artworkCornerRadius))")
+                    Text("\(Int(settings.artworkCornerRadius))")
                         .foregroundStyle(.secondary)
                 }
-                Slider(value: settings.artworkCornerRadius, in: 0...28, step: 1)
+                Slider(value: $settings.artworkCornerRadius, in: 0...28, step: 1)
             }
         }
     }
@@ -115,16 +115,16 @@ struct SettingsView: View {
         @Bindable var settings = model
 
         return Section("播放") {
-            Picker("默认播放模式", selection: settings.defaultPlaybackMode) {
+            Picker("默认播放模式", selection: $settings.defaultPlaybackMode) {
                 ForEach(PlaybackMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
-            .onChange(of: settings.wrappedValue.defaultPlaybackMode) { _, newValue in
+            .onChange(of: settings.defaultPlaybackMode) { _, newValue in
                 player.playbackMode = newValue
             }
 
-            Toggle("记住上次播放进度", isOn: settings.resumePlayback)
+            Toggle("记住上次播放进度", isOn: $settings.resumePlayback)
 
             LabeledContent("当前队列") {
                 Text(player.queueTitle)
@@ -141,16 +141,16 @@ struct SettingsView: View {
                 HStack {
                     Text("开屏动画")
                     Spacer()
-                    Text(String(format: "%.1f 秒", settings.wrappedValue.launchAnimationDuration))
+                    Text(String(format: "%.1f 秒", settings.launchAnimationDuration))
                         .foregroundStyle(.secondary)
                 }
                 Slider(
-                    value: settings.launchAnimationDuration,
+                    value: $settings.launchAnimationDuration,
                     in: 0.5...4,
                     step: 0.1
                 )
             }
-            Toggle("显示开屏进度条", isOn: settings.showLaunchProgress)
+            Toggle("显示开屏进度条", isOn: $settings.showLaunchProgress)
         }
     }
 
@@ -158,38 +158,38 @@ struct SettingsView: View {
         @Bindable var settings = model
 
         return Section("歌词") {
-            Toggle("显示翻译", isOn: settings.showTranslation)
+            Toggle("显示翻译", isOn: $settings.showTranslation)
 
             VStack(alignment: .leading) {
                 HStack {
                     Text("歌词大小")
                     Spacer()
-                    Text("\(Int(settings.wrappedValue.lyricsFontSize))")
+                    Text("\(Int(settings.lyricsFontSize))")
                         .foregroundStyle(.secondary)
                 }
-                Slider(value: settings.lyricsFontSize, in: 18...48, step: 1)
+                Slider(value: $settings.lyricsFontSize, in: 18...48, step: 1)
             }
 
             weightPicker(
                 title: "歌词字重",
                 selection: settings.lyricsFontWeight,
-                apply: { settings.wrappedValue.lyricsFontWeight = $0 }
+                apply: { settings.lyricsFontWeight = $0 }
             )
 
             VStack(alignment: .leading) {
                 HStack {
                     Text("译文大小")
                     Spacer()
-                    Text("\(Int(settings.wrappedValue.translationFontSize))")
+                    Text("\(Int(settings.translationFontSize))")
                         .foregroundStyle(.secondary)
                 }
-                Slider(value: settings.translationFontSize, in: 12...30, step: 1)
+                Slider(value: $settings.translationFontSize, in: 12...30, step: 1)
             }
 
             weightPicker(
                 title: "译文字重",
                 selection: settings.translationFontWeight,
-                apply: { settings.wrappedValue.translationFontWeight = $0 }
+                apply: { settings.translationFontWeight = $0 }
             )
         }
     }
@@ -198,7 +198,7 @@ struct SettingsView: View {
         @Bindable var settings = model
 
         return Section("资料库") {
-            Picker("默认排序", selection: settings.librarySort) {
+            Picker("默认排序", selection: $settings.librarySort) {
                 ForEach(LibrarySort.allCases) { sort in
                     Text(sort.title).tag(sort)
                 }

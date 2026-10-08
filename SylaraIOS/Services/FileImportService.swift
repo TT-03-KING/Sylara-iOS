@@ -142,7 +142,11 @@ enum FileImportService {
         in items: [AVMetadataItem],
         matching identifiers: Set<AVMetadataIdentifier>
     ) async -> String? {
-        for item in items where identifiers.contains(item.identifier) {
+        for item in items {
+            guard let identifier = item.identifier,
+                  identifiers.contains(identifier) else {
+                continue
+            }
             if let value = try? await item.load(.stringValue), !value.isEmpty {
                 return value
             }
@@ -154,7 +158,11 @@ enum FileImportService {
         in items: [AVMetadataItem],
         matching identifiers: Set<AVMetadataIdentifier>
     ) async -> Data? {
-        for item in items where identifiers.contains(item.identifier) {
+        for item in items {
+            guard let identifier = item.identifier,
+                  identifiers.contains(identifier) else {
+                continue
+            }
             if let value = try? await item.load(.dataValue), !value.isEmpty {
                 return value
             }

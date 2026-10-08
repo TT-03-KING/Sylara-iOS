@@ -193,7 +193,7 @@ final class LibraryStore {
 
     @discardableResult
     func createPlaylist(named rawName: String) -> Playlist? {
-        let name = normalizedPlaylistName(rawName)
+        let name = normalizePlaylistName(rawName)
         guard !name.isEmpty else { return nil }
 
         do {
@@ -208,7 +208,7 @@ final class LibraryStore {
     }
 
     func renamePlaylist(_ playlist: Playlist, to rawName: String) {
-        let name = normalizedPlaylistName(rawName)
+        let name = normalizePlaylistName(rawName)
         guard !name.isEmpty else { return }
         playlist.name = name
         playlist.updatedAt = Date()
@@ -367,7 +367,7 @@ final class LibraryStore {
             var importedPlaylistCount = 0
 
             for portable in envelope.playlists ?? [] {
-                let name = normalizedPlaylistName(portable.name)
+                let name = normalizePlaylistName(portable.name)
                 guard !name.isEmpty else { continue }
 
                 let playlist: Playlist
@@ -442,7 +442,7 @@ final class LibraryStore {
         )
 
         if existingKeys.contains(song.matchKey) {
-            if let localPath = candidate.localPath?.nilIfEmpty {
+            if let localPath = candidate.localPath.nilIfEmpty {
                 try? FileManager.default.removeItem(
                     at: AppDirectories.musicDirectory.appendingPathComponent(localPath)
                 )

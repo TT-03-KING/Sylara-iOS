@@ -43,7 +43,7 @@ private struct LyricsImportModifier: ViewModifier {
                     message: error.localizedDescription
                 )
             }
-            target.wrappedValue = nil
+            _target.wrappedValue = nil
         }
     }
 
