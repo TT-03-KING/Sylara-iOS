@@ -7,7 +7,6 @@ struct NowPlayingView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
-    @Namespace private var morphNamespace
     private let onClose: (() -> Void)?
 
     @State private var isScrubbing = false
@@ -45,7 +44,6 @@ struct NowPlayingView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .offset(y: activePanel == .none ? max(0, dragOffset) : 0)
-            .geometryGroup()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)
@@ -194,7 +192,7 @@ struct NowPlayingView: View {
         .frame(maxWidth: 352)
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .matchedGeometryEffect(id: "player-artwork", in: morphNamespace)
+        .transition(.opacity)
         .gesture(dismissGesture)
     }
 
@@ -205,7 +203,7 @@ struct NowPlayingView: View {
             symbolScale: 0.22
         )
         .frame(width: 54, height: 54)
-        .matchedGeometryEffect(id: "player-artwork", in: morphNamespace)
+        .transition(.opacity)
     }
 
     private var largeSongDetails: some View {
