@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 private struct LyricsImportModifier: ViewModifier {
     @Environment(LibraryStore.self) private var library
@@ -11,48 +12,39 @@ private struct LyricsImportModifier: ViewModifier {
     @Binding var isPresented: Bool
 
     func body(content: Content) -> some View {
-        content.fileImporter(
-            isPresented: $isPresented,
-            allowedContentTypes: lyricsTypes,
-            allowsMultipleSelection: false
-        ) { result in
-            guard case let .success(urls) = result,
-                  let url = urls.first,
-                  let target else {
-                return
+        content.sheet(isPresented: $isPresented) {
+            LyricsDocumentPicker { url in
+                isPresented = false
+                importLyrics(from: url)
             }
-
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer {
-                if accessed {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-
-            do {
-                var encoding: String.Encoding = .utf8
-                let source = try String(contentsOf: url, usedEncoding: &encoding)
-                try lyricsService.attachExternalLyrics(source, to: target)
-                if player.currentSong?.id == target.id {
-                    player.refreshCurrentSong()
-                }
-                library.noticeMessage = "歌词已绑定到《\(target.title)》"
-            } catch {
-                library.errorPresentation = AppErrorPresentation(
-                    title: "导入歌词失败",
-                    message: error.localizedDescription
-                )
-            }
-            _target.wrappedValue = nil
+            .ignoresSafeArea()
         }
     }
 
-    private var lyricsTypes: [UTType] {
-        var types: [UTType] = [.plainText, .text]
-        if let lrc = UTType(filenameExtension: "lrc") {
-            types.insert(lrc, at: 0)
+    private func importLyrics(from url: URL) {
+        guard let target else { return }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
         }
-        return types
+
+        do {
+            var encoding: String.Encoding = .utf8
+            let source = try String(contentsOf: url, usedEncoding: &encoding)
+            try lyricsService.attachExternalLyrics(source, to: target)
+            if player.currentSong?.id == target.id {
+                player.refreshCurrentSong()
+            }
+            library.noticeMessage = "歌词已绑定到《\(target.title)》"
+        } catch {
+            library.errorPresentation = AppErrorPresentation(
+                title: "导入歌词失败",
+                message: error.localizedDescription
+            )
+        }
+        _target.wrappedValue = nil
     }
 }
 
@@ -67,5 +59,49 @@ extension View {
                 isPresented: isPresented
             )
         )
+    }
+}
+
+private struct LyricsDocumentPicker: UIViewControllerRepresentable {
+    let onSelect: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelect: onSelect)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        var types: [UTType] = [.plainText, .text]
+        if let lrc = UTType(filenameExtension: "lrc") {
+            types.insert(lrc, at: 0)
+        }
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: types,
+            asCopy: false
+        )
+        picker.allowsMultipleSelection = false
+        picker.shouldShowFileExtensions = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(
+        _ uiViewController: UIDocumentPickerViewController,
+        context: Context
+    ) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let onSelect: (URL) -> Void
+
+        init(onSelect: @escaping (URL) -> Void) {
+            self.onSelect = onSelect
+        }
+
+        func documentPicker(
+            _ controller: UIDocumentPickerViewController,
+            didPickDocumentsAt urls: [URL]
+        ) {
+            guard let url = urls.first else { return }
+            onSelect(url)
+        }
     }
 }

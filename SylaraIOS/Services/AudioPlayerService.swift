@@ -53,7 +53,6 @@ final class AudioPlayerService {
             rawValue: UserDefaults.standard.string(forKey: Keys.repeatMode) ?? ""
         ) ?? .off
 
-        configureAudioSession()
         configureRemoteCommands()
         configureObservers()
     }
@@ -85,7 +84,7 @@ final class AudioPlayerService {
     func resume() {
         guard currentSong != nil else { return }
         do {
-            try AVAudioSession.sharedInstance().setActive(true)
+            try activateAudioSession()
         } catch {
             library.errorPresentation = AppErrorPresentation(
                 title: "播放失败",
@@ -332,8 +331,17 @@ final class AudioPlayerService {
         }
 
         if autoplay {
-            player.play()
-            isPlaying = true
+            do {
+                try activateAudioSession()
+                player.play()
+                isPlaying = true
+            } catch {
+                isPlaying = false
+                library.errorPresentation = AppErrorPresentation(
+                    title: "播放失败",
+                    message: error.localizedDescription
+                )
+            }
         } else {
             isPlaying = false
         }
@@ -360,8 +368,17 @@ final class AudioPlayerService {
         systemPlayer.currentPlaybackTime = max(0, startAt)
 
         if autoplay {
-            systemPlayer.play()
-            isPlaying = true
+            do {
+                try activateAudioSession()
+                systemPlayer.play()
+                isPlaying = true
+            } catch {
+                isPlaying = false
+                library.errorPresentation = AppErrorPresentation(
+                    title: "播放失败",
+                    message: error.localizedDescription
+                )
+            }
         } else {
             isPlaying = false
         }
@@ -595,21 +612,14 @@ final class AudioPlayerService {
         nowPlayingService.updateElapsed(currentTime, rate: isPlaying ? 1 : 0)
     }
 
-    private func configureAudioSession() {
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(
-                .playback,
-                mode: .default,
-                options: [.allowAirPlay, .allowBluetoothA2DP]
-            )
-            try session.setActive(true)
-        } catch {
-            library.errorPresentation = AppErrorPresentation(
-                title: "音频初始化失败",
-                message: error.localizedDescription
-            )
-        }
+    private func activateAudioSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(
+            .playback,
+            mode: .default,
+            options: [.allowAirPlay, .allowBluetoothA2DP]
+        )
+        try session.setActive(true)
     }
 
     private func configureRemoteCommands() {

@@ -17,6 +17,8 @@ final class LyricsService {
             source = embedded
         } else if let sidecar = try? sidecarLyrics(for: song) {
             source = sidecar
+        } else if let mediaLyrics = mediaLibraryLyrics(for: song) {
+            source = mediaLyrics
         } else if let embedded = await embeddedMetadataLyrics(for: song) {
             song.embeddedLyrics = embedded
             source = embedded
@@ -28,7 +30,7 @@ final class LyricsService {
         if let source, !source.isEmpty {
             document = LyricsParser.parse(source, duration: song.duration)
         } else {
-            document = fallbackLyrics(for: song)
+            document = .empty
         }
 
         memoryCache[song.id] = document
@@ -70,19 +72,14 @@ final class LyricsService {
         return await FileImportService.embeddedLyrics(for: asset)
     }
 
-    private func fallbackLyrics(for song: Song) -> LyricsDocument {
-        LyricsDocument(
-            metadata: ["ti": song.title, "ar": song.artist],
-            lines: [
-                LyricLine(
-                    startTime: 0,
-                    endTime: max(song.duration, 4),
-                    text: song.title,
-                    translation: song.displayArtist,
-                    words: [],
-                    sourceOrder: 0
-                )
-            ]
-        )
+    private func mediaLibraryLyrics(for song: Song) -> String? {
+        guard let id = song.mediaLibraryID,
+              let item = MediaLibraryService.mediaItem(withPersistentID: id),
+              let lyrics = item.lyrics?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !lyrics.isEmpty else {
+            return nil
+        }
+        return lyrics
     }
+
 }

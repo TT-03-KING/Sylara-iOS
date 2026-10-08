@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import UIKit
 
 @MainActor
 @Observable
@@ -10,6 +11,9 @@ final class AppSettings {
     }
     var accentColor: AccentColorChoice {
         didSet { defaults.set(accentColor.rawValue, forKey: Keys.accentColor) }
+    }
+    var customAccentHex: String {
+        didSet { defaults.set(customAccentHex, forKey: Keys.customAccentHex) }
     }
     var launchAnimationDuration: Double {
         didSet { defaults.set(launchAnimationDuration, forKey: Keys.launchAnimationDuration) }
@@ -48,12 +52,17 @@ final class AppSettings {
         didSet { defaults.set(librarySort.rawValue, forKey: Keys.librarySort) }
     }
 
+    var tintColor: Color {
+        Self.color(fromHex: customAccentHex) ?? accentColor.color
+    }
+
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         appearance = AppAppearance(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
         accentColor = AccentColorChoice(rawValue: defaults.string(forKey: Keys.accentColor) ?? "") ?? .teal
+        customAccentHex = defaults.string(forKey: Keys.customAccentHex) ?? ""
         launchAnimationDuration = defaults.object(forKey: Keys.launchAnimationDuration) as? Double ?? 1.5
         showLaunchProgress = defaults.object(forKey: Keys.showLaunchProgress) as? Bool ?? true
         defaultPlaybackMode = PlaybackMode(rawValue: defaults.string(forKey: Keys.defaultPlaybackMode) ?? "") ?? .stableRandom
@@ -72,6 +81,7 @@ final class AppSettings {
         AppSettingsSnapshot(
             appearance: appearance.rawValue,
             accentColor: accentColor.rawValue,
+            customAccentHex: customAccentHex,
             launchAnimationDuration: launchAnimationDuration,
             showLaunchProgress: showLaunchProgress,
             defaultPlaybackMode: defaultPlaybackMode.rawValue,
@@ -90,6 +100,7 @@ final class AppSettings {
     func apply(_ snapshot: AppSettingsSnapshot) {
         appearance = AppAppearance(rawValue: snapshot.appearance) ?? appearance
         accentColor = AccentColorChoice(rawValue: snapshot.accentColor) ?? accentColor
+        customAccentHex = snapshot.customAccentHex ?? ""
         launchAnimationDuration = min(4, max(0.5, snapshot.launchAnimationDuration))
         showLaunchProgress = snapshot.showLaunchProgress
         defaultPlaybackMode = PlaybackMode(rawValue: snapshot.defaultPlaybackMode) ?? defaultPlaybackMode
@@ -102,6 +113,40 @@ final class AppSettings {
         artworkCornerRadius = min(28, max(0, snapshot.artworkCornerRadius))
         gridDensity = GridDensity(rawValue: snapshot.gridDensity) ?? gridDensity
         librarySort = LibrarySort(rawValue: snapshot.librarySort) ?? librarySort
+    }
+
+    func setCustomAccentColor(_ color: Color) {
+        customAccentHex = Self.hexString(from: color)
+    }
+
+    private static func color(fromHex hex: String) -> Color? {
+        var value = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("#") {
+            value.removeFirst()
+        }
+        guard value.count == 6, let number = UInt64(value, radix: 16) else {
+            return nil
+        }
+        return Color(
+            red: Double((number >> 16) & 0xFF) / 255,
+            green: Double((number >> 8) & 0xFF) / 255,
+            blue: Double(number & 0xFF) / 255
+        )
+    }
+
+    private static func hexString(from color: Color) -> String {
+        let uiColor = UIColor(color)
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        uiColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        return String(
+            format: "#%02X%02X%02X",
+            Int(round(red * 255)),
+            Int(round(green * 255)),
+            Int(round(blue * 255))
+        )
     }
 }
 
@@ -214,6 +259,7 @@ enum LibrarySort: String, Codable, CaseIterable, Identifiable {
 private enum Keys {
     static let appearance = "sylara.ios.appearance"
     static let accentColor = "sylara.ios.accentColor"
+    static let customAccentHex = "sylara.ios.customAccentHex"
     static let launchAnimationDuration = "sylara.ios.launchAnimationDuration"
     static let showLaunchProgress = "sylara.ios.showLaunchProgress"
     static let defaultPlaybackMode = "sylara.ios.defaultPlaybackMode"

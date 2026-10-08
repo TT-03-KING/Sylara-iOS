@@ -6,49 +6,40 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
+    @Namespace private var morphNamespace
+    private let onClose: (() -> Void)?
 
     @State private var isScrubbing = false
     @State private var scrubProgress = 0.0
-    @State private var showsLyrics = false
-    @State private var showsQueue = false
+    @State private var activePanel: NowPlayingPanel = .none
+    @State private var dragOffset: CGFloat = 0
+
+    init(onClose: (() -> Void)? = nil) {
+        self.onClose = onClose
+    }
 
     var body: some View {
         ZStack {
             background
 
             VStack(spacing: 0) {
-                header
-
-                ScrollView {
-                    VStack(spacing: 24) {
-                        artwork
-                        songDetails
-                        progressPanel
-                        playbackControls
-                        actionRow
-                    }
-                    .padding(.horizontal, 22)
-                    .padding(.top, 8)
-                    .padding(.bottom, 44)
+                if activePanel == .none {
+                    standardHeader
+                    standardContent
+                } else {
+                    compactHeader
+                    expandedPanel
                 }
-                .scrollIndicators(.hidden)
             }
+            .offset(y: activePanel == .none ? dragOffset : 0)
         }
-        .sheet(isPresented: $showsLyrics) {
-            LyricsPanel()
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $showsQueue) {
-            PlaybackQueueView()
-                .presentationDetents([.large])
-        }
+        .background(Color.black)
     }
 
-    private var header: some View {
+    private var standardHeader: some View {
         HStack {
             Button {
-                dismiss()
+                closePlayer()
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 17, weight: .bold))
@@ -78,47 +69,105 @@ struct NowPlayingView: View {
         .padding(.top, 6)
     }
 
+    private var compactHeader: some View {
+        HStack(spacing: 12) {
+            compactArtwork
+            compactSongDetails
+
+            Spacer(minLength: 4)
+
+            Button {
+                withAnimation(playerAnimation) {
+                    activePanel = .none
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("收起当前面板")
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
+    }
+
+    private var standardContent: some View {
+        ScrollView {
+            VStack(spacing: 24) {
+                largeArtwork
+                largeSongDetails
+                progressPanel
+                playbackControls
+                actionRow
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 8)
+            .padding(.bottom, 44)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private var expandedPanel: some View {
+        VStack(spacing: 0) {
+            Group {
+                switch activePanel {
+                case .lyrics:
+                    LyricsView()
+                case .queue:
+                    PlaybackQueueContent(showsNowPlayingHeader: false)
+                case .none:
+                    EmptyView()
+                }
+            }
+            .transition(.opacity.combined(with: .scale(scale: 0.985)))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            compactProgressPanel
+                .padding(.horizontal, 22)
+                .padding(.top, 4)
+
+            actionRow
+                .padding(.horizontal, 22)
+                .padding(.top, 10)
+                .padding(.bottom, 12)
+        }
+    }
+
     private var background: some View {
         GeometryReader { geometry in
             ZStack {
                 if let song = player.currentSong {
-                    if let color = ArtworkImageCache.shared.color(for: song) {
-                        Color(uiColor: color)
-                    } else {
-                        LinearGradient(
-                            colors: [Color.accentColor, Color.black],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    }
+                    let baseColor = ArtworkImageCache.shared.color(for: song)
+                        ?? UIColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 1)
+                    Color(uiColor: baseColor)
 
                     if let image = ArtworkImageCache.shared.image(for: song) {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFill()
                             .frame(width: geometry.size.width, height: geometry.size.height)
-                            .scaleEffect(1.14)
-                            .blur(radius: 54, opaque: true)
-                            .saturation(1.85)
-                            .opacity(0.92)
+                            .scaleEffect(1.18)
+                            .blur(radius: 36, opaque: true)
+                            .saturation(2.15)
+                            .opacity(0.96)
                             .clipped()
                     }
 
                     LinearGradient(
                         colors: [
-                            Color.black.opacity(0.10),
-                            Color.black.opacity(0.30),
-                            Color.black.opacity(0.68)
+                            Color(uiColor: baseColor).opacity(0.40),
+                            Color.clear,
+                            Color(uiColor: baseColor).opacity(0.70)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
+                    Color.black.opacity(0.12)
                 } else {
-                    LinearGradient(
-                        colors: [Color.accentColor.opacity(0.72), Color.black],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
+                    Color.black
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -126,28 +175,31 @@ struct NowPlayingView: View {
         .ignoresSafeArea()
     }
 
-    private var artwork: some View {
-        VStack(spacing: 14) {
-            ArtworkView(
-                song: player.currentSong,
-                cornerRadius: 26,
-                symbolScale: 0.20
-            )
-            .frame(maxWidth: 352)
-            .shadow(color: .black.opacity(0.38), radius: 36, y: 22)
-
-            if let song = player.currentSong, song.source == .mediaLibrary {
-                Label(
-                    song.isUnavailable ? "系统媒体库 · 受版权保护" : "系统媒体库",
-                    systemImage: "music.note.list"
-                )
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-            }
-        }
+    private var largeArtwork: some View {
+        ArtworkView(
+            song: player.currentSong,
+            cornerRadius: 26,
+            symbolScale: 0.20
+        )
+        .frame(maxWidth: 352)
+        .compositingGroup()
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .shadow(color: .black.opacity(0.32), radius: 30, y: 18)
+        .matchedGeometryEffect(id: "player-artwork", in: morphNamespace)
+        .gesture(dismissGesture)
     }
 
-    private var songDetails: some View {
+    private var compactArtwork: some View {
+        ArtworkView(
+            song: player.currentSong,
+            cornerRadius: 10,
+            symbolScale: 0.22
+        )
+        .frame(width: 54, height: 54)
+        .matchedGeometryEffect(id: "player-artwork", in: morphNamespace)
+    }
+
+    private var largeSongDetails: some View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(player.currentSong?.title ?? "未在播放")
@@ -174,6 +226,20 @@ struct NowPlayingView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(player.currentSong?.isFavorite == true ? "取消星标" : "添加星标")
         }
+        .matchedGeometryEffect(id: "player-details", in: morphNamespace)
+    }
+
+    private var compactSongDetails: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(player.currentSong?.title ?? "未在播放")
+                .font(.system(size: 15, weight: .bold))
+                .lineLimit(1)
+            Text(player.currentSong?.displayArtist ?? "Sylara")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .matchedGeometryEffect(id: "player-details", in: morphNamespace)
     }
 
     private var progressPanel: some View {
@@ -213,6 +279,20 @@ struct NowPlayingView: View {
         }
     }
 
+    private var compactProgressPanel: some View {
+        VStack(spacing: 5) {
+            ProgressView(value: player.progress)
+                .tint(.white)
+            HStack {
+                Text(timeText(player.currentTime))
+                Spacer()
+                Text(timeText(player.duration))
+            }
+            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .foregroundStyle(.secondary)
+        }
+    }
+
     private var playbackControls: some View {
         HStack(spacing: 42) {
             Button {
@@ -226,14 +306,22 @@ struct NowPlayingView: View {
             Button {
                 player.togglePlayPause()
             } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 32, weight: .bold))
-                    .frame(width: 76, height: 76)
-                    .background(.regularMaterial, in: Circle())
-                    .overlay {
-                        Circle()
-                            .stroke(.white.opacity(0.22), lineWidth: 0.8)
-                    }
+                ZStack {
+                    Image(systemName: "play.fill")
+                        .opacity(player.isPlaying ? 0 : 1)
+                        .scaleEffect(player.isPlaying ? 0.72 : 1)
+                    Image(systemName: "pause.fill")
+                        .opacity(player.isPlaying ? 1 : 0)
+                        .scaleEffect(player.isPlaying ? 1 : 0.72)
+                }
+                .font(.system(size: 32, weight: .bold))
+                .frame(width: 76, height: 76)
+                .background(.regularMaterial, in: Circle())
+                .overlay {
+                    Circle()
+                        .stroke(.white.opacity(0.22), lineWidth: 0.8)
+                }
+                .animation(.easeInOut(duration: 0.18), value: player.isPlaying)
             }
 
             Button {
@@ -248,24 +336,67 @@ struct NowPlayingView: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             NowPlayingActionButton(
-                title: "歌词",
-                systemImage: "quote.bubble"
+                systemImage: "quote.bubble",
+                accessibilityLabel: "歌词",
+                isActive: activePanel == .lyrics
             ) {
-                showsLyrics = true
+                togglePanel(.lyrics)
             }
 
             RoutePickerButton()
 
             NowPlayingActionButton(
-                title: "队列",
-                systemImage: "list.bullet"
+                systemImage: "list.bullet",
+                accessibilityLabel: "播放队列",
+                isActive: activePanel == .queue
             ) {
-                showsQueue = true
+                togglePanel(.queue)
             }
         }
-        .padding(.top, 2)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var dismissGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                guard activePanel == .none,
+                      value.translation.height > 0,
+                      abs(value.translation.height) > abs(value.translation.width) else {
+                    return
+                }
+                dragOffset = min(220, value.translation.height)
+            }
+            .onEnded { value in
+                guard activePanel == .none else { return }
+                if value.translation.height > 110
+                    || value.predictedEndTranslation.height > 180 {
+                    closePlayer()
+                } else {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                        dragOffset = 0
+                    }
+                }
+            }
+    }
+
+    private func togglePanel(_ panel: NowPlayingPanel) {
+        withAnimation(playerAnimation) {
+            activePanel = activePanel == panel ? .none : panel
+        }
+    }
+
+    private var playerAnimation: Animation {
+        .spring(response: 0.46, dampingFraction: 0.88)
+    }
+
+    private func closePlayer() {
+        if let onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
     }
 
     private func timeText(_ value: TimeInterval) -> String {
@@ -275,60 +406,39 @@ struct NowPlayingView: View {
     }
 }
 
-private struct LyricsPanel: View {
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            LyricsView()
-                .background(.ultraThinMaterial)
-                .navigationTitle("歌词")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { dismiss() }
-                    }
-                }
-        }
-    }
-}
-
 private struct NowPlayingActionButton: View {
-    let title: String
     let systemImage: String
+    let accessibilityLabel: String
+    let isActive: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 7) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 20, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .frame(maxWidth: .infinity, minHeight: 64)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            Image(systemName: systemImage)
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 50, height: 50)
+                .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+                .background(.ultraThinMaterial, in: Circle())
             .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(.white.opacity(0.14), lineWidth: 0.6)
+                Circle()
+                    .stroke(
+                        isActive ? Color.accentColor.opacity(0.65) : Color.white.opacity(0.14),
+                        lineWidth: 0.7
+                    )
             }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
     }
 }
 
 private struct RoutePickerButton: View {
     var body: some View {
-        VStack(spacing: 7) {
-            RoutePickerRepresentable()
-                .frame(width: 24, height: 24)
-            Text("输出")
-                .font(.system(size: 11, weight: .medium))
-        }
-        .frame(maxWidth: .infinity, minHeight: 64)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        RoutePickerRepresentable()
+            .frame(width: 50, height: 50)
+            .background(.ultraThinMaterial, in: Circle())
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            Circle()
                 .stroke(.white.opacity(0.14), lineWidth: 0.6)
         }
     }
@@ -343,4 +453,10 @@ private struct RoutePickerRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+private enum NowPlayingPanel: Equatable {
+    case none
+    case lyrics
+    case queue
 }

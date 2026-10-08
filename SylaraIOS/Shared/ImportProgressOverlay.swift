@@ -5,15 +5,23 @@ struct ImportProgressOverlay: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            ProgressView(value: progress.fraction)
-                .progressViewStyle(.linear)
-                .tint(.accentColor)
+            if progress.total > 1 {
+                ProgressView(value: progress.fraction)
+                    .progressViewStyle(.linear)
+                    .tint(.accentColor)
+            } else {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.accentColor)
+            }
             Text(progress.title)
                 .font(.system(size: 14, weight: .semibold))
                 .lineLimit(1)
-            Text("\(progress.completed) / \(max(progress.total, 1))")
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
+            if progress.total > 1 {
+                Text("\(progress.completed) / \(progress.total)")
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(20)
         .frame(maxWidth: 310)

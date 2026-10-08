@@ -72,10 +72,7 @@ enum FileImportService {
         let duration = assetDuration?.seconds ?? 0
         let fallbackTitle = sourceURL.deletingPathExtension().lastPathComponent
         let artworkData = metadata.artworkData.flatMap(compressArtwork)
-        let sidecarLyrics = try? String(
-            contentsOf: sourceURL.deletingPathExtension().appendingPathExtension("lrc"),
-            encoding: .utf8
-        )
+        let sidecarLyrics = sidecarLyrics(for: sourceURL)
 
         let candidate = ImportedSongCandidate(
             title: metadata.title?.nonEmpty ?? fallbackTitle,
@@ -143,34 +140,107 @@ enum FileImportService {
             .id3MetadataUnsynchronizedLyric,
             .iTunesMetadataLyrics
         ]
+        let metadataKeywords = [
+            "title", "artist", "album", "albumartist", "artwork",
+            "cover", "genre", "date", "year", "track", "composer"
+        ]
+        var candidates: [String] = []
 
         for item in items {
             let identifier = item.identifier?.rawValue.lowercased() ?? ""
             let isKnownIdentifier = item.identifier.map {
                 knownIdentifiers.contains($0)
             } ?? false
-            guard isKnownIdentifier || identifier.contains("lyric") else { continue }
-
-            if let value = try? await item.load(.stringValue),
-               let lyrics = normalizedLyrics(value) {
-                return lyrics
+            let likelyLyrics = isKnownIdentifier
+                || identifier.contains("lyric")
+                || identifier.contains("uslt")
+                || identifier.contains("sylt")
+            if !likelyLyrics,
+               metadataKeywords.contains(where: { identifier.contains($0) }) {
+                continue
             }
 
-            if let data = try? await item.load(.dataValue),
-               let value = String(data: data, encoding: .utf8),
-               let lyrics = normalizedLyrics(value) {
+            guard let value = await stringValue(for: item),
+                  let lyrics = normalizedLyrics(value) else {
+                continue
+            }
+            if likelyLyrics {
                 return lyrics
+            }
+            if looksLikeLyrics(lyrics) {
+                candidates.append(lyrics)
             }
         }
-        return nil
+        return candidates.max(by: { $0.count < $1.count })
     }
 
     private static func normalizedLyrics(_ value: String) -> String? {
         let cleaned = value
             .replacingOccurrences(of: "\u{0000}", with: "")
             .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .replacingOccurrences(of: "\\r\\n", with: "\n")
+            .replacingOccurrences(of: "\\n", with: "\n")
+            .replacingOccurrences(of: "\\r", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return cleaned.isEmpty ? nil : cleaned
+    }
+
+    private static func stringValue(for item: AVMetadataItem) async -> String? {
+        if let value = try? await item.load(.stringValue), !value.isEmpty {
+            return value
+        }
+        guard let data = try? await item.load(.dataValue), !data.isEmpty else {
+            return nil
+        }
+        let encodings: [String.Encoding] = [
+            .utf8,
+            .utf16,
+            .utf16LittleEndian,
+            .utf16BigEndian,
+            .isoLatin1
+        ]
+        for encoding in encodings {
+            if let value = String(data: data, encoding: encoding), !value.isEmpty {
+                return value
+            }
+        }
+        return nil
+    }
+
+    private static func looksLikeLyrics(_ value: String) -> Bool {
+        if value.range(
+            of: #"\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]"#,
+            options: .regularExpression
+        ) != nil {
+            return true
+        }
+        let lines = value.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return lines.count >= 3 && value.count >= 24
+    }
+
+    private static func sidecarLyrics(for sourceURL: URL) -> String? {
+        let directory = sourceURL.deletingLastPathComponent()
+        let accessed = directory.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                directory.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let baseURL = sourceURL.deletingPathExtension()
+        for fileExtension in ["lrc", "LRC"] {
+            let url = baseURL.appendingPathExtension(fileExtension)
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            var encoding = String.Encoding.utf8
+            if let value = try? String(contentsOf: url, usedEncoding: &encoding),
+               let lyrics = normalizedLyrics(value) {
+                return lyrics
+            }
+        }
+        return nil
     }
 
     private static func firstString(

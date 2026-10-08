@@ -36,7 +36,7 @@ struct SylaraApp: App {
                 .environment(player)
                 .modelContainer(container)
                 .preferredColorScheme(settings.appearance.colorScheme)
-                .tint(settings.accentColor.color)
+                .tint(settings.tintColor)
         }
     }
 }

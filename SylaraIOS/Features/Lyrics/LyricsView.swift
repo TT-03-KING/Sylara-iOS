@@ -5,38 +5,58 @@ struct LyricsView: View {
     @Environment(AudioPlayerService.self) private var player
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical) {
-                LazyVStack(spacing: 18) {
-                    ForEach(Array(player.lyricsDocument.lines.enumerated()), id: \.element.id) { index, line in
-                        LyricLineView(
-                            line: line,
-                            isCurrent: player.currentLyricIndex == index,
-                            isPast: (player.currentLyricIndex ?? -1) > index,
-                            showTranslation: settings.showTranslation
-                        )
-                        .id(line.id)
+        Group {
+            if player.lyricsDocument.lines.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "quote.bubble")
+                        .font(.system(size: 34, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text("暂无歌词")
+                        .font(.system(size: 18, weight: .semibold))
+                    Text("可以为当前歌曲导入同名 LRC 文件。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(32)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: 18) {
+                            ForEach(
+                                Array(player.lyricsDocument.lines.enumerated()),
+                                id: \.element.id
+                            ) { index, line in
+                                LyricLineView(
+                                    line: line,
+                                    isCurrent: player.currentLyricIndex == index,
+                                    isPast: (player.currentLyricIndex ?? -1) > index,
+                                    showTranslation: settings.showTranslation
+                                )
+                                .id(line.id)
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 80)
+                    }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: player.currentLyricIndex) { _, index in
+                        guard let index,
+                              player.lyricsDocument.lines.indices.contains(index) else {
+                            return
+                        }
+                        withAnimation(.easeInOut(duration: 0.34)) {
+                            proxy.scrollTo(player.lyricsDocument.lines[index].id, anchor: .center)
+                        }
+                    }
+                    .onAppear {
+                        guard let index = player.currentLyricIndex,
+                              player.lyricsDocument.lines.indices.contains(index) else {
+                            return
+                        }
+                        proxy.scrollTo(player.lyricsDocument.lines[index].id, anchor: .center)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 80)
-            }
-            .scrollIndicators(.hidden)
-            .onChange(of: player.currentLyricIndex) { _, index in
-                guard let index,
-                      player.lyricsDocument.lines.indices.contains(index) else {
-                    return
-                }
-                withAnimation(.easeInOut(duration: 0.34)) {
-                    proxy.scrollTo(player.lyricsDocument.lines[index].id, anchor: .center)
-                }
-            }
-            .onAppear {
-                guard let index = player.currentLyricIndex,
-                      player.lyricsDocument.lines.indices.contains(index) else {
-                    return
-                }
-                proxy.scrollTo(player.lyricsDocument.lines[index].id, anchor: .center)
             }
         }
     }

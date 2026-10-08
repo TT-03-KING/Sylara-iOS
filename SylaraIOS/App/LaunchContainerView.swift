@@ -46,8 +46,8 @@ struct LaunchContainerView: View {
         ZStack {
             LinearGradient(
                 colors: [
-                    settings.accentColor.color.opacity(0.95),
-                    settings.accentColor.color.opacity(0.42),
+                    settings.tintColor.opacity(0.95),
+                    settings.tintColor.opacity(0.42),
                     Color.black.opacity(0.92)
                 ],
                 startPoint: .topLeading,
@@ -62,7 +62,7 @@ struct LaunchContainerView: View {
                 .offset(x: 130, y: -260)
 
             Circle()
-                .fill(settings.accentColor.color.opacity(0.24))
+                .fill(settings.tintColor.opacity(0.24))
                 .frame(width: 300, height: 300)
                 .blur(radius: 45)
                 .offset(x: -150, y: 280)

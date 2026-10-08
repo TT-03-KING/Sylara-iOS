@@ -2,30 +2,40 @@ import SwiftUI
 
 struct PlaybackQueueView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(AudioPlayerService.self) private var player
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 18) {
-                    nowPlayingHeader
-                    modeControls
-                    queueSection
+            PlaybackQueueContent()
+                .background(.ultraThinMaterial)
+                .navigationTitle("播放队列")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }
+                    }
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 8)
-                .padding(.bottom, 32)
-            }
-            .scrollIndicators(.hidden)
-            .background(.ultraThinMaterial)
-            .navigationTitle("播放队列")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
         }
+    }
+}
+
+struct PlaybackQueueContent: View {
+    @Environment(AudioPlayerService.self) private var player
+    var showsNowPlayingHeader = true
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                if showsNowPlayingHeader {
+                    nowPlayingHeader
+                }
+                modeControls
+                queueSection
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
+        }
+        .scrollIndicators(.hidden)
     }
 
     @ViewBuilder

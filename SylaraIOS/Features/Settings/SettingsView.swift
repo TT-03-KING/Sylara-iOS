@@ -69,13 +69,15 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     ForEach(AccentColorChoice.allCases) { choice in
                         Button {
+                            settings.customAccentHex = ""
                             settings.accentColor = choice
                         } label: {
                             Circle()
                                 .fill(choice.color)
                                 .frame(width: 30, height: 30)
                                 .overlay {
-                                    if settings.accentColor == choice {
+                                    if settings.customAccentHex.isEmpty,
+                                       settings.accentColor == choice {
                                         Image(systemName: "checkmark")
                                             .font(.system(size: 11, weight: .black))
                                             .foregroundStyle(.white)
@@ -90,6 +92,15 @@ struct SettingsView: View {
                         .accessibilityLabel(choice.title)
                     }
                 }
+
+                ColorPicker(
+                    "自定义颜色",
+                    selection: Binding(
+                        get: { settings.tintColor },
+                        set: { settings.setCustomAccentColor($0) }
+                    ),
+                    supportsOpacity: false
+                )
             }
             .padding(.vertical, 4)
 

@@ -132,14 +132,16 @@ final class LibraryStore {
     }
 
     func importSystemMediaLibrary() async {
+        importProgress = ImportProgress(title: "正在请求媒体库权限", completed: 0, total: 0)
         do {
             try await MediaLibraryService.requestAuthorization()
         } catch {
+            importProgress = nil
             present(error, title: "无法访问媒体库")
             return
         }
 
-        importProgress = ImportProgress(title: "正在读取媒体库", completed: 0, total: 1)
+        importProgress = ImportProgress(title: "正在扫描系统音乐", completed: 0, total: 0)
         defer { importProgress = nil }
 
         let candidates = await MediaLibraryService.fetchSongs()

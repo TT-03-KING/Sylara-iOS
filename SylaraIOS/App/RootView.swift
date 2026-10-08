@@ -9,51 +9,61 @@ struct RootView: View {
     @State private var showsNowPlaying = false
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            NavigationStack {
-                LibraryView()
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                miniPlayer
-            }
-            .tabItem {
-                Label("音乐", systemImage: "music.note.house")
-            }
-            .tag(AppTab.library)
+        ZStack {
+            TabView(selection: $selectedTab) {
+                NavigationStack {
+                    LibraryView()
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    miniPlayer
+                }
+                .tabItem {
+                    Label("音乐", systemImage: "music.note.house")
+                }
+                .tag(AppTab.library)
 
-            NavigationStack {
-                FavoritesView()
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                miniPlayer
-            }
-            .tabItem {
-                Label("喜爱", systemImage: "heart")
-            }
-            .tag(AppTab.favorites)
+                NavigationStack {
+                    FavoritesView()
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    miniPlayer
+                }
+                .tabItem {
+                    Label("喜爱", systemImage: "heart")
+                }
+                .tag(AppTab.favorites)
 
-            NavigationStack {
-                PlaylistsView()
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                miniPlayer
-            }
-            .tabItem {
-                Label("歌单", systemImage: "rectangle.stack")
-            }
-            .tag(AppTab.playlists)
+                NavigationStack {
+                    PlaylistsView()
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    miniPlayer
+                }
+                .tabItem {
+                    Label("歌单", systemImage: "rectangle.stack")
+                }
+                .tag(AppTab.playlists)
 
-            NavigationStack {
-                SettingsView()
+                NavigationStack {
+                    SettingsView()
+                }
+                .tabItem {
+                    Label("设置", systemImage: "slider.horizontal.3")
+                }
+                .tag(AppTab.settings)
             }
-            .tabItem {
-                Label("设置", systemImage: "slider.horizontal.3")
+
+            if showsNowPlaying {
+                NowPlayingView {
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+                        showsNowPlaying = false
+                    }
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .zIndex(10)
             }
-            .tag(AppTab.settings)
         }
-        .fullScreenCover(isPresented: $showsNowPlaying) {
-            NowPlayingView()
-        }
+        .animation(.spring(response: 0.42, dampingFraction: 0.88), value: showsNowPlaying)
         .overlay(alignment: .top) {
             if let message = library.noticeMessage {
                 ToastView(message: message)
