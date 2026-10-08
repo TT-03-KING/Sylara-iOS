@@ -243,7 +243,6 @@ struct NowPlayingView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(player.currentSong?.isFavorite == true ? "取消星标" : "添加星标")
         }
-        .matchedGeometryEffect(id: "player-details", in: morphNamespace)
     }
 
     private var compactSongDetails: some View {
@@ -263,7 +262,6 @@ struct NowPlayingView: View {
                 .foregroundStyle(settings.playerTextColor.opacity(0.74))
                 .lineLimit(1)
         }
-        .matchedGeometryEffect(id: "player-details", in: morphNamespace)
     }
 
     private var progressPanel: some View {
@@ -326,10 +324,11 @@ struct NowPlayingView: View {
                 }
                 .font(.system(size: 32, weight: .bold))
                 .frame(width: 76, height: 76)
-                .background(.regularMaterial, in: Circle())
+                .foregroundStyle(.black)
+                .background(.white, in: Circle())
                 .overlay {
                     Circle()
-                        .stroke(.white.opacity(0.22), lineWidth: 0.8)
+                        .stroke(.black.opacity(0.08), lineWidth: 0.8)
                 }
                 .animation(.easeInOut(duration: 0.18), value: player.isPlaying)
             }

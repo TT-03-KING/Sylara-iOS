@@ -106,6 +106,7 @@ struct LibraryView: View {
                 }
                 .accessibilityLabel("添加歌曲")
             }
+            .tint(.primary)
         }
         .searchable(text: $searchText, prompt: "搜索歌曲、歌手或专辑")
         .safeAreaInset(edge: .bottom) {

@@ -105,9 +105,10 @@ struct FavoritesView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
-                        .foregroundStyle(.primary)
+                .foregroundStyle(.primary)
                 }
             }
+            .tint(.primary)
         }
         .searchable(text: $searchText, prompt: "在喜爱中搜索")
         .safeAreaInset(edge: .bottom) {

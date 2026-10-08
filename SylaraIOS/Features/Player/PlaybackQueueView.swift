@@ -49,10 +49,11 @@ struct PlaybackQueueContent: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(song.title)
                         .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.white)
                         .lineLimit(2)
                     Text(song.displayArtist)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.white.opacity(0.66))
                         .lineLimit(1)
                 }
 
@@ -90,11 +91,11 @@ struct PlaybackQueueContent: View {
                     .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity, minHeight: 62)
-            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.72))
             .background(
                 isSelected
-                    ? Color.accentColor.opacity(0.16)
-                    : Color.primary.opacity(0.06),
+                    ? Color.white.opacity(0.16)
+                    : Color.white.opacity(0.06),
                 in: RoundedRectangle(cornerRadius: 15, style: .continuous)
             )
         }
@@ -116,11 +117,11 @@ struct PlaybackQueueContent: View {
                     .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity, minHeight: 62)
-            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.72))
             .background(
                 isSelected
-                    ? Color.accentColor.opacity(0.16)
-                    : Color.primary.opacity(0.06),
+                    ? Color.white.opacity(0.16)
+                    : Color.white.opacity(0.06),
                 in: RoundedRectangle(cornerRadius: 15, style: .continuous)
             )
         }
@@ -133,6 +134,7 @@ struct PlaybackQueueContent: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("接下来")
                 .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             if player.queue.isEmpty {
@@ -161,11 +163,11 @@ struct PlaybackQueueContent: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(song.title)
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
+                        .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.82))
                         .lineLimit(1)
                     Text(song.displayArtist)
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.white.opacity(0.62))
                         .lineLimit(1)
                 }
 
@@ -174,13 +176,13 @@ struct PlaybackQueueContent: View {
                 if isCurrent {
                     Image(systemName: player.isPlaying ? "waveform" : "pause")
                         .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(.white)
                 }
             }
             .padding(.vertical, 5)
             .padding(.horizontal, 7)
             .background(
-                isCurrent ? Color.accentColor.opacity(0.10) : Color.clear,
+                isCurrent ? Color.white.opacity(0.12) : Color.clear,
                 in: RoundedRectangle(cornerRadius: 13, style: .continuous)
             )
         }

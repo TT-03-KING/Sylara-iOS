@@ -100,7 +100,7 @@ final class AppSettings {
         playerControlSize = defaults.object(forKey: Keys.playerControlSize) as? Double ?? 64
         playerActionSpacing = defaults.object(forKey: Keys.playerActionSpacing) as? Double ?? 28
         playerBottomSpacing = defaults.object(forKey: Keys.playerBottomSpacing) as? Double ?? 26
-        miniPlayerHorizontalInset = defaults.object(forKey: Keys.miniPlayerHorizontalInset) as? Double ?? 0
+        miniPlayerHorizontalInset = defaults.object(forKey: Keys.miniPlayerHorizontalInset) as? Double ?? 14
         playerTextColorHex = defaults.string(forKey: Keys.playerTextColorHex) ?? "#FFFFFF"
         playerTextWeight = defaults.object(forKey: Keys.playerTextWeight) as? Int ?? 700
     }

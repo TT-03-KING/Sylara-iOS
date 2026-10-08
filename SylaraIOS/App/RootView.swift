@@ -14,7 +14,9 @@ struct RootView: View {
                 NavigationStack {
                     LibraryView()
                 }
-                .toolbar(.hidden, for: .tabBar)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    miniPlayer
+                }
                 .tabItem {
                     Label("音乐", systemImage: "music.note.house")
                 }
@@ -23,7 +25,9 @@ struct RootView: View {
                 NavigationStack {
                     FavoritesView()
                 }
-                .toolbar(.hidden, for: .tabBar)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    miniPlayer
+                }
                 .tabItem {
                     Label("喜爱", systemImage: "heart")
                 }
@@ -32,7 +36,9 @@ struct RootView: View {
                 NavigationStack {
                     PlaylistsView()
                 }
-                .toolbar(.hidden, for: .tabBar)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    miniPlayer
+                }
                 .tabItem {
                     Label("歌单", systemImage: "rectangle.stack")
                 }
@@ -41,7 +47,6 @@ struct RootView: View {
                 NavigationStack {
                     SettingsView()
                 }
-                .toolbar(.hidden, for: .tabBar)
                 .tabItem {
                     Label("设置", systemImage: "slider.horizontal.3")
                 }
@@ -59,9 +64,6 @@ struct RootView: View {
             }
         }
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: showsNowPlaying)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            bottomBar
-        }
         .overlay(alignment: .top) {
             if let message = library.noticeMessage {
                 ToastView(message: message)
@@ -102,44 +104,10 @@ struct RootView: View {
             MiniPlayerView {
                 showsNowPlaying = true
             }
+            .padding(.horizontal, CGFloat(settings.miniPlayerHorizontalInset))
             .padding(.bottom, 4)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
-    }
-
-    private var bottomBar: some View {
-        VStack(spacing: 6) {
-            miniPlayer
-
-            HStack(spacing: 0) {
-                tabButton(.library, title: "音乐", systemImage: "music.note.house")
-                tabButton(.favorites, title: "喜爱", systemImage: "heart")
-                tabButton(.playlists, title: "歌单", systemImage: "rectangle.stack")
-                tabButton(.settings, title: "设置", systemImage: "slider.horizontal.3")
-            }
-            .padding(.top, player.hasCurrentSong ? 4 : 8)
-            .padding(.bottom, 6)
-        }
-        .padding(.horizontal, CGFloat(settings.miniPlayerHorizontalInset))
-        .background(.ultraThinMaterial)
-    }
-
-    private func tabButton(_ tab: AppTab, title: String, systemImage: String) -> some View {
-        let isSelected = selectedTab == tab
-        return Button {
-            selectedTab = tab
-        } label: {
-            VStack(spacing: 3) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 17, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 10, weight: .medium))
-            }
-            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct LyricsView: View {
     @Environment(AppSettings.self) private var settings
@@ -96,11 +97,13 @@ private struct LyricLineView: View {
     @ViewBuilder
     private var lyricText: some View {
         if isCurrent, line.isWordTimed {
-            ScrollingLyricLine(
-                text: highlightedWords,
-                progress: lineProgress,
+            KaraokeLyricView(
+                player: player,
+                line: line,
                 fontSize: settings.lyricsFontSize,
-                weight: settings.fontWeight(settings.lyricsFontWeight)
+                weight: settings.fontWeight(settings.lyricsFontWeight),
+                textColor: settings.playerTextColor,
+                highlightColor: settings.playerTextColor
             )
         } else {
             Text(line.text)
@@ -108,30 +111,14 @@ private struct LyricLineView: View {
                     size: settings.lyricsFontSize,
                     weight: settings.fontWeight(settings.lyricsFontWeight)
                 ))
-                .foregroundStyle(isCurrent ? Color.accentColor : Color.primary.opacity(0.78))
+                .foregroundStyle(
+                    isCurrent
+                        ? settings.playerTextColor
+                        : settings.playerTextColor.opacity(0.68)
+                )
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)
         }
-    }
-
-    private var highlightedWords: Text {
-        line.words.reduce(Text("")) { partial, word in
-            let progress = player.lyricProgress(for: line, word: word)
-            let color: Color
-            if progress >= 1 {
-                color = .accentColor
-            } else if progress > 0 {
-                color = .accentColor.opacity(0.48 + progress * 0.52)
-            } else {
-                color = .primary.opacity(0.38)
-            }
-            return partial + Text(word.text).foregroundColor(color)
-        }
-    }
-
-    private var lineProgress: Double {
-        guard line.duration > 0 else { return 0 }
-        return min(1, max(0, (player.currentTime - line.startTime) / line.duration))
     }
 
     private var translationSpacing: CGFloat {
@@ -139,42 +126,175 @@ private struct LyricLineView: View {
     }
 }
 
-private struct ScrollingLyricLine: View {
-    let text: Text
-    let progress: Double
+private struct KaraokeLyricView: UIViewRepresentable {
+    let player: AudioPlayerService
+    let line: LyricLine
     let fontSize: Double
     let weight: Font.Weight
-    @State private var textWidth: CGFloat = 0
+    let textColor: Color
+    let highlightColor: Color
 
-    var body: some View {
-        GeometryReader { geometry in
-            let overflow = max(0, textWidth - geometry.size.width)
-            text
-                .font(.system(size: fontSize, weight: weight))
-                .fixedSize(horizontal: true, vertical: false)
-                .background {
-                    GeometryReader { textGeometry in
-                        Color.clear.preference(
-                            key: LyricTextWidthKey.self,
-                            value: textGeometry.size.width
-                        )
-                    }
-                }
-                .offset(x: -overflow * progress)
-                .frame(width: geometry.size.width, alignment: .leading)
-        }
-        .frame(height: max(34, fontSize * 1.35))
-        .clipped()
-        .onPreferenceChange(LyricTextWidthKey.self) { width in
-            textWidth = width
+    func makeUIView(context: Context) -> KaraokeLyricUIView {
+        let view = KaraokeLyricUIView()
+        view.configure(
+            player: player,
+            line: line,
+            fontSize: fontSize,
+            weight: uiFontWeight(weight),
+            textColor: UIColor(textColor),
+            highlightColor: UIColor(highlightColor)
+        )
+        return view
+    }
+
+    func updateUIView(_ uiView: KaraokeLyricUIView, context: Context) {
+        uiView.configure(
+            player: player,
+            line: line,
+            fontSize: fontSize,
+            weight: uiFontWeight(weight),
+            textColor: UIColor(textColor),
+            highlightColor: UIColor(highlightColor)
+        )
+    }
+
+    static func dismantleUIView(_ uiView: KaraokeLyricUIView, coordinator: ()) {
+        uiView.stopDisplayLink()
+    }
+
+    private func uiFontWeight(_ weight: Font.Weight) -> UIFont.Weight {
+        switch weight {
+        case .ultraLight: return .ultraLight
+        case .thin: return .thin
+        case .light: return .light
+        case .regular: return .regular
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .bold: return .bold
+        case .heavy: return .heavy
+        case .black: return .black
+        default: return .bold
         }
     }
 }
 
-private struct LyricTextWidthKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+private final class KaraokeLyricUIView: UIView {
+    private weak var player: AudioPlayerService?
+    private var line: LyricLine?
+    private var font = UIFont.systemFont(ofSize: 28, weight: .bold)
+    private var textColor = UIColor.white
+    private var highlightColor = UIColor.white
+    private var wordWidths: [CGFloat] = []
+    private var displayLink: CADisplayLink?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    func configure(
+        player: AudioPlayerService,
+        line: LyricLine,
+        fontSize: Double,
+        weight: UIFont.Weight,
+        textColor: UIColor,
+        highlightColor: UIColor
+    ) {
+        self.player = player
+        self.line = line
+        self.font = UIFont.systemFont(ofSize: fontSize, weight: weight)
+        self.textColor = textColor
+        self.highlightColor = highlightColor
+        wordWidths = line.words.map {
+            ($0.text as NSString).size(withAttributes: [.font: self.font]).width
+        }
+        startDisplayLink()
+        setNeedsDisplay()
+    }
+
+    func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    private func startDisplayLink() {
+        guard displayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(step))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    @objc private func step() {
+        guard player?.isPlaying == true else { return }
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext(),
+              let line,
+              !line.words.isEmpty else {
+            return
+        }
+
+        let currentTime = player?.preciseCurrentTime() ?? 0
+        let lineProgress: CGFloat = {
+            guard line.duration > 0 else { return 0 }
+            return CGFloat(min(1, max(0, (currentTime - line.startTime) / line.duration)))
+        }()
+        let totalWidth = wordWidths.reduce(0, +)
+        let overflow = max(0, totalWidth - bounds.width)
+        let startX = overflow > 0
+            ? -overflow * lineProgress
+            : (bounds.width - totalWidth) / 2
+        let baselineY = (bounds.height - font.lineHeight) / 2
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: textColor.withAlphaComponent(0.34)
+        ]
+        let highlightAttributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: highlightColor
+        ]
+
+        var cursorX = startX
+        for (index, word) in line.words.enumerated() {
+            let width = wordWidths[index]
+            let wordProgress = player?.lyricProgress(
+                for: line,
+                word: word,
+                at: currentTime
+            ) ?? 0
+            (word.text as NSString).draw(
+                at: CGPoint(x: cursorX, y: baselineY),
+                withAttributes: baseAttributes
+            )
+            if wordProgress > 0 {
+                context.saveGState()
+                context.clip(
+                    to: CGRect(
+                        x: cursorX,
+                        y: baselineY,
+                        width: width * CGFloat(wordProgress),
+                        height: font.lineHeight
+                    )
+                )
+                (word.text as NSString).draw(
+                    at: CGPoint(x: cursorX, y: baselineY),
+                    withAttributes: highlightAttributes
+                )
+                context.restoreGState()
+            }
+            cursorX += width
+        }
     }
 }
 

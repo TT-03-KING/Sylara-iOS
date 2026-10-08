@@ -37,6 +37,8 @@ final class AudioPlayerService {
     @ObservationIgnored private var lastPersistedSecond = -1
     @ObservationIgnored private var currentIndex: Int?
     @ObservationIgnored private var backend: PlaybackBackend = .none
+    @ObservationIgnored private var playbackAnchorTime: TimeInterval = 0
+    @ObservationIgnored private var playbackAnchorDate: Date?
 
     private enum PlaybackBackend {
         case none
@@ -107,6 +109,8 @@ final class AudioPlayerService {
             }
         }
         isPlaying = true
+        syncPlaybackAnchor()
+        updateLiveActivity()
         updateNowPlaying()
     }
 
@@ -120,6 +124,8 @@ final class AudioPlayerService {
             break
         }
         isPlaying = false
+        playbackAnchorDate = nil
+        updateLiveActivity()
         persistPosition(force: true)
         updateNowPlaying()
     }
@@ -147,13 +153,18 @@ final class AudioPlayerService {
 
     func playQueueIndex(_ index: Int) {
         guard queue.indices.contains(index) else { return }
-        currentIndex = index
-        playCurrent(startAt: resumablePosition(for: queue[index]), autoplay: true)
+        let selectedSong = queue[index]
+        queue = Array(queue[index...])
+        sourceQueue = queue
+        currentIndex = 0
+        persistQueueContext()
+        playCurrent(startAt: resumablePosition(for: selectedSong), autoplay: true)
     }
 
     func seek(to time: TimeInterval) {
         let target = min(max(0, time), max(duration, 0))
         currentTime = target
+        syncPlaybackAnchor()
         switch backend {
         case .avPlayer:
             avPlayer?.seek(
@@ -252,6 +263,7 @@ final class AudioPlayerService {
             isPlaying = false
             lyricsDocument = .empty
             currentLyricIndex = nil
+            NowPlayingLiveActivityManager.shared.end()
             nowPlayingService.clear()
             UserDefaults.standard.removeObject(forKey: Keys.lastSongID)
         } else if let song = currentSong {
@@ -259,10 +271,26 @@ final class AudioPlayerService {
         }
     }
 
-    func lyricProgress(for line: LyricLine, word: LyricWord) -> Double {
+    func preciseCurrentTime(at date: Date = Date()) -> TimeInterval {
+        guard isPlaying, let playbackAnchorDate else {
+            return currentTime
+        }
+        let interpolated = playbackAnchorTime + date.timeIntervalSince(playbackAnchorDate)
+        if duration > 0 {
+            return min(duration, max(0, interpolated))
+        }
+        return max(0, interpolated)
+    }
+
+    func lyricProgress(
+        for line: LyricLine,
+        word: LyricWord,
+        at time: TimeInterval? = nil
+    ) -> Double {
         guard currentSong?.id != nil else { return 0 }
+        let referenceTime = time ?? currentTime
         let wordDuration = max(0.02, word.endTime - word.startTime)
-        return min(1, max(0, (currentTime - word.startTime) / wordDuration))
+        return min(1, max(0, (referenceTime - word.startTime) / wordDuration))
     }
 
     private func playCurrent(startAt: TimeInterval, autoplay: Bool) {
@@ -272,8 +300,10 @@ final class AudioPlayerService {
             "Play request: \(song.title), source=\(song.source.rawValue), local=\(song.localPath ?? "nil"), mediaID=\(song.mediaLibraryID ?? "nil"), autoplay=\(autoplay)"
         )
         currentSong = song
+        updateLiveActivity()
         duration = max(song.duration, 0)
         currentTime = min(max(0, startAt), max(duration - 0.1, 0))
+        syncPlaybackAnchor()
         lastPersistedSecond = Int(currentTime)
         lyricsDocument = .empty
         currentLyricIndex = nil
@@ -346,6 +376,7 @@ final class AudioPlayerService {
                 try activateAudioSession()
                 player.play()
                 isPlaying = true
+                syncPlaybackAnchor()
             } catch {
                 isPlaying = false
                 AppLog.log("AVPlayer start failed: \(error.localizedDescription)")
@@ -385,6 +416,7 @@ final class AudioPlayerService {
                 try activateAudioSession()
                 systemPlayer.play()
                 isPlaying = true
+                syncPlaybackAnchor()
             } catch {
                 isPlaying = false
                 AppLog.log("System player start failed: \(error.localizedDescription)")
@@ -452,6 +484,7 @@ final class AudioPlayerService {
         guard seconds.isFinite else { return }
 
         currentTime = max(0, seconds)
+        syncPlaybackAnchor()
         if let itemDuration = avPlayer?.currentItem?.duration.seconds,
            itemDuration.isFinite,
            itemDuration > 0 {
@@ -484,6 +517,7 @@ final class AudioPlayerService {
             duration = itemDuration
         }
         isPlaying = systemPlayer.playbackState == .playing
+        syncPlaybackAnchor()
         syncSystemNowPlayingItem()
         updateLyricIndex()
         persistPosition()
@@ -602,6 +636,31 @@ final class AudioPlayerService {
 
     private func updateLyricIndex() {
         currentLyricIndex = lyricsDocument.lineIndex(at: currentTime)
+        updateLiveActivity()
+    }
+
+    private func updateLiveActivity() {
+        guard let song = currentSong else {
+            NowPlayingLiveActivityManager.shared.end()
+            return
+        }
+        let lyric: String?
+        if let index = currentLyricIndex,
+           lyricsDocument.lines.indices.contains(index) {
+            lyric = lyricsDocument.lines[index].text
+        } else {
+            lyric = nil
+        }
+        NowPlayingLiveActivityManager.shared.update(
+            song: song,
+            lyric: lyric,
+            isPlaying: isPlaying
+        )
+    }
+
+    private func syncPlaybackAnchor(at date: Date = Date()) {
+        playbackAnchorTime = currentTime
+        playbackAnchorDate = date
     }
 
     private func loadLyrics(for song: Song) async {
