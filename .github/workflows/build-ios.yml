@@ -1,0 +1,49 @@
+name: Build iOS Unsigned IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: .
+        run: xcodegen generate
+
+      - name: Build for iOS Device (no signing)
+        working-directory: .
+        run: |
+          xcodebuild build \
+            -project SylaraIOS.xcodeproj \
+            -scheme SylaraIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ./build \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        working-directory: .
+        run: |
+          APP_PATH=$(find ./build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -type d | head -n 1)
+          echo "Found app: $APP_PATH"
+          mkdir -p "${{ github.workspace }}/artifact/Payload"
+          cp -R "$APP_PATH" "${{ github.workspace }}/artifact/Payload/"
+          cd "${{ github.workspace }}/artifact"
+          zip -r Sylara-unsigned.ipa Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sylara-unsigned-ipa
+          path: artifact/Sylara-unsigned.ipa
