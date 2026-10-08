@@ -105,6 +105,7 @@ private struct LyricLineView: View {
                 textColor: settings.playerTextColor,
                 highlightColor: settings.playerTextColor
             )
+            .frame(height: max(34, settings.lyricsFontSize * 1.35))
         } else {
             Text(line.text)
                 .font(.system(

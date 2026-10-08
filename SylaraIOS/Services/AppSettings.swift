@@ -71,7 +71,7 @@ final class AppSettings {
     }
 
     var tintColor: Color {
-        Self.color(fromHex: customAccentHex) ?? accentColor.color
+        Color(red: 0.92, green: 0.18, blue: 0.28)
     }
 
     var playerTextColor: Color {

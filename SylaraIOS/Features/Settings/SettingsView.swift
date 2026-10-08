@@ -67,46 +67,6 @@ struct SettingsView: View {
             }
             .pickerStyle(.segmented)
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("强调色")
-                HStack(spacing: 12) {
-                    ForEach(AccentColorChoice.allCases) { choice in
-                        Button {
-                            settings.customAccentHex = ""
-                            settings.accentColor = choice
-                        } label: {
-                            Circle()
-                                .fill(choice.color)
-                                .frame(width: 30, height: 30)
-                                .overlay {
-                                    if settings.customAccentHex.isEmpty,
-                                       settings.accentColor == choice {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 11, weight: .black))
-                                            .foregroundStyle(.white)
-                                    }
-                                }
-                                .overlay {
-                                    Circle()
-                                        .stroke(.white.opacity(0.5), lineWidth: 1)
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(choice.title)
-                    }
-                }
-
-                ColorPicker(
-                    "自定义颜色",
-                    selection: Binding(
-                        get: { settings.tintColor },
-                        set: { settings.setCustomAccentColor($0) }
-                    ),
-                    supportsOpacity: false
-                )
-            }
-            .padding(.vertical, 4)
-
             Picker("封面密度", selection: $settings.gridDensity) {
                 ForEach(GridDensity.allCases) { density in
                     Text(density.title).tag(density)

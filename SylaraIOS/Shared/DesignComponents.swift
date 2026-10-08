@@ -77,11 +77,11 @@ struct SelectionCheckmark: View {
             Circle()
                 .fill(.ultraThinMaterial)
             Circle()
-                .stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.55), lineWidth: isSelected ? 2.6 : 2.2)
+                .stroke(isSelected ? Color.primary : Color.primary.opacity(0.55), lineWidth: isSelected ? 2.6 : 2.2)
             if isSelected {
                 Image(systemName: "checkmark")
                     .font(.system(size: 11, weight: .black))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.primary)
             }
         }
         .frame(width: 28, height: 28)

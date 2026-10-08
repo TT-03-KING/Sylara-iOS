@@ -110,7 +110,6 @@ final class AudioPlayerService {
         }
         isPlaying = true
         syncPlaybackAnchor()
-        updateLiveActivity()
         updateNowPlaying()
     }
 
@@ -125,7 +124,6 @@ final class AudioPlayerService {
         }
         isPlaying = false
         playbackAnchorDate = nil
-        updateLiveActivity()
         persistPosition(force: true)
         updateNowPlaying()
     }
@@ -263,7 +261,6 @@ final class AudioPlayerService {
             isPlaying = false
             lyricsDocument = .empty
             currentLyricIndex = nil
-            NowPlayingLiveActivityManager.shared.end()
             nowPlayingService.clear()
             UserDefaults.standard.removeObject(forKey: Keys.lastSongID)
         } else if let song = currentSong {
@@ -300,7 +297,6 @@ final class AudioPlayerService {
             "Play request: \(song.title), source=\(song.source.rawValue), local=\(song.localPath ?? "nil"), mediaID=\(song.mediaLibraryID ?? "nil"), autoplay=\(autoplay)"
         )
         currentSong = song
-        updateLiveActivity()
         duration = max(song.duration, 0)
         currentTime = min(max(0, startAt), max(duration - 0.1, 0))
         syncPlaybackAnchor()
@@ -636,26 +632,6 @@ final class AudioPlayerService {
 
     private func updateLyricIndex() {
         currentLyricIndex = lyricsDocument.lineIndex(at: currentTime)
-        updateLiveActivity()
-    }
-
-    private func updateLiveActivity() {
-        guard let song = currentSong else {
-            NowPlayingLiveActivityManager.shared.end()
-            return
-        }
-        let lyric: String?
-        if let index = currentLyricIndex,
-           lyricsDocument.lines.indices.contains(index) {
-            lyric = lyricsDocument.lines[index].text
-        } else {
-            lyric = nil
-        }
-        NowPlayingLiveActivityManager.shared.update(
-            song: song,
-            lyric: lyric,
-            isPlaying: isPlaying
-        )
     }
 
     private func syncPlaybackAnchor(at date: Date = Date()) {

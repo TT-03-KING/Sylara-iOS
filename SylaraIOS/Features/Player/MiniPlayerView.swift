@@ -6,19 +6,19 @@ struct MiniPlayerView: View {
 
     var body: some View {
         if let song = player.currentSong {
-            HStack(spacing: 11) {
+            HStack(spacing: 9) {
                 Button(action: openPlayer) {
-                    HStack(spacing: 11) {
+                    HStack(spacing: 9) {
                         ArtworkView(song: song, cornerRadius: 10)
-                            .frame(width: 50, height: 50)
+                            .frame(width: 42, height: 42)
 
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(currentLyricText ?? "暂无歌词")
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(.primary.opacity(0.86))
                                 .lineLimit(1)
                             Text("\(song.title) · \(song.displayArtist)")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -33,8 +33,8 @@ struct MiniPlayerView: View {
                     player.togglePlayPause()
                 } label: {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 18, weight: .bold))
-                        .frame(width: 34, height: 34)
+                        .font(.system(size: 16, weight: .bold))
+                        .frame(width: 30, height: 30)
                 }
                 .buttonStyle(.plain)
 
@@ -42,13 +42,13 @@ struct MiniPlayerView: View {
                     player.next()
                 } label: {
                     Image(systemName: "forward.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 34, height: 34)
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(width: 30, height: 30)
                 }
                 .buttonStyle(.plain)
             }
-            .padding(8)
-            .glassPanel(cornerRadius: 17)
+            .padding(7)
+            .glassPanel(cornerRadius: 15)
             .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
         }
     }

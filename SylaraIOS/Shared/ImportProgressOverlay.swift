@@ -8,11 +8,11 @@ struct ImportProgressOverlay: View {
             if progress.total > 1 {
                 ProgressView(value: progress.fraction)
                     .progressViewStyle(.linear)
-                    .tint(.accentColor)
+                    .tint(.primary)
             } else {
                 ProgressView()
                     .controlSize(.large)
-                    .tint(.accentColor)
+                    .tint(.primary)
             }
             Text(progress.title)
                 .font(.system(size: 14, weight: .semibold))
