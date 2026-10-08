@@ -37,7 +37,7 @@ final class LyricsService {
                 continue
             }
             AppLog.log(
-                "Lyrics loaded for \(song.title), sourceChars=\(source.count), lines=\(document.lines.count)"
+                "Lyrics loaded for \(song.title), sourceChars=\(source.count), lines=\(document.lines.count), translations=\(document.lines.filter { $0.translation != nil }.count), wordTimed=\(document.lines.filter(\.isWordTimed).count)"
             )
             memoryCache[song.id] = document
             return document

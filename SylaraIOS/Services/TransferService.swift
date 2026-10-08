@@ -48,6 +48,8 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var playerActionSpacing: Double?
     var playerBottomSpacing: Double?
     var miniPlayerHorizontalInset: Double?
+    var playerTextColorHex: String?
+    var playerTextWeight: Int?
 }
 
 struct SettingsTransferEnvelope: Codable {

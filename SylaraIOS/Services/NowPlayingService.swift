@@ -85,7 +85,8 @@ final class NowPlayingService {
             MPMediaItemPropertyAlbumTitle: song.album,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, elapsed),
             MPNowPlayingInfoPropertyPlaybackRate: rate,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
         ]
         if duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = duration

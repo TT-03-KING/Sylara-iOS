@@ -93,10 +93,10 @@ struct SongListRow: View {
 
 struct NowPlayingBarsView: View {
     let isPlaying: Bool
-    private let barCount = 6
+    private let barCount = 4
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.11, paused: !isPlaying)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             HStack(alignment: .center, spacing: 2) {
                 ForEach(0..<barCount, id: \.self) { index in
@@ -112,9 +112,9 @@ struct NowPlayingBarsView: View {
 
     private func barHeight(index: Int, time: TimeInterval) -> CGFloat {
         guard isPlaying else {
-            return CGFloat([5, 9, 7, 12, 8, 6][index])
+            return CGFloat([4, 7, 5, 8][index])
         }
         let wave = (sin(time * 5.2 + Double(index) * 1.13) + 1) / 2
-        return 5 + CGFloat(wave) * 13
+        return 4 + CGFloat(wave) * 6
     }
 }

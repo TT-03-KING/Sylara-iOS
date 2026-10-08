@@ -57,28 +57,31 @@ struct LibraryView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItem(placement: .principal) {
+                PageTitle(title: "歌曲")
+            }
+
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 if !songs.isEmpty {
-                    Button(isSelecting ? "完成" : "选择") {
+                    Button {
                         withAnimation {
                             isSelecting.toggle()
                             if !isSelecting {
                                 selectedIDs.removeAll()
                             }
                         }
+                    } label: {
+                        Image(systemName: isSelecting ? "checkmark.circle.fill" : "checkmark.circle")
+                            .foregroundStyle(.primary)
                     }
+                    .accessibilityLabel(isSelecting ? "完成选择" : "选择歌曲")
                 }
-            }
 
-            ToolbarItem(placement: .principal) {
-                PageTitle(title: "Sylara")
-            }
-
-            ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     viewStyle = viewStyle == .grid ? .list : .grid
                 } label: {
                     Image(systemName: viewStyle == .grid ? "list.bullet" : "square.grid.2x2")
+                        .foregroundStyle(.primary)
                 }
                 .accessibilityLabel("切换显示方式")
 
@@ -99,6 +102,7 @@ struct LibraryView: View {
                     }
                 } label: {
                     Image(systemName: "plus")
+                        .foregroundStyle(.primary)
                 }
                 .accessibilityLabel("添加歌曲")
             }
@@ -232,6 +236,7 @@ struct LibraryView: View {
             }
         } label: {
             Image(systemName: "arrow.up.arrow.down")
+                .foregroundStyle(.primary)
         }
         .accessibilityLabel("排序方式")
     }

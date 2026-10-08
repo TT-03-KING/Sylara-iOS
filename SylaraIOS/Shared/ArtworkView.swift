@@ -1,11 +1,14 @@
 import SwiftUI
 import UIKit
+import CoreImage
 
 @MainActor
 final class ArtworkImageCache {
     static let shared = ArtworkImageCache()
     private let images = NSCache<NSString, UIImage>()
     private let colors = NSCache<NSString, UIColor>()
+    private let blurredImages = NSCache<NSString, UIImage>()
+    private let imageContext = CIContext(options: [.useSoftwareRenderer: false])
 
     func image(for song: Song) -> UIImage? {
         let key = song.id.uuidString as NSString
@@ -78,9 +81,32 @@ final class ArtworkImageCache {
         return vivid
     }
 
+    func blurredImage(for song: Song) -> UIImage? {
+        let key = "blur-\(song.id.uuidString)" as NSString
+        if let cached = blurredImages.object(forKey: key) {
+            return cached
+        }
+        guard let image = image(for: song),
+              let input = CIImage(image: image) else {
+            return nil
+        }
+        let extent = input.extent
+        let output = input
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: 30)
+            .cropped(to: extent)
+        guard let cgImage = imageContext.createCGImage(output, from: extent) else {
+            return nil
+        }
+        let blurred = UIImage(cgImage: cgImage)
+        blurredImages.setObject(blurred, forKey: key)
+        return blurred
+    }
+
     func remove(songID: UUID) {
         images.removeObject(forKey: songID.uuidString as NSString)
         colors.removeObject(forKey: songID.uuidString as NSString)
+        blurredImages.removeObject(forKey: "blur-\(songID.uuidString)" as NSString)
     }
 }
 

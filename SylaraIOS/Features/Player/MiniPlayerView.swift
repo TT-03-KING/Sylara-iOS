@@ -12,18 +12,13 @@ struct MiniPlayerView: View {
                         ArtworkView(song: song, cornerRadius: 10)
                             .frame(width: 50, height: 50)
 
-                        VStack(alignment: .leading, spacing: 1) {
-                            if let lyric = currentLyricText {
-                                Text(lyric)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.primary.opacity(0.82))
-                                    .lineLimit(1)
-                            }
-                            Text(song.title)
-                                .font(.system(size: 13, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(currentLyricText ?? "暂无歌词")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.86))
                                 .lineLimit(1)
-                            Text(song.displayArtist)
-                                .font(.system(size: 10))
+                            Text("\(song.title) · \(song.displayArtist)")
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }

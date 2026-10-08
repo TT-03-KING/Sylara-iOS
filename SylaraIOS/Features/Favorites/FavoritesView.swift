@@ -61,26 +61,29 @@ struct FavoritesView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItem(placement: .principal) {
+                PageTitle(title: "喜爱")
+            }
+
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 if !favorites.isEmpty {
-                    Button(isSelecting ? "完成" : "选择") {
+                    Button {
                         isSelecting.toggle()
                         if !isSelecting {
                             selectedIDs.removeAll()
                         }
+                    } label: {
+                        Image(systemName: isSelecting ? "checkmark.circle.fill" : "checkmark.circle")
+                            .foregroundStyle(.primary)
                     }
+                    .accessibilityLabel(isSelecting ? "完成选择" : "选择歌曲")
                 }
-            }
 
-            ToolbarItem(placement: .principal) {
-                PageTitle(title: "Favorites")
-            }
-
-            ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     viewStyle = viewStyle == .grid ? .list : .grid
                 } label: {
                     Image(systemName: viewStyle == .grid ? "list.bullet" : "square.grid.2x2")
+                        .foregroundStyle(.primary)
                 }
 
                 Menu {
@@ -102,6 +105,7 @@ struct FavoritesView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(.primary)
                 }
             }
         }

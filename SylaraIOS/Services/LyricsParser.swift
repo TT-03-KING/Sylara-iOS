@@ -200,6 +200,13 @@ enum LyricsParser {
                     fallbackEnd: nextStart
                 )
             }
+            if words.isEmpty {
+                words = generatedWordTimings(
+                    text: primaryText,
+                    startTime: startTime,
+                    endTime: nextStart
+                )
+            }
 
             lines.append(
                 LyricLine(
@@ -394,6 +401,37 @@ enum LyricsParser {
 
         if !result.isEmpty {
             result[result.count - 1].endTime = timelineEnd
+        }
+        return result
+    }
+
+    private static func generatedWordTimings(
+        text: String,
+        startTime: TimeInterval,
+        endTime: TimeInterval
+    ) -> [LyricWord] {
+        let tokens = timingTokens(for: text)
+        guard tokens.count > 1 else { return [] }
+
+        let duration = max(0.2, endTime - startTime)
+        let totalWeight = max(1, tokens.reduce(0) { $0 + max(1, $1.count) })
+        var cursor = startTime
+        var result: [LyricWord] = []
+
+        for token in tokens {
+            let ratio = Double(max(1, token.count)) / Double(totalWeight)
+            let next = min(endTime, cursor + duration * ratio)
+            result.append(
+                LyricWord(
+                    startTime: cursor,
+                    endTime: max(cursor + 0.04, next),
+                    text: token
+                )
+            )
+            cursor = next
+        }
+        if !result.isEmpty {
+            result[result.count - 1].endTime = endTime
         }
         return result
     }

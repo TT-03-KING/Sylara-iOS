@@ -69,9 +69,10 @@ struct NowPlayingView: View {
             VStack(spacing: 2) {
                 Text("正在播放")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(settings.playerTextColor.opacity(0.72))
                 Text(player.queueTitle)
                     .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(settings.playerTextColor)
                     .lineLimit(1)
             }
 
@@ -156,14 +157,11 @@ struct NowPlayingView: View {
                         ?? UIColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 1)
                     Color(uiColor: baseColor)
 
-                    if let image = ArtworkImageCache.shared.image(for: song) {
+                    if let image = ArtworkImageCache.shared.blurredImage(for: song) {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFill()
                             .frame(width: geometry.size.width, height: geometry.size.height)
-                            .scaleEffect(1.18)
-                            .blur(radius: 36, opaque: true)
-                            .saturation(2.15)
                             .opacity(0.96)
                             .clipped()
                     }
@@ -214,11 +212,19 @@ struct NowPlayingView: View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(player.currentSong?.title ?? "未在播放")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .font(.system(
+                        size: 24,
+                        weight: settings.fontWeight(settings.playerTextWeight),
+                        design: .rounded
+                    ))
+                    .foregroundStyle(settings.playerTextColor)
                     .lineLimit(2)
                 Text(player.currentSong?.displayArtist ?? "Sylara")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(.system(
+                        size: 15,
+                        weight: settings.fontWeight(max(300, settings.playerTextWeight - 200))
+                    ))
+                    .foregroundStyle(settings.playerTextColor.opacity(0.74))
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -243,11 +249,18 @@ struct NowPlayingView: View {
     private var compactSongDetails: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(player.currentSong?.title ?? "未在播放")
-                .font(.system(size: 15, weight: .bold))
+                .font(.system(
+                    size: 15,
+                    weight: settings.fontWeight(settings.playerTextWeight)
+                ))
+                .foregroundStyle(settings.playerTextColor)
                 .lineLimit(1)
             Text(player.currentSong?.displayArtist ?? "Sylara")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
+                .font(.system(
+                    size: 12,
+                    weight: settings.fontWeight(max(300, settings.playerTextWeight - 200))
+                ))
+                .foregroundStyle(settings.playerTextColor.opacity(0.74))
                 .lineLimit(1)
         }
         .matchedGeometryEffect(id: "player-details", in: morphNamespace)
@@ -286,7 +299,7 @@ struct NowPlayingView: View {
                 Text(timeText(player.duration))
             }
             .font(.system(size: 11, weight: .medium, design: .monospaced))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(settings.playerTextColor.opacity(0.72))
         }
     }
 

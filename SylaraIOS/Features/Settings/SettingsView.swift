@@ -323,6 +323,30 @@ struct SettingsView: View {
                 range: 0...24,
                 suffix: "pt"
             )
+            ColorPicker(
+                "播放文字颜色",
+                selection: Binding(
+                    get: { settings.playerTextColor },
+                    set: { settings.setPlayerTextColor($0) }
+                ),
+                supportsOpacity: false
+            )
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("播放文字粗细")
+                    Spacer()
+                    Text("\(settings.playerTextWeight)")
+                        .foregroundStyle(.secondary)
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(settings.playerTextWeight) },
+                        set: { settings.playerTextWeight = Int($0) }
+                    ),
+                    in: 300...900,
+                    step: 100
+                )
+            }
         }
     }
 

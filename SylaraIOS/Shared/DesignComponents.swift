@@ -94,8 +94,7 @@ struct PageTitle: View {
 
     var body: some View {
         Text(title)
-            .font(.system(size: 24, weight: .bold, design: .serif))
-            .italic()
+            .font(.system(size: 24, weight: .bold))
             .lineLimit(1)
     }
 }

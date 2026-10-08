@@ -63,9 +63,19 @@ final class AppSettings {
     var miniPlayerHorizontalInset: Double {
         didSet { defaults.set(miniPlayerHorizontalInset, forKey: Keys.miniPlayerHorizontalInset) }
     }
+    var playerTextColorHex: String {
+        didSet { defaults.set(playerTextColorHex, forKey: Keys.playerTextColorHex) }
+    }
+    var playerTextWeight: Int {
+        didSet { defaults.set(playerTextWeight, forKey: Keys.playerTextWeight) }
+    }
 
     var tintColor: Color {
         Self.color(fromHex: customAccentHex) ?? accentColor.color
+    }
+
+    var playerTextColor: Color {
+        Self.color(fromHex: playerTextColorHex) ?? .white
     }
 
     private let defaults: UserDefaults
@@ -73,7 +83,7 @@ final class AppSettings {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         appearance = AppAppearance(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
-        accentColor = AccentColorChoice(rawValue: defaults.string(forKey: Keys.accentColor) ?? "") ?? .teal
+        accentColor = AccentColorChoice(rawValue: defaults.string(forKey: Keys.accentColor) ?? "") ?? .red
         customAccentHex = defaults.string(forKey: Keys.customAccentHex) ?? ""
         launchAnimationDuration = defaults.object(forKey: Keys.launchAnimationDuration) as? Double ?? 1.5
         showLaunchProgress = defaults.object(forKey: Keys.showLaunchProgress) as? Bool ?? true
@@ -91,6 +101,8 @@ final class AppSettings {
         playerActionSpacing = defaults.object(forKey: Keys.playerActionSpacing) as? Double ?? 28
         playerBottomSpacing = defaults.object(forKey: Keys.playerBottomSpacing) as? Double ?? 26
         miniPlayerHorizontalInset = defaults.object(forKey: Keys.miniPlayerHorizontalInset) as? Double ?? 0
+        playerTextColorHex = defaults.string(forKey: Keys.playerTextColorHex) ?? "#FFFFFF"
+        playerTextWeight = defaults.object(forKey: Keys.playerTextWeight) as? Int ?? 700
     }
 
     func snapshot() -> AppSettingsSnapshot {
@@ -113,7 +125,9 @@ final class AppSettings {
             playerControlSize: playerControlSize,
             playerActionSpacing: playerActionSpacing,
             playerBottomSpacing: playerBottomSpacing,
-            miniPlayerHorizontalInset: miniPlayerHorizontalInset
+            miniPlayerHorizontalInset: miniPlayerHorizontalInset,
+            playerTextColorHex: playerTextColorHex,
+            playerTextWeight: playerTextWeight
         )
     }
 
@@ -137,10 +151,16 @@ final class AppSettings {
         playerActionSpacing = min(40, max(14, snapshot.playerActionSpacing ?? playerActionSpacing))
         playerBottomSpacing = min(44, max(12, snapshot.playerBottomSpacing ?? playerBottomSpacing))
         miniPlayerHorizontalInset = min(24, max(0, snapshot.miniPlayerHorizontalInset ?? miniPlayerHorizontalInset))
+        playerTextColorHex = snapshot.playerTextColorHex ?? playerTextColorHex
+        playerTextWeight = min(900, max(300, snapshot.playerTextWeight ?? playerTextWeight))
     }
 
     func setCustomAccentColor(_ color: Color) {
         customAccentHex = Self.hexString(from: color)
+    }
+
+    func setPlayerTextColor(_ color: Color) {
+        playerTextColorHex = Self.hexString(from: color)
     }
 
     private static func color(fromHex hex: String) -> Color? {
@@ -199,6 +219,7 @@ enum AppAppearance: String, Codable, CaseIterable, Identifiable {
 }
 
 enum AccentColorChoice: String, Codable, CaseIterable, Identifiable {
+    case red
     case teal
     case blue
     case pink
@@ -210,6 +231,7 @@ enum AccentColorChoice: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .red: return "红色"
         case .teal: return "青绿"
         case .blue: return "海蓝"
         case .pink: return "珊瑚"
@@ -221,6 +243,7 @@ enum AccentColorChoice: String, Codable, CaseIterable, Identifiable {
 
     var color: Color {
         switch self {
+        case .red: return Color(red: 0.92, green: 0.18, blue: 0.28)
         case .teal: return Color(red: 0.12, green: 0.72, blue: 0.68)
         case .blue: return Color(red: 0.20, green: 0.48, blue: 0.96)
         case .pink: return Color(red: 0.93, green: 0.35, blue: 0.50)
@@ -300,4 +323,6 @@ private enum Keys {
     static let playerActionSpacing = "sylara.ios.playerActionSpacing"
     static let playerBottomSpacing = "sylara.ios.playerBottomSpacing"
     static let miniPlayerHorizontalInset = "sylara.ios.miniPlayerHorizontalInset"
+    static let playerTextColorHex = "sylara.ios.playerTextColorHex"
+    static let playerTextWeight = "sylara.ios.playerTextWeight"
 }
