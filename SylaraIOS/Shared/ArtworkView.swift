@@ -5,6 +5,7 @@ import UIKit
 final class ArtworkImageCache {
     static let shared = ArtworkImageCache()
     private let images = NSCache<NSString, UIImage>()
+    private let colors = NSCache<NSString, UIColor>()
 
     func image(for song: Song) -> UIImage? {
         let key = song.id.uuidString as NSString
@@ -18,8 +19,62 @@ final class ArtworkImageCache {
         return image
     }
 
+    func color(for song: Song) -> UIColor? {
+        let key = song.id.uuidString as NSString
+        if let cached = colors.object(forKey: key) {
+            return cached
+        }
+        guard let image = image(for: song) else { return nil }
+
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format)
+        let averageImage = renderer.image { _ in
+            image.draw(in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        guard let cgImage = averageImage.cgImage else { return nil }
+
+        let width = cgImage.width
+        let height = cgImage.height
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let data = context.data else { return nil }
+        let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        let red = CGFloat(pixels[0]) / 255
+        let green = CGFloat(pixels[1]) / 255
+        let blue = CGFloat(pixels[2]) / 255
+        let average = UIColor(red: red, green: green, blue: blue, alpha: 1)
+
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        var brightness: CGFloat = 0
+        var alpha: CGFloat = 0
+        average.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+
+        let vivid = UIColor(
+            hue: hue,
+            saturation: min(1, max(0.52, saturation * 1.7)),
+            brightness: min(0.72, max(0.34, brightness * 0.92)),
+            alpha: 1
+        )
+        colors.setObject(vivid, forKey: key)
+        return vivid
+    }
+
     func remove(songID: UUID) {
         images.removeObject(forKey: songID.uuidString as NSString)
+        colors.removeObject(forKey: songID.uuidString as NSString)
     }
 }
 

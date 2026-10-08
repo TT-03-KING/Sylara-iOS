@@ -271,6 +271,8 @@ final class AudioPlayerService {
         duration = max(song.duration, 0)
         currentTime = min(max(0, startAt), max(duration - 0.1, 0))
         lastPersistedSecond = Int(currentTime)
+        lyricsDocument = .empty
+        currentLyricIndex = nil
 
         if song.source == .imported, let url = song.localURL {
             prepareAVPlayer(url: url, song: song, startAt: currentTime, autoplay: autoplay)
@@ -542,6 +544,7 @@ final class AudioPlayerService {
         guard currentSong?.id == song.id else { return }
         lyricsDocument = document
         updateLyricIndex()
+        updateNowPlaying()
     }
 
     private func persistPosition(force: Bool = false) {
@@ -561,8 +564,31 @@ final class AudioPlayerService {
             song: song,
             elapsed: currentTime,
             duration: duration,
-            rate: isPlaying ? 1 : 0
+            rate: isPlaying ? 1 : 0,
+            lyrics: systemLyrics
         )
+    }
+
+    private var systemLyrics: String? {
+        guard let song = currentSong else { return nil }
+        if lyricsDocument.lines.count == 1,
+           let line = lyricsDocument.lines.first,
+           line.text == song.title,
+           line.translation == song.displayArtist {
+            return nil
+        }
+
+        let lines = lyricsDocument.lines.compactMap { line -> String? in
+            let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            if let translation = line.translation?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !translation.isEmpty {
+                return "\(text)\n\(translation)"
+            }
+            return text
+        }
+        guard !lines.isEmpty else { return nil }
+        return lines.joined(separator: "\n")
     }
 
     private func updateNowPlayingElapsed() {

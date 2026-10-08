@@ -28,7 +28,7 @@ enum LyricsParser {
         case other
     }
 
-    static func parse(_ source: String) -> LyricsDocument {
+    static func parse(_ source: String, duration: TimeInterval = 0) -> LyricsDocument {
         let normalized = source
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -111,6 +111,22 @@ enum LyricsParser {
                     )
                     order += 1
                 }
+            }
+        }
+
+        if rawLines.isEmpty, !pendingUntimedLines.isEmpty {
+            let spacing = duration > 0
+                ? max(0.4, duration / Double(pendingUntimedLines.count))
+                : 2.8
+            for (index, text) in pendingUntimedLines.enumerated() {
+                rawLines.append(
+                    RawLine(
+                        startTime: Double(index) * spacing,
+                        text: text,
+                        words: [],
+                        sourceOrder: index
+                    )
+                )
             }
         }
 

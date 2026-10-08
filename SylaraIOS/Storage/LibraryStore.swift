@@ -221,7 +221,7 @@ final class LibraryStore {
     }
 
     func addSongs(_ songs: [Song], to playlist: Playlist) {
-        let existingIDs = Set(playlist.items.compactMap { $0.song?.id })
+        var existingIDs = Set(playlist.items.compactMap { $0.song?.id })
         var nextPosition = (playlist.items.map(\.position).max() ?? -1) + 1
         var inserted = 0
 
@@ -232,16 +232,24 @@ final class LibraryStore {
                 song: song
             )
             context.insert(item)
-            item.playlist = playlist
+            playlist.items.append(item)
+            if item.playlist == nil {
+                item.playlist = playlist
+            }
+            existingIDs.insert(song.id)
             nextPosition += 1
             inserted += 1
         }
 
         playlist.updatedAt = Date()
-        try? save()
-        noticeMessage = inserted > 0
-            ? "已加入 \(inserted) 首歌曲"
-            : "这些歌曲已经在歌单中"
+        do {
+            try save()
+            noticeMessage = inserted > 0
+                ? "已加入 \(inserted) 首歌曲"
+                : "这些歌曲已经在歌单中"
+        } catch {
+            present(error, title: "加入歌单失败")
+        }
     }
 
     func removeSongs(_ songs: [Song], from playlist: Playlist) {

@@ -59,7 +59,6 @@ struct PlaylistsView: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .background(.ultraThinMaterial)
-                .safeAreaPadding(.bottom, player.hasCurrentSong ? 76 : 0)
                 .animation(.snappy(duration: 0.24), value: playlists.map(\.id))
             }
         }
@@ -114,10 +113,9 @@ struct PlaylistsView: View {
                 playlistToRename = nil
             }
         }
-        .confirmationDialog(
+        .alert(
             "删除歌单“\(playlistToDelete?.name ?? "")”？",
-            isPresented: deleteBinding,
-            titleVisibility: .visible
+            isPresented: deleteBinding
         ) {
             Button("删除歌单", role: .destructive) {
                 if let playlistToDelete {

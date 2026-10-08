@@ -13,6 +13,9 @@ struct RootView: View {
             NavigationStack {
                 LibraryView()
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                miniPlayer
+            }
             .tabItem {
                 Label("音乐", systemImage: "music.note.house")
             }
@@ -21,6 +24,9 @@ struct RootView: View {
             NavigationStack {
                 FavoritesView()
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                miniPlayer
+            }
             .tabItem {
                 Label("喜爱", systemImage: "heart")
             }
@@ -28,6 +34,9 @@ struct RootView: View {
 
             NavigationStack {
                 PlaylistsView()
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                miniPlayer
             }
             .tabItem {
                 Label("歌单", systemImage: "rectangle.stack")
@@ -42,17 +51,7 @@ struct RootView: View {
             }
             .tag(AppTab.settings)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if player.hasCurrentSong, selectedTab != .settings {
-                MiniPlayerView {
-                    showsNowPlaying = true
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 4)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .sheet(isPresented: $showsNowPlaying) {
+        .fullScreenCover(isPresented: $showsNowPlaying) {
             NowPlayingView()
         }
         .overlay(alignment: .top) {
@@ -87,6 +86,18 @@ struct RootView: View {
             get: { library.errorPresentation },
             set: { library.errorPresentation = $0 }
         )
+    }
+
+    @ViewBuilder
+    private var miniPlayer: some View {
+        if player.hasCurrentSong {
+            MiniPlayerView {
+                showsNowPlaying = true
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 4)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
     }
 }
 

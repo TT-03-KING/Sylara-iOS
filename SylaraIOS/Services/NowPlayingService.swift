@@ -60,7 +60,8 @@ final class NowPlayingService {
         song: Song,
         elapsed: TimeInterval,
         duration: TimeInterval,
-        rate: Float
+        rate: Float,
+        lyrics: String?
     ) {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: song.title,
@@ -72,6 +73,9 @@ final class NowPlayingService {
         ]
         if duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = duration
+        }
+        if let lyrics, !lyrics.isEmpty {
+            info[MPMediaItemPropertyLyrics] = lyrics
         }
         if let artworkData = song.artworkData,
            let image = UIImage(data: artworkData) {

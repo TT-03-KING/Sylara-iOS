@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import AVFoundation
 
 @MainActor
 @Observable
@@ -16,13 +17,16 @@ final class LyricsService {
             source = embedded
         } else if let sidecar = try? sidecarLyrics(for: song) {
             source = sidecar
+        } else if let embedded = await embeddedMetadataLyrics(for: song) {
+            song.embeddedLyrics = embedded
+            source = embedded
         } else {
             source = nil
         }
 
         let document: LyricsDocument
         if let source, !source.isEmpty {
-            document = LyricsParser.parse(source)
+            document = LyricsParser.parse(source, duration: song.duration)
         } else {
             document = fallbackLyrics(for: song)
         }
@@ -58,6 +62,12 @@ final class LyricsService {
         let adjacent = audioURL.deletingPathExtension().appendingPathExtension("lrc")
         guard FileManager.default.fileExists(atPath: adjacent.path) else { return nil }
         return try String(contentsOf: adjacent, encoding: .utf8)
+    }
+
+    private func embeddedMetadataLyrics(for song: Song) async -> String? {
+        guard let url = song.localURL else { return nil }
+        let asset = AVURLAsset(url: url)
+        return await FileImportService.embeddedLyrics(for: asset)
     }
 
     private func fallbackLyrics(for song: Song) -> LyricsDocument {

@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 struct LibraryView: View {
     @Environment(AppSettings.self) private var settings
@@ -120,24 +121,27 @@ struct LibraryView: View {
                 )
             }
         }
-        .fileImporter(
-            isPresented: $showsImporter,
-            allowedContentTypes: [.audio],
-            allowsMultipleSelection: true
-        ) { result in
-            guard case let .success(urls) = result else { return }
-            Task {
-                await library.importPickedFiles(urls)
-            }
+        .sheet(isPresented: $showsImporter) {
+            AudioDocumentPicker(
+                onSelect: { urls in
+                    showsImporter = false
+                    Task {
+                        await library.importPickedFiles(urls)
+                    }
+                },
+                onCancel: {
+                    showsImporter = false
+                }
+            )
+            .ignoresSafeArea()
         }
         .sheet(isPresented: $showsPlaylistPicker) {
             PlaylistPickerSheet(songs: playlistPickerSongs)
         }
         .lyricsImporter(target: $lyricsTarget, isPresented: $showsLyricsImporter)
-        .confirmationDialog(
+        .alert(
             "删除所选歌曲？",
-            isPresented: $showsDeleteConfirmation,
-            titleVisibility: .visible
+            isPresented: $showsDeleteConfirmation
         ) {
             Button("删除 \(selectedIDs.count) 首歌曲", role: .destructive) {
                 player.handleDeletedSongs(selectedSongs)
@@ -189,7 +193,7 @@ struct LibraryView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
-                .padding(.bottom, player.hasCurrentSong ? 92 : 24)
+                .padding(.bottom, 24)
                 .animation(.snappy(duration: 0.24), value: filteredSongs.map(\.id))
             }
         case .list:
@@ -319,4 +323,50 @@ struct LibraryView: View {
 private enum LibraryViewStyle {
     case grid
     case list
+}
+
+private struct AudioDocumentPicker: UIViewControllerRepresentable {
+    let onSelect: ([URL]) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelect: onSelect, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.audio],
+            asCopy: false
+        )
+        picker.allowsMultipleSelection = true
+        picker.shouldShowFileExtensions = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(
+        _ uiViewController: UIDocumentPickerViewController,
+        context: Context
+    ) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let onSelect: ([URL]) -> Void
+        private let onCancel: () -> Void
+
+        init(onSelect: @escaping ([URL]) -> Void, onCancel: @escaping () -> Void) {
+            self.onSelect = onSelect
+            self.onCancel = onCancel
+        }
+
+        func documentPicker(
+            _ controller: UIDocumentPickerViewController,
+            didPickDocumentsAt urls: [URL]
+        ) {
+            onSelect(urls)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onCancel()
+        }
+    }
 }

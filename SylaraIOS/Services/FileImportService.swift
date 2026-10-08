@@ -120,22 +120,57 @@ enum FileImportService {
             .id3MetadataAlbumTitle,
             .iTunesMetadataAlbum
         ]
-        let lyricsIDs: Set<AVMetadataIdentifier> = [
-            .commonIdentifierDescription,
-            .id3MetadataUnsynchronizedLyric,
-            .iTunesMetadataLyrics
-        ]
 
         async let title = firstString(in: items, matching: titleIDs)
         async let artist = firstString(in: items, matching: artistIDs)
         async let album = firstString(in: items, matching: albumIDs)
-        async let lyrics = firstString(in: items, matching: lyricsIDs)
+        async let lyrics = embeddedLyrics(in: items)
         async let artworkData = firstData(
             in: items,
             matching: [.commonIdentifierArtwork, .iTunesMetadataCoverArt]
         )
 
         return await (title, artist, album, lyrics, artworkData)
+    }
+
+    static func embeddedLyrics(for asset: AVAsset) async -> String? {
+        guard let items = try? await metadataItems(for: asset) else { return nil }
+        return await embeddedLyrics(in: items)
+    }
+
+    private static func embeddedLyrics(in items: [AVMetadataItem]) async -> String? {
+        let knownIdentifiers: Set<AVMetadataIdentifier> = [
+            .id3MetadataUnsynchronizedLyric,
+            .iTunesMetadataLyrics
+        ]
+
+        for item in items {
+            let identifier = item.identifier?.rawValue.lowercased() ?? ""
+            let isKnownIdentifier = item.identifier.map {
+                knownIdentifiers.contains($0)
+            } ?? false
+            guard isKnownIdentifier || identifier.contains("lyric") else { continue }
+
+            if let value = try? await item.load(.stringValue),
+               let lyrics = normalizedLyrics(value) {
+                return lyrics
+            }
+
+            if let data = try? await item.load(.dataValue),
+               let value = String(data: data, encoding: .utf8),
+               let lyrics = normalizedLyrics(value) {
+                return lyrics
+            }
+        }
+        return nil
+    }
+
+    private static func normalizedLyrics(_ value: String) -> String? {
+        let cleaned = value
+            .replacingOccurrences(of: "\u{0000}", with: "")
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     private static func firstString(

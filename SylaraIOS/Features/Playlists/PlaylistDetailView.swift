@@ -157,10 +157,9 @@ struct PlaylistDetailView: View {
                 library.renamePlaylist(playlist, to: renameText)
             }
         }
-        .confirmationDialog(
+        .alert(
             "删除歌单“\(playlist.name)”？",
-            isPresented: $showsDelete,
-            titleVisibility: .visible
+            isPresented: $showsDelete
         ) {
             Button("删除歌单", role: .destructive) {
                 library.deletePlaylist(playlist)
@@ -242,7 +241,7 @@ struct PlaylistDetailView: View {
             }
             .padding(.horizontal, 14)
             .padding(.top, 8)
-            .padding(.bottom, player.hasCurrentSong ? 92 : 24)
+            .padding(.bottom, 24)
             .animation(.snappy(duration: 0.24), value: songs.map(\.id))
         }
     }
