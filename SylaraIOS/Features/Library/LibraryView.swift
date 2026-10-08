@@ -75,6 +75,7 @@ struct LibraryView: View {
                             .foregroundStyle(.primary)
                     }
                     .accessibilityLabel(isSelecting ? "完成选择" : "选择歌曲")
+                    .tint(.primary)
                 }
 
                 Button {
@@ -84,6 +85,7 @@ struct LibraryView: View {
                         .foregroundStyle(.primary)
                 }
                 .accessibilityLabel("切换显示方式")
+                .tint(.primary)
 
                 sortMenu
 
@@ -105,8 +107,8 @@ struct LibraryView: View {
                         .foregroundStyle(.primary)
                 }
                 .accessibilityLabel("添加歌曲")
+                .tint(.primary)
             }
-            .tint(.primary)
         }
         .searchable(text: $searchText, prompt: "搜索歌曲、歌手或专辑")
         .safeAreaInset(edge: .bottom) {
@@ -239,6 +241,7 @@ struct LibraryView: View {
             Image(systemName: "arrow.up.arrow.down")
                 .foregroundStyle(.primary)
         }
+        .tint(.primary)
         .accessibilityLabel("排序方式")
     }
 

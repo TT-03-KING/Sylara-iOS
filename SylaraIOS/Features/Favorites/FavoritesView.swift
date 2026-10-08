@@ -77,6 +77,7 @@ struct FavoritesView: View {
                             .foregroundStyle(.primary)
                     }
                     .accessibilityLabel(isSelecting ? "完成选择" : "选择歌曲")
+                    .tint(.primary)
                 }
 
                 Button {
@@ -85,6 +86,7 @@ struct FavoritesView: View {
                     Image(systemName: viewStyle == .grid ? "list.bullet" : "square.grid.2x2")
                         .foregroundStyle(.primary)
                 }
+                .tint(.primary)
 
                 Menu {
                     Button {
@@ -107,8 +109,8 @@ struct FavoritesView: View {
                     Image(systemName: "ellipsis.circle")
                 .foregroundStyle(.primary)
                 }
+                .tint(.primary)
             }
-            .tint(.primary)
         }
         .searchable(text: $searchText, prompt: "在喜爱中搜索")
         .safeAreaInset(edge: .bottom) {
