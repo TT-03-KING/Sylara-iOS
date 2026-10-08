@@ -104,7 +104,7 @@ struct RootView: View {
             MiniPlayerView {
                 showsNowPlaying = true
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, CGFloat(settings.miniPlayerHorizontalInset))
             .padding(.bottom, 4)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }

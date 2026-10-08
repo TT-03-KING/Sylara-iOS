@@ -44,6 +44,10 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var artworkCornerRadius: Double
     var gridDensity: String
     var librarySort: String
+    var playerControlSize: Double?
+    var playerActionSpacing: Double?
+    var playerBottomSpacing: Double?
+    var miniPlayerHorizontalInset: Double?
 }
 
 struct SettingsTransferEnvelope: Codable {

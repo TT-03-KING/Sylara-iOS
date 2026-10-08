@@ -51,6 +51,18 @@ final class AppSettings {
     var librarySort: LibrarySort {
         didSet { defaults.set(librarySort.rawValue, forKey: Keys.librarySort) }
     }
+    var playerControlSize: Double {
+        didSet { defaults.set(playerControlSize, forKey: Keys.playerControlSize) }
+    }
+    var playerActionSpacing: Double {
+        didSet { defaults.set(playerActionSpacing, forKey: Keys.playerActionSpacing) }
+    }
+    var playerBottomSpacing: Double {
+        didSet { defaults.set(playerBottomSpacing, forKey: Keys.playerBottomSpacing) }
+    }
+    var miniPlayerHorizontalInset: Double {
+        didSet { defaults.set(miniPlayerHorizontalInset, forKey: Keys.miniPlayerHorizontalInset) }
+    }
 
     var tintColor: Color {
         Self.color(fromHex: customAccentHex) ?? accentColor.color
@@ -75,6 +87,10 @@ final class AppSettings {
         artworkCornerRadius = defaults.object(forKey: Keys.artworkCornerRadius) as? Double ?? 14
         gridDensity = GridDensity(rawValue: defaults.string(forKey: Keys.gridDensity) ?? "") ?? .comfortable
         librarySort = LibrarySort(rawValue: defaults.string(forKey: Keys.librarySort) ?? "") ?? .recent
+        playerControlSize = defaults.object(forKey: Keys.playerControlSize) as? Double ?? 64
+        playerActionSpacing = defaults.object(forKey: Keys.playerActionSpacing) as? Double ?? 28
+        playerBottomSpacing = defaults.object(forKey: Keys.playerBottomSpacing) as? Double ?? 26
+        miniPlayerHorizontalInset = defaults.object(forKey: Keys.miniPlayerHorizontalInset) as? Double ?? 0
     }
 
     func snapshot() -> AppSettingsSnapshot {
@@ -93,7 +109,11 @@ final class AppSettings {
             resumePlayback: resumePlayback,
             artworkCornerRadius: artworkCornerRadius,
             gridDensity: gridDensity.rawValue,
-            librarySort: librarySort.rawValue
+            librarySort: librarySort.rawValue,
+            playerControlSize: playerControlSize,
+            playerActionSpacing: playerActionSpacing,
+            playerBottomSpacing: playerBottomSpacing,
+            miniPlayerHorizontalInset: miniPlayerHorizontalInset
         )
     }
 
@@ -113,6 +133,10 @@ final class AppSettings {
         artworkCornerRadius = min(28, max(0, snapshot.artworkCornerRadius))
         gridDensity = GridDensity(rawValue: snapshot.gridDensity) ?? gridDensity
         librarySort = LibrarySort(rawValue: snapshot.librarySort) ?? librarySort
+        playerControlSize = min(76, max(52, snapshot.playerControlSize ?? playerControlSize))
+        playerActionSpacing = min(40, max(14, snapshot.playerActionSpacing ?? playerActionSpacing))
+        playerBottomSpacing = min(44, max(12, snapshot.playerBottomSpacing ?? playerBottomSpacing))
+        miniPlayerHorizontalInset = min(24, max(0, snapshot.miniPlayerHorizontalInset ?? miniPlayerHorizontalInset))
     }
 
     func setCustomAccentColor(_ color: Color) {
@@ -272,4 +296,8 @@ private enum Keys {
     static let artworkCornerRadius = "sylara.ios.artworkCornerRadius"
     static let gridDensity = "sylara.ios.gridDensity"
     static let librarySort = "sylara.ios.librarySort"
+    static let playerControlSize = "sylara.ios.playerControlSize"
+    static let playerActionSpacing = "sylara.ios.playerActionSpacing"
+    static let playerBottomSpacing = "sylara.ios.playerBottomSpacing"
+    static let miniPlayerHorizontalInset = "sylara.ios.miniPlayerHorizontalInset"
 }

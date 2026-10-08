@@ -119,5 +119,6 @@ struct LaunchContainerView: View {
             }
             .padding(36)
         }
+        .animation(.easeInOut(duration: 0.45), value: player.currentSong?.id)
     }
 }

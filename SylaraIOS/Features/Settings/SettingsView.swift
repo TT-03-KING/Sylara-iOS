@@ -16,6 +16,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             appearanceSection(settings: settings)
+            playerLayoutSection(settings: settings)
             playbackSection(settings: settings)
             launchSection(settings: settings)
             lyricsSection(settings: settings)
@@ -291,6 +292,54 @@ struct SettingsView: View {
             showsExporter = true
         } catch {
             transferError = error.localizedDescription
+        }
+    }
+
+    private func playerLayoutSection(settings model: AppSettings) -> some View {
+        @Bindable var settings = model
+
+        return Section("播放器布局") {
+            layoutSlider(
+                title: "控制按钮大小",
+                value: $settings.playerControlSize,
+                range: 52...76,
+                suffix: "pt"
+            )
+            layoutSlider(
+                title: "底部按钮间距",
+                value: $settings.playerActionSpacing,
+                range: 14...40,
+                suffix: "pt"
+            )
+            layoutSlider(
+                title: "底部区域间距",
+                value: $settings.playerBottomSpacing,
+                range: 12...44,
+                suffix: "pt"
+            )
+            layoutSlider(
+                title: "迷你播放器边距",
+                value: $settings.miniPlayerHorizontalInset,
+                range: 0...24,
+                suffix: "pt"
+            )
+        }
+    }
+
+    private func layoutSlider(
+        title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        suffix: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("\(Int(value.wrappedValue.rounded())) \(suffix)")
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range, step: 1)
         }
     }
 

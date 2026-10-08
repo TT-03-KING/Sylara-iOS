@@ -88,17 +88,15 @@ struct ArtworkView: View {
     let song: Song?
     var cornerRadius: CGFloat = 14
     var symbolScale: CGFloat = 0.28
-    @State private var image: UIImage?
 
     var body: some View {
         GeometryReader { geometry in
             ZStack {
                 placeholder
-                if let image {
+                if let image = ArtworkImageCache.shared.image(for: song) {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
-                        .transition(.opacity)
                 } else {
                     Image(systemName: "music.note")
                         .font(.system(size: min(geometry.size.width, geometry.size.height) * symbolScale, weight: .semibold))
@@ -110,17 +108,6 @@ struct ArtworkView: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: song?.id) {
-            guard let song else {
-                image = nil
-                return
-            }
-            let loaded = ArtworkImageCache.shared.image(for: song)
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.18)) {
-                image = loaded
-            }
-        }
     }
 
     private var placeholder: some View {

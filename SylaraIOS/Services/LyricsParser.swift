@@ -16,6 +16,7 @@ enum LyricsParser {
         var text: String
         var words: [LyricWord]
         var sourceOrder: Int
+        var isTranslation: Bool
     }
 
     private enum TextScript {
@@ -60,6 +61,7 @@ enum LyricsParser {
             ).trimmingCharacters(in: .whitespaces)
 
             if timestampMatches.isEmpty {
+                let isTranslation = isTranslationLine(content)
                 let cleaned = cleanText(content)
                 if !cleaned.isEmpty {
                     if let last = rawLines.last {
@@ -68,7 +70,8 @@ enum LyricsParser {
                                 startTime: last.startTime,
                                 text: cleaned,
                                 words: [],
-                                sourceOrder: order
+                                sourceOrder: order,
+                                isTranslation: isTranslation
                             )
                         )
                         order += 1
@@ -82,16 +85,17 @@ enum LyricsParser {
             let wordResult = parseWordTimings(from: content)
             let text = cleanText(wordResult.text)
             guard !text.isEmpty || !wordResult.words.isEmpty else { continue }
-
+            let isTranslation = isTranslationLine(content)
             let rawStartIndex = rawLines.count
-            for timestampMatch in timestampMatches {
-                guard let time = timestampValue(from: timestampMatch, in: line) else { continue }
+            if let timestampMatch = timestampMatches.first,
+               let time = timestampValue(from: timestampMatch, in: line) {
                 rawLines.append(
                     RawLine(
                         startTime: time,
                         text: text,
                         words: wordResult.words,
-                        sourceOrder: order
+                        sourceOrder: order,
+                        isTranslation: isTranslation
                     )
                 )
                 order += 1
@@ -106,7 +110,8 @@ enum LyricsParser {
                             startTime: rawLines[index].startTime,
                             text: attached,
                             words: [],
-                            sourceOrder: order
+                            sourceOrder: order,
+                            isTranslation: rawLines[index].isTranslation
                         )
                     )
                     order += 1
@@ -124,7 +129,8 @@ enum LyricsParser {
                         startTime: Double(index) * spacing,
                         text: text,
                         words: [],
-                        sourceOrder: index
+                        sourceOrder: index,
+                        isTranslation: false
                     )
                 )
             }
@@ -153,7 +159,11 @@ enum LyricsParser {
             let uniqueTexts = deduplicatedTexts(sorted.map(\.text))
             guard !uniqueTexts.isEmpty else { continue }
 
-            let sourcePrimary = sorted.min { $0.sourceOrder < $1.sourceOrder }?.text
+            let sourcePrimary = sorted
+                .filter { !$0.isTranslation }
+                .min { $0.sourceOrder < $1.sourceOrder }?
+                .text
+                ?? sorted.min { $0.sourceOrder < $1.sourceOrder }?.text
             let primaryIndex = sourcePrimary
                 .flatMap { uniqueTexts.firstIndex(of: $0) }
                 ?? primaryTextIndex(
@@ -161,9 +171,14 @@ enum LyricsParser {
                     dominantScript: documentScript
                 )
             let primaryText = uniqueTexts[primaryIndex]
-            let translationTexts = uniqueTexts.enumerated()
-                .filter { $0.offset != primaryIndex }
-                .map(\.element)
+            let explicitTranslationTexts = deduplicatedTexts(
+                sorted.filter(\.isTranslation).map(\.text)
+            ).filter { $0 != primaryText }
+            let translationTexts = explicitTranslationTexts.isEmpty
+                ? uniqueTexts.enumerated()
+                    .filter { $0.offset != primaryIndex }
+                    .map(\.element)
+                : explicitTranslationTexts
             let translation = translationTexts.isEmpty ? nil : translationTexts.joined(separator: "\n")
 
             let nextStart = index + 1 < groups.count
@@ -406,6 +421,20 @@ enum LyricsParser {
             result = String(result.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return result
+    }
+
+    private static func isTranslationLine(_ text: String) -> Bool {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return value.hasPrefix("//")
+            || value.hasPrefix("【翻译】")
+            || value.hasPrefix("[翻译]")
+            || value.hasPrefix("翻译：")
+            || value.hasPrefix("翻译:")
+            || value.hasPrefix("译文：")
+            || value.hasPrefix("译文:")
+            || value.hasPrefix("[translation]")
+            || value.hasPrefix("translation:")
+            || value.hasPrefix("translation：")
     }
 
     private static func estimatedDuration(for text: String) -> TimeInterval {

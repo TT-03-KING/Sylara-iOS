@@ -11,6 +11,11 @@ struct SongGridCell: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 ArtworkView(song: song)
+                    .overlay {
+                        if isCurrent {
+                            NowPlayingBarsView(isPlaying: isPlaying)
+                        }
+                    }
                 if isSelecting {
                     SelectionCheckmark(isSelected: isSelected)
                         .padding(8)
@@ -22,19 +27,7 @@ struct SongGridCell: View {
                         .background(.ultraThinMaterial, in: Circle())
                         .padding(8)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                } else if isCurrent {
-                    Image(systemName: isPlaying ? "waveform" : "pause.fill")
-                        .font(.system(size: 10, weight: .black))
-                        .foregroundStyle(.white)
-                        .padding(7)
-                        .background(Color.accentColor, in: Circle())
-                        .padding(8)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 }
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(isCurrent ? Color.accentColor : Color.clear, lineWidth: 2)
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -65,8 +58,13 @@ struct SongListRow: View {
                 SelectionCheckmark(isSelected: isSelected)
             }
 
-            ArtworkView(song: song, cornerRadius: 10)
-                .frame(width: 48, height: 48)
+            ZStack {
+                ArtworkView(song: song, cornerRadius: 10)
+                if isCurrent {
+                    NowPlayingBarsView(isPlaying: isPlaying)
+                }
+            }
+            .frame(width: 48, height: 48)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(song.title)
@@ -85,15 +83,38 @@ struct SongListRow: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.pink)
             }
-            if isCurrent {
-                Image(systemName: isPlaying ? "waveform" : "pause.fill")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Color.accentColor)
-            }
             Text(song.durationText)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(.tertiary)
         }
         .contentShape(Rectangle())
+    }
+}
+
+struct NowPlayingBarsView: View {
+    let isPlaying: Bool
+    private let barCount = 6
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.11, paused: !isPlaying)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .center, spacing: 2) {
+                ForEach(0..<barCount, id: \.self) { index in
+                    Capsule()
+                        .fill(.white)
+                        .frame(width: 2, height: barHeight(index: index, time: time))
+                }
+            }
+            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func barHeight(index: Int, time: TimeInterval) -> CGFloat {
+        guard isPlaying else {
+            return CGFloat([5, 9, 7, 12, 8, 6][index])
+        }
+        let wave = (sin(time * 5.2 + Double(index) * 1.13) + 1) / 2
+        return 5 + CGFloat(wave) * 13
     }
 }

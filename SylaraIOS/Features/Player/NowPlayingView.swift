@@ -4,6 +4,7 @@ import UIKit
 
 struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
     @Namespace private var morphNamespace
@@ -38,17 +39,14 @@ struct NowPlayingView: View {
 
                 bottomChrome
             }
-            .offset(y: activePanel == .none ? dragOffset : 0)
-            .scaleEffect(activePanel == .none ? 1 - dragProgress * 0.035 : 1)
-        }
-        .background {
-            background
-                .opacity(backgroundOpacity)
-                .transaction { transaction in
-                    transaction.animation = nil
-                }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                background
+            }
+            .offset(y: activePanel == .none ? max(0, dragOffset) : 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .preferredColorScheme(.dark)
     }
 
     private var standardHeader: some View {
@@ -133,12 +131,12 @@ struct NowPlayingView: View {
                 EmptyView()
             }
         }
-        .transition(.opacity.combined(with: .scale(scale: 0.99)))
+        .transition(.opacity)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var bottomChrome: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: CGFloat(settings.playerBottomSpacing)) {
             progressPanel
             playbackControls
             actionRow
@@ -291,7 +289,7 @@ struct NowPlayingView: View {
     }
 
     private var playbackControls: some View {
-        HStack(spacing: 42) {
+        HStack(spacing: max(34, CGFloat(settings.playerControlSize) - 14)) {
             Button {
                 player.previous()
             } label: {
@@ -333,21 +331,23 @@ struct NowPlayingView: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: CGFloat(settings.playerActionSpacing)) {
             NowPlayingActionButton(
                 systemImage: "quote.bubble",
                 accessibilityLabel: "歌词",
-                isActive: activePanel == .lyrics
+                isActive: activePanel == .lyrics,
+                size: CGFloat(settings.playerControlSize)
             ) {
                 togglePanel(.lyrics)
             }
 
-            RoutePickerButton()
+            RoutePickerButton(size: CGFloat(settings.playerControlSize))
 
             NowPlayingActionButton(
                 systemImage: "list.bullet",
                 accessibilityLabel: "播放队列",
-                isActive: activePanel == .queue
+                isActive: activePanel == .queue,
+                size: CGFloat(settings.playerControlSize)
             ) {
                 togglePanel(.queue)
             }
@@ -385,15 +385,7 @@ struct NowPlayingView: View {
     }
 
     private var playerAnimation: Animation {
-        .easeInOut(duration: 0.32)
-    }
-
-    private var dragProgress: CGFloat {
-        min(1, max(0, dragOffset / 260))
-    }
-
-    private var backgroundOpacity: Double {
-        1 - Double(dragProgress) * 0.98
+        .easeInOut(duration: 0.28)
     }
 
     private func closePlayer() {
@@ -415,44 +407,49 @@ private struct NowPlayingActionButton: View {
     let systemImage: String
     let accessibilityLabel: String
     let isActive: Bool
+    let size: CGFloat
     let action: () -> Void
 
     var body: some View {
         let backgroundStyle = isActive
-            ? AnyShapeStyle(Color.primary.opacity(0.16))
-            : AnyShapeStyle(Material.ultraThinMaterial)
+            ? AnyShapeStyle(Color.white.opacity(0.16))
+            : AnyShapeStyle(Color.clear)
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 19, weight: .semibold))
-                .frame(width: 58, height: 58)
-                .foregroundStyle(Color.primary)
+                .font(.system(size: max(21, size * 0.30), weight: .semibold))
+                .frame(width: size, height: size)
+                .foregroundStyle(Color.white)
                 .background(backgroundStyle, in: Circle())
             .overlay {
                 Circle()
-                    .stroke(.white.opacity(0.14), lineWidth: 0.7)
+                    .stroke(isActive ? Color.white.opacity(0.18) : Color.clear, lineWidth: 0.7)
             }
         }
         .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
         .accessibilityLabel(accessibilityLabel)
     }
 }
 
 private struct RoutePickerButton: View {
+    let size: CGFloat
+
     var body: some View {
         RoutePickerRepresentable()
-            .frame(width: 58, height: 58)
-            .background(.ultraThinMaterial, in: Circle())
+            .frame(width: size, height: size)
+            .background(Color.clear, in: Circle())
         .overlay {
             Circle()
-                .stroke(.white.opacity(0.14), lineWidth: 0.6)
+                .stroke(Color.clear, lineWidth: 0.6)
         }
+        .frame(maxWidth: .infinity)
     }
 }
 
 private struct RoutePickerRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        picker.tintColor = .label
+        picker.tintColor = .white
         picker.accessibilityLabel = "选择播放设备"
         return picker
     }

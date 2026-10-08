@@ -15,6 +15,22 @@ final class NowPlayingService {
     private let commandCenter = MPRemoteCommandCenter.shared()
     private let infoCenter = MPNowPlayingInfoCenter.default()
     private var isConfigured = false
+    private lazy var lyricsLanguageOption = MPNowPlayingInfoLanguageOption(
+        type: .legible,
+        languageTag: Locale.current.language.languageCode?.identifier ?? "und",
+        characteristics: [
+            MPLanguageOptionCharacteristicIsMainProgramContent,
+            MPLanguageOptionCharacteristicTranscribesSpokenDialog,
+            MPLanguageOptionCharacteristicEasyToRead
+        ],
+        displayName: "Lyrics",
+        identifier: "com.sylara.ios.lyrics"
+    )
+    private lazy var lyricsLanguageGroup = MPNowPlayingInfoLanguageOptionGroup(
+        languageOptions: [lyricsLanguageOption],
+        defaultLanguageOption: lyricsLanguageOption,
+        allowEmptySelection: true
+    )
 
     func configure(actions: NowPlayingActions) {
         guard !isConfigured else { return }
@@ -76,9 +92,17 @@ final class NowPlayingService {
         }
         if let lyrics, !lyrics.isEmpty {
             info[MPMediaItemPropertyLyrics] = lyrics
+            info[MPNowPlayingInfoPropertyAvailableLanguageOptions] = [lyricsLanguageGroup]
+            info[MPNowPlayingInfoPropertyCurrentLanguageOptions] = [lyricsLanguageOption]
         }
+        let artworkImage: UIImage?
         if let artworkData = song.artworkData,
            let image = UIImage(data: artworkData) {
+            artworkImage = image
+        } else {
+            artworkImage = ArtworkImageCache.shared.image(for: song)
+        }
+        if let image = artworkImage {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
                 image
             }

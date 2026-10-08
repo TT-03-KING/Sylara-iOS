@@ -10,14 +10,20 @@ struct MiniPlayerView: View {
                 Button(action: openPlayer) {
                     HStack(spacing: 11) {
                         ArtworkView(song: song, cornerRadius: 10)
-                            .frame(width: 46, height: 46)
+                            .frame(width: 50, height: 50)
 
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            if let lyric = currentLyricText {
+                                Text(lyric)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.primary.opacity(0.82))
+                                    .lineLimit(1)
+                            }
                             Text(song.title)
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                                 .lineLimit(1)
                             Text(song.displayArtist)
-                                .font(.system(size: 11))
+                                .font(.system(size: 10))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -50,5 +56,15 @@ struct MiniPlayerView: View {
             .glassPanel(cornerRadius: 17)
             .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
         }
+    }
+
+    private var currentLyricText: String? {
+        guard let index = player.currentLyricIndex,
+              player.lyricsDocument.lines.indices.contains(index) else {
+            return nil
+        }
+        let line = player.lyricsDocument.lines[index].text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.isEmpty ? nil : line
     }
 }
