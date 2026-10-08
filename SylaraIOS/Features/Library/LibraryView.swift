@@ -1,0 +1,322 @@
+import SwiftData
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct LibraryView: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(LibraryStore.self) private var library
+    @Environment(AudioPlayerService.self) private var player
+    @Query private var songs: [Song]
+
+    @State private var searchText = ""
+    @State private var viewStyle: LibraryViewStyle = .grid
+    @State private var showsImporter = false
+    @State private var isSelecting = false
+    @State private var selectedIDs = Set<UUID>()
+    @State private var playlistPickerSongs: [Song] = []
+    @State private var showsPlaylistPicker = false
+    @State private var showsDeleteConfirmation = false
+    @State private var lyricsTarget: Song?
+    @State private var showsLyricsImporter = false
+
+    private var filteredSongs: [Song] {
+        let source = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? songs
+            : songs.filter {
+                $0.title.localizedCaseInsensitiveContains(searchText)
+                    || $0.artist.localizedCaseInsensitiveContains(searchText)
+                    || $0.album.localizedCaseInsensitiveContains(searchText)
+            }
+        return sorted(source)
+    }
+
+    private var selectedSongs: [Song] {
+        songs.filter { selectedIDs.contains($0.id) }
+    }
+
+    var body: some View {
+        Group {
+            if songs.isEmpty {
+                EmptyStateView(
+                    icon: "music.note.list",
+                    title: "资料库还是空的",
+                    message: "导入本地音频，或从系统媒体库读取歌曲。",
+                    actionTitle: "导入歌曲",
+                    action: { showsImporter = true }
+                )
+            } else if filteredSongs.isEmpty {
+                EmptyStateView(
+                    icon: "magnifyingglass",
+                    title: "暂无相关歌曲",
+                    message: "换个搜索词试试呢~"
+                )
+            } else {
+                songContent
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if !songs.isEmpty {
+                    Button(isSelecting ? "完成" : "选择") {
+                        withAnimation {
+                            isSelecting.toggle()
+                            if !isSelecting {
+                                selectedIDs.removeAll()
+                            }
+                        }
+                    }
+                }
+            }
+
+            ToolbarItem(placement: .principal) {
+                PageTitle(title: "Sylara")
+            }
+
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    viewStyle = viewStyle == .grid ? .list : .grid
+                } label: {
+                    Image(systemName: viewStyle == .grid ? "list.bullet" : "square.grid.2x2")
+                }
+                .accessibilityLabel("切换显示方式")
+
+                sortMenu
+
+                Menu {
+                    Button {
+                        showsImporter = true
+                    } label: {
+                        Label("导入本地文件", systemImage: "folder.badge.plus")
+                    }
+                    Button {
+                        Task {
+                            await library.importSystemMediaLibrary()
+                        }
+                    } label: {
+                        Label("从系统媒体库导入", systemImage: "music.note.list")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("添加歌曲")
+            }
+        }
+        .searchable(text: $searchText, prompt: "搜索歌曲、歌手或专辑")
+        .safeAreaInset(edge: .bottom) {
+            if isSelecting, !selectedIDs.isEmpty {
+                MultiSelectionBar(
+                    count: selectedIDs.count,
+                    onFavorite: {
+                        library.setFavorite(selectedSongs, favorite: true)
+                    },
+                    onAddToPlaylist: {
+                        playlistPickerSongs = selectedSongs
+                        showsPlaylistPicker = true
+                    },
+                    onDelete: {
+                        showsDeleteConfirmation = true
+                    }
+                )
+            }
+        }
+        .fileImporter(
+            isPresented: $showsImporter,
+            allowedContentTypes: [.audio],
+            allowsMultipleSelection: true
+        ) { result in
+            guard case let .success(urls) = result else { return }
+            Task {
+                await library.importPickedFiles(urls)
+            }
+        }
+        .sheet(isPresented: $showsPlaylistPicker) {
+            PlaylistPickerSheet(songs: playlistPickerSongs)
+        }
+        .lyricsImporter(target: $lyricsTarget, isPresented: $showsLyricsImporter)
+        .confirmationDialog(
+            "删除所选歌曲？",
+            isPresented: $showsDeleteConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("删除 \(selectedIDs.count) 首歌曲", role: .destructive) {
+                player.handleDeletedSongs(selectedSongs)
+                library.deleteSongs(selectedSongs)
+                selectedIDs.removeAll()
+                isSelecting = false
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("导入的文件会同时从 Sylara 沙盒中移除。")
+        }
+        .overlay {
+            if let progress = library.importProgress {
+                ImportProgressOverlay(progress: progress)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var songContent: some View {
+        switch viewStyle {
+        case .grid:
+            ScrollView {
+                LazyVGrid(
+                    columns: [
+                        GridItem(
+                            .adaptive(minimum: gridMinimum),
+                            spacing: gridSpacing
+                        )
+                    ],
+                    spacing: gridSpacing
+                ) {
+                    ForEach(filteredSongs) { song in
+                        SongGridCell(
+                            song: song,
+                            isSelecting: isSelecting,
+                            isSelected: selectedIDs.contains(song.id),
+                            isCurrent: player.currentSong?.id == song.id,
+                            isPlaying: player.isPlaying
+                        )
+                        .contextMenu {
+                            songContextMenu(for: song)
+                        }
+                        .onTapGesture {
+                            handleTap(song)
+                        }
+                        .transition(.scale(scale: 0.96).combined(with: .opacity))
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .padding(.bottom, player.hasCurrentSong ? 92 : 24)
+                .animation(.snappy(duration: 0.24), value: filteredSongs.map(\.id))
+            }
+        case .list:
+            List(filteredSongs) { song in
+                SongListRow(
+                    song: song,
+                    isSelecting: isSelecting,
+                    isSelected: selectedIDs.contains(song.id),
+                    isCurrent: player.currentSong?.id == song.id,
+                    isPlaying: player.isPlaying
+                )
+                .contextMenu {
+                    songContextMenu(for: song)
+                }
+                .onTapGesture {
+                    handleTap(song)
+                }
+            }
+            .listStyle(.plain)
+            .safeAreaPadding(.bottom, player.hasCurrentSong ? 76 : 0)
+        }
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            ForEach(LibrarySort.allCases) { option in
+                Button {
+                    settings.librarySort = option
+                } label: {
+                    if settings.librarySort == option {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Text(option.title)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+        }
+        .accessibilityLabel("排序方式")
+    }
+
+    @ViewBuilder
+    private func songContextMenu(for song: Song) -> some View {
+        Button {
+            library.toggleFavorite(song)
+        } label: {
+            Label(song.isFavorite ? "取消喜爱" : "加入喜爱", systemImage: song.isFavorite ? "heart.slash" : "heart")
+        }
+        Button {
+            playlistPickerSongs = [song]
+            showsPlaylistPicker = true
+        } label: {
+            Label("加入歌单", systemImage: "text.badge.plus")
+        }
+        Button {
+            lyricsTarget = song
+            showsLyricsImporter = true
+        } label: {
+            Label("导入歌词", systemImage: "captions.bubble")
+        }
+        Divider()
+        Button(role: .destructive) {
+            player.handleDeletedSongs([song])
+            library.deleteSongs([song])
+        } label: {
+            Label("从资料库删除", systemImage: "trash")
+        }
+    }
+
+    private func handleTap(_ song: Song) {
+        if isSelecting {
+            if selectedIDs.contains(song.id) {
+                selectedIDs.remove(song.id)
+            } else {
+                selectedIDs.insert(song.id)
+            }
+        } else {
+            player.play(song: song, in: sorted(songs), title: "全部歌曲")
+        }
+    }
+
+    private func sorted(_ source: [Song]) -> [Song] {
+        switch settings.librarySort {
+        case .recent:
+            return source.sorted { $0.dateAdded > $1.dateAdded }
+        case .title:
+            return source.sorted {
+                $0.title.localizedStandardCompare($1.title) == .orderedAscending
+            }
+        case .artist:
+            return source.sorted {
+                let artistOrder = $0.artist.localizedStandardCompare($1.artist)
+                if artistOrder == .orderedSame {
+                    return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+                }
+                return artistOrder == .orderedAscending
+            }
+        case .album:
+            return source.sorted {
+                let albumOrder = $0.album.localizedStandardCompare($1.album)
+                if albumOrder == .orderedSame {
+                    return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+                }
+                return albumOrder == .orderedAscending
+            }
+        case .duration:
+            return source.sorted { $0.duration < $1.duration }
+        case .playCount:
+            return source.sorted { $0.playCount > $1.playCount }
+        }
+    }
+
+    private var gridMinimum: CGFloat {
+        switch settings.gridDensity {
+        case .compact: return 96
+        case .comfortable: return 150
+        case .large: return 185
+        }
+    }
+
+    private var gridSpacing: CGFloat {
+        settings.gridDensity == .compact ? 11 : 15
+    }
+}
+
+private enum LibraryViewStyle {
+    case grid
+    case list
+}

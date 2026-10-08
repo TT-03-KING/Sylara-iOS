@@ -1,0 +1,100 @@
+import Foundation
+import SwiftData
+
+enum SongSource: String, Codable, CaseIterable {
+    case imported
+    case mediaLibrary
+}
+
+@Model
+final class Song {
+    @Attribute(.unique) var id: UUID
+    var title: String
+    var artist: String
+    var album: String
+    var duration: Double
+    var sourceRaw: String
+    var localPath: String?
+    var mediaLibraryID: String?
+    var dateAdded: Date
+    var isFavorite: Bool
+    var playCount: Int
+    var lastPlayedAt: Date?
+    var lastPosition: Double
+    @Attribute(.externalStorage) var artworkData: Data?
+    var embeddedLyrics: String?
+    var isUnavailable: Bool
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        artist: String,
+        album: String,
+        duration: Double,
+        source: SongSource,
+        localPath: String? = nil,
+        mediaLibraryID: String? = nil,
+        artworkData: Data? = nil,
+        embeddedLyrics: String? = nil,
+        isUnavailable: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.duration = duration
+        self.sourceRaw = source.rawValue
+        self.localPath = localPath
+        self.mediaLibraryID = mediaLibraryID
+        self.dateAdded = Date()
+        self.isFavorite = false
+        self.playCount = 0
+        self.lastPlayedAt = nil
+        self.lastPosition = 0
+        self.artworkData = artworkData
+        self.embeddedLyrics = embeddedLyrics
+        self.isUnavailable = isUnavailable
+    }
+
+    var source: SongSource {
+        get { SongSource(rawValue: sourceRaw) ?? .imported }
+        set { sourceRaw = newValue.rawValue }
+    }
+
+    var localURL: URL? {
+        guard let localPath else { return nil }
+        return AppDirectories.musicDirectory.appendingPathComponent(localPath)
+    }
+
+    var displayArtist: String {
+        artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知歌手" : artist
+    }
+
+    var displayAlbum: String {
+        album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知专辑" : album
+    }
+
+    var durationText: String {
+        guard duration.isFinite, duration > 0 else { return "--:--" }
+        let total = Int(duration.rounded())
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    var matchKey: String {
+        let normalizedTitle = title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedArtist = artist.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedAlbum = album.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let roundedDuration = Int((duration * 2).rounded())
+        return "\(normalizedTitle)|\(normalizedArtist)|\(normalizedAlbum)|\(roundedDuration)"
+    }
+}
+
+extension Song {
+    static func uniqueList(_ songs: [Song]) -> [Song] {
+        var seen = Set<UUID>()
+        return songs.filter { seen.insert($0.id).inserted }
+    }
+}

@@ -1,0 +1,695 @@
+import AVFoundation
+import Foundation
+import MediaPlayer
+import Observation
+
+@MainActor
+@Observable
+final class AudioPlayerService {
+    private(set) var currentSong: Song?
+    private(set) var isPlaying = false
+    private(set) var currentTime: TimeInterval = 0
+    private(set) var duration: TimeInterval = 0
+    private(set) var queue: [Song] = []
+    private(set) var sourceQueue: [Song] = []
+    private(set) var queueTitle = "播放列表"
+    private(set) var currentLyricIndex: Int?
+    private(set) var lyricsDocument: LyricsDocument = .empty
+    var playbackMode: PlaybackMode {
+        didSet {
+            UserDefaults.standard.set(playbackMode.rawValue, forKey: Keys.playbackMode)
+            rebuildQueue(keepingCurrentSong: true)
+        }
+    }
+    var repeatMode: RepeatMode {
+        didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: Keys.repeatMode) }
+    }
+
+    @ObservationIgnored private let library: LibraryStore
+    @ObservationIgnored private let lyricsService: LyricsService
+    @ObservationIgnored private let nowPlayingService = NowPlayingService()
+    @ObservationIgnored private var avPlayer: AVPlayer?
+    @ObservationIgnored private let systemPlayer = MPMusicPlayerController.applicationQueuePlayer
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var systemTimer: Timer?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private var lastPersistedSecond = -1
+    @ObservationIgnored private var currentIndex: Int?
+    @ObservationIgnored private var backend: PlaybackBackend = .none
+
+    private enum PlaybackBackend {
+        case none
+        case avPlayer
+        case systemPlayer
+    }
+
+    init(library: LibraryStore, lyricsService: LyricsService) {
+        self.library = library
+        self.lyricsService = lyricsService
+        playbackMode = PlaybackMode(
+            rawValue: UserDefaults.standard.string(forKey: Keys.playbackMode) ?? ""
+        ) ?? .stableRandom
+        repeatMode = RepeatMode(
+            rawValue: UserDefaults.standard.string(forKey: Keys.repeatMode) ?? ""
+        ) ?? .off
+
+        configureAudioSession()
+        configureRemoteCommands()
+        configureObservers()
+    }
+
+    var progress: Double {
+        guard duration > 0 else { return 0 }
+        return min(1, max(0, currentTime / duration))
+    }
+
+    var hasCurrentSong: Bool {
+        currentSong != nil
+    }
+
+    func play(song: Song, in songs: [Song], title: String) {
+        let normalizedQueue = Song.uniqueList(songs.isEmpty ? [song] : songs)
+        sourceQueue = normalizedQueue
+        queueTitle = title
+        queue = orderedQueue(from: normalizedQueue, keepingFirst: song)
+        currentIndex = queue.firstIndex(where: { $0.id == song.id }) ?? 0
+        persistQueueContext()
+        playCurrent(startAt: resumablePosition(for: song), autoplay: true)
+    }
+
+    func togglePlayPause() {
+        guard currentSong != nil else { return }
+        isPlaying ? pause() : resume()
+    }
+
+    func resume() {
+        guard currentSong != nil else { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            library.errorPresentation = AppErrorPresentation(
+                title: "播放失败",
+                message: error.localizedDescription
+            )
+            return
+        }
+
+        switch backend {
+        case .avPlayer:
+            avPlayer?.play()
+        case .systemPlayer:
+            systemPlayer.play()
+        case .none:
+            if let song = currentSong {
+                playCurrent(startAt: currentTime, autoplay: true)
+                return
+            }
+        }
+        isPlaying = true
+        updateNowPlaying()
+    }
+
+    func pause() {
+        switch backend {
+        case .avPlayer:
+            avPlayer?.pause()
+        case .systemPlayer:
+            systemPlayer.pause()
+        case .none:
+            break
+        }
+        isPlaying = false
+        persistPosition(force: true)
+        updateNowPlaying()
+    }
+
+    func next() {
+        guard !queue.isEmpty else { return }
+        guard let next = nextIndex() else {
+            pause()
+            return
+        }
+        currentIndex = next
+        playCurrent(startAt: resumablePosition(for: queue[next]), autoplay: true)
+    }
+
+    func previous() {
+        if currentTime > 3 {
+            seek(to: 0)
+            return
+        }
+        guard !queue.isEmpty, let currentIndex else { return }
+        let previousIndex = (currentIndex - 1 + queue.count) % queue.count
+        self.currentIndex = previousIndex
+        playCurrent(startAt: resumablePosition(for: queue[previousIndex]), autoplay: true)
+    }
+
+    func playQueueIndex(_ index: Int) {
+        guard queue.indices.contains(index) else { return }
+        currentIndex = index
+        playCurrent(startAt: resumablePosition(for: queue[index]), autoplay: true)
+    }
+
+    func seek(to time: TimeInterval) {
+        let target = min(max(0, time), max(duration, 0))
+        currentTime = target
+        switch backend {
+        case .avPlayer:
+            avPlayer?.seek(
+                to: CMTime(seconds: target, preferredTimescale: 600),
+                toleranceBefore: .zero,
+                toleranceAfter: .zero
+            )
+        case .systemPlayer:
+            systemPlayer.currentPlaybackTime = target
+        case .none:
+            break
+        }
+        updateLyricIndex()
+        persistPosition(force: true)
+        updateNowPlaying()
+    }
+
+    func seek(by delta: TimeInterval) {
+        seek(to: currentTime + delta)
+    }
+
+    func cyclePlaybackMode() {
+        let all = PlaybackMode.allCases
+        guard let index = all.firstIndex(of: playbackMode) else {
+            playbackMode = all[0]
+            return
+        }
+        playbackMode = all[(index + 1) % all.count]
+    }
+
+    func cycleRepeatMode() {
+        let all = RepeatMode.allCases
+        guard let index = all.firstIndex(of: repeatMode) else {
+            repeatMode = all[0]
+            return
+        }
+        repeatMode = all[(index + 1) % all.count]
+    }
+
+    func restoreLastSession(from songs: [Song], honorResumeSetting: Bool) async {
+        guard currentSong == nil, !songs.isEmpty else { return }
+
+        let lastSongID = UserDefaults.standard.string(forKey: Keys.lastSongID)
+            .flatMap(UUID.init(uuidString:))
+        let restoredSong = songs.first { $0.id == lastSongID }
+            ?? songs.filter { $0.lastPlayedAt != nil }.max { lhs, rhs in
+                (lhs.lastPlayedAt ?? .distantPast) < (rhs.lastPlayedAt ?? .distantPast)
+            }
+        guard let restoredSong else { return }
+
+        let savedQueue = restoredSongsFromDefaults(key: Keys.lastQueueIDs)
+        let savedSourceQueue = restoredSongsFromDefaults(key: Keys.lastSourceQueueIDs)
+        if savedQueue.contains(where: { $0.id == restoredSong.id }) {
+            sourceQueue = savedSourceQueue.isEmpty ? savedQueue : savedSourceQueue
+            queue = savedQueue
+        } else {
+            sourceQueue = songs
+            queue = orderedQueue(from: songs, keepingFirst: restoredSong)
+        }
+        queueTitle = UserDefaults.standard.string(forKey: Keys.lastQueueTitle) ?? "播放列表"
+        currentIndex = queue.firstIndex { $0.id == restoredSong.id } ?? 0
+        let position = honorResumeSetting ? restoredSong.lastPosition : 0
+        playCurrent(startAt: position, autoplay: false)
+        await loadLyrics(for: restoredSong)
+        updateLyricIndex()
+    }
+
+    func refreshCurrentSong() {
+        guard let song = currentSong else { return }
+        Task {
+            await loadLyrics(for: song)
+        }
+    }
+
+    func persistCurrentState() {
+        persistPosition(force: true)
+        if let song = currentSong {
+            UserDefaults.standard.set(song.id.uuidString, forKey: Keys.lastSongID)
+        }
+    }
+
+    func handleDeletedSongs(_ songs: [Song]) {
+        let deletedIDs = Set(songs.map(\.id))
+        guard !deletedIDs.isEmpty else { return }
+
+        sourceQueue.removeAll { deletedIDs.contains($0.id) }
+        queue.removeAll { deletedIDs.contains($0.id) }
+        persistQueueContext()
+
+        if let song = currentSong, deletedIDs.contains(song.id) {
+            teardownCurrentBackend()
+            currentSong = nil
+            currentIndex = nil
+            currentTime = 0
+            duration = 0
+            isPlaying = false
+            lyricsDocument = .empty
+            currentLyricIndex = nil
+            nowPlayingService.clear()
+            UserDefaults.standard.removeObject(forKey: Keys.lastSongID)
+        } else if let song = currentSong {
+            currentIndex = queue.firstIndex { $0.id == song.id }
+        }
+    }
+
+    func lyricProgress(for line: LyricLine, word: LyricWord) -> Double {
+        guard currentSong?.id != nil else { return 0 }
+        let wordDuration = max(0.02, word.endTime - word.startTime)
+        return min(1, max(0, (currentTime - word.startTime) / wordDuration))
+    }
+
+    private func playCurrent(startAt: TimeInterval, autoplay: Bool) {
+        guard let currentIndex, queue.indices.contains(currentIndex) else { return }
+        let song = queue[currentIndex]
+        currentSong = song
+        duration = max(song.duration, 0)
+        currentTime = min(max(0, startAt), max(duration - 0.1, 0))
+        lastPersistedSecond = Int(currentTime)
+
+        if song.source == .imported, let url = song.localURL {
+            prepareAVPlayer(url: url, song: song, startAt: currentTime, autoplay: autoplay)
+        } else if let id = song.mediaLibraryID,
+                  let item = MediaLibraryService.mediaItem(withPersistentID: id),
+                  let assetURL = item.assetURL {
+            prepareAVPlayer(url: assetURL, song: song, startAt: currentTime, autoplay: autoplay)
+        } else if let id = song.mediaLibraryID,
+                  let item = MediaLibraryService.mediaItem(withPersistentID: id) {
+            prepareSystemPlayer(around: song, item: item, startAt: currentTime, autoplay: autoplay)
+        } else {
+            isPlaying = false
+            library.errorPresentation = AppErrorPresentation(
+                title: "无法播放",
+                message: "歌曲文件不可用，可能已移动、被删除或受系统版权保护。"
+            )
+        }
+
+        UserDefaults.standard.set(song.id.uuidString, forKey: Keys.lastSongID)
+        updateLyricIndex()
+        updateNowPlaying()
+
+        Task {
+            await loadLyrics(for: song)
+        }
+    }
+
+    private func prepareAVPlayer(
+        url: URL,
+        song: Song,
+        startAt: TimeInterval,
+        autoplay: Bool
+    ) {
+        teardownCurrentBackend()
+        let item = AVPlayerItem(url: url)
+        let player = AVPlayer(playerItem: item)
+        player.actionAtItemEnd = .pause
+        avPlayer = player
+        backend = .avPlayer
+        duration = max(song.duration, 0)
+
+        if startAt > 0.25 {
+            player.seek(
+                to: CMTime(seconds: startAt, preferredTimescale: 600),
+                toleranceBefore: .zero,
+                toleranceAfter: .zero
+            )
+        }
+
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.2, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            Task { @MainActor in
+                self?.handleAVTimeUpdate(time)
+            }
+        }
+
+        if autoplay {
+            player.play()
+            isPlaying = true
+        } else {
+            isPlaying = false
+        }
+    }
+
+    private func prepareSystemPlayer(
+        around song: Song,
+        item: MPMediaItem,
+        startAt: TimeInterval,
+        autoplay: Bool
+    ) {
+        teardownCurrentBackend()
+        backend = .systemPlayer
+
+        let queueIDs = Set(queue.compactMap(\.mediaLibraryID))
+        let resolved = MediaLibraryService.mediaItems(withPersistentIDs: Array(queueIDs))
+        let orderedItems = queue.compactMap { queuedSong -> MPMediaItem? in
+            guard let id = queuedSong.mediaLibraryID else { return nil }
+            return resolved[id]
+        }
+        let collectionItems = orderedItems.isEmpty ? [item] : orderedItems
+        systemPlayer.setQueue(with: MPMediaItemCollection(items: collectionItems))
+        systemPlayer.prepareToPlay()
+        systemPlayer.currentPlaybackTime = max(0, startAt)
+
+        if autoplay {
+            systemPlayer.play()
+            isPlaying = true
+        } else {
+            isPlaying = false
+        }
+        startSystemTimer()
+    }
+
+    private func teardownCurrentBackend() {
+        if let timeObserver, let avPlayer {
+            avPlayer.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        avPlayer?.pause()
+        avPlayer = nil
+        systemTimer?.invalidate()
+        systemTimer = nil
+        systemPlayer.stop()
+        backend = .none
+    }
+
+    private func handleAVTimeUpdate(_ time: CMTime) {
+        guard backend == .avPlayer else { return }
+        let seconds = time.seconds
+        guard seconds.isFinite else { return }
+
+        currentTime = max(0, seconds)
+        if let itemDuration = avPlayer?.currentItem?.duration.seconds,
+           itemDuration.isFinite,
+           itemDuration > 0 {
+            duration = itemDuration
+        }
+        updateLyricIndex()
+        persistPosition()
+        updateNowPlayingElapsed()
+        checkPlaybackEnd(at: seconds)
+    }
+
+    private func startSystemTimer() {
+        systemTimer?.invalidate()
+        systemTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleSystemTimeUpdate()
+            }
+        }
+        systemTimer?.tolerance = 0.08
+    }
+
+    private func handleSystemTimeUpdate() {
+        guard backend == .systemPlayer else { return }
+        let time = systemPlayer.currentPlaybackTime
+        if time.isFinite, time >= 0 {
+            currentTime = time
+        }
+        if let itemDuration = systemPlayer.nowPlayingItem?.playbackDuration,
+           itemDuration > 0 {
+            duration = itemDuration
+        }
+        isPlaying = systemPlayer.playbackState == .playing
+        syncSystemNowPlayingItem()
+        updateLyricIndex()
+        persistPosition()
+        updateNowPlayingElapsed()
+    }
+
+    private func syncSystemNowPlayingItem() {
+        guard let id = systemPlayer.nowPlayingItem.map({ String($0.persistentID) }),
+              let index = queue.firstIndex(where: { $0.mediaLibraryID == id }),
+              currentIndex != index else {
+            return
+        }
+        currentIndex = index
+        currentSong = queue[index]
+        duration = max(queue[index].duration, 0)
+        Task {
+            await loadLyrics(for: queue[index])
+        }
+    }
+
+    private func checkPlaybackEnd(at time: TimeInterval) {
+        guard duration > 0, time >= duration - 0.22 else { return }
+        handleTrackEnded()
+    }
+
+    private func handleTrackEnded() {
+        guard let song = currentSong else { return }
+        library.updatePlaybackState(for: song, position: duration, completed: true)
+
+        if repeatMode == .one {
+            seek(to: 0)
+            resume()
+            return
+        }
+
+        if let next = nextIndex() {
+            currentIndex = next
+            playCurrent(startAt: 0, autoplay: true)
+        } else {
+            pause()
+            seek(to: duration)
+        }
+    }
+
+    private func nextIndex() -> Int? {
+        guard !queue.isEmpty, let currentIndex else { return nil }
+        if queue.count == 1 {
+            return repeatMode == .off ? nil : 0
+        }
+
+        switch playbackMode {
+        case .trueRandom:
+            return randomIndex(excluding: currentIndex)
+        case .stableRandom:
+            if currentIndex + 1 < queue.count {
+                return currentIndex + 1
+            }
+            return repeatMode == .all ? 0 : nil
+        case .sequential:
+            if currentIndex + 1 < queue.count {
+                return currentIndex + 1
+            }
+            return repeatMode == .all ? 0 : nil
+        }
+    }
+
+    private func randomIndex(excluding index: Int) -> Int {
+        guard queue.count > 1 else { return 0 }
+        var candidate = index
+        while candidate == index {
+            candidate = Int.random(in: queue.indices)
+        }
+        return candidate
+    }
+
+    private func orderedQueue(from songs: [Song], keepingFirst song: Song) -> [Song] {
+        guard playbackMode != .sequential else {
+            return songs
+        }
+        var shuffled = songs.filter { $0.id != song.id }.shuffled()
+        shuffled.insert(song, at: 0)
+        return shuffled
+    }
+
+    private func rebuildQueue(keepingCurrentSong: Bool) {
+        guard let song = currentSong ?? sourceQueue.first else { return }
+        queue = orderedQueue(from: sourceQueue, keepingFirst: song)
+        if keepingCurrentSong, let index = queue.firstIndex(where: { $0.id == song.id }) {
+            currentIndex = index
+        } else {
+            currentIndex = 0
+        }
+        persistQueueContext()
+    }
+
+    private func persistQueueContext() {
+        UserDefaults.standard.set(queueTitle, forKey: Keys.lastQueueTitle)
+        UserDefaults.standard.set(queue.map { $0.id.uuidString }, forKey: Keys.lastQueueIDs)
+        UserDefaults.standard.set(sourceQueue.map { $0.id.uuidString }, forKey: Keys.lastSourceQueueIDs)
+    }
+
+    private func restoredSongsFromDefaults(key: String) -> [Song] {
+        guard let ids = UserDefaults.standard.stringArray(forKey: key) else { return [] }
+        let allSongs = (try? library.fetchSongs()) ?? []
+        let lookup = Dictionary(uniqueKeysWithValues: allSongs.map { ($0.id, $0) })
+        return ids.compactMap { UUID(uuidString: $0) }.compactMap { lookup[$0] }
+    }
+
+    private func resumablePosition(for song: Song) -> TimeInterval {
+        guard song.lastPosition > 2 else { return 0 }
+        if song.duration > 0, song.lastPosition >= song.duration - 5 {
+            return 0
+        }
+        return song.lastPosition
+    }
+
+    private func updateLyricIndex() {
+        currentLyricIndex = lyricsDocument.lineIndex(at: currentTime)
+    }
+
+    private func loadLyrics(for song: Song) async {
+        let document = await lyricsService.lyrics(for: song)
+        guard currentSong?.id == song.id else { return }
+        lyricsDocument = document
+        updateLyricIndex()
+    }
+
+    private func persistPosition(force: Bool = false) {
+        guard let song = currentSong else { return }
+        let second = Int(currentTime)
+        guard force || (second != lastPersistedSecond && second.isMultiple(of: 5)) else { return }
+        lastPersistedSecond = second
+        library.updatePlaybackState(for: song, position: currentTime)
+    }
+
+    private func updateNowPlaying() {
+        guard let song = currentSong else {
+            nowPlayingService.clear()
+            return
+        }
+        nowPlayingService.update(
+            song: song,
+            elapsed: currentTime,
+            duration: duration,
+            rate: isPlaying ? 1 : 0
+        )
+    }
+
+    private func updateNowPlayingElapsed() {
+        nowPlayingService.updateElapsed(currentTime, rate: isPlaying ? 1 : 0)
+    }
+
+    private func configureAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(
+                .playback,
+                mode: .default,
+                options: [.allowAirPlay, .allowBluetoothA2DP]
+            )
+            try session.setActive(true)
+        } catch {
+            library.errorPresentation = AppErrorPresentation(
+                title: "音频初始化失败",
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    private func configureRemoteCommands() {
+        nowPlayingService.configure(
+            actions: NowPlayingActions(
+                play: { [weak self] in self?.resume() },
+                pause: { [weak self] in self?.pause() },
+                next: { [weak self] in self?.next() },
+                previous: { [weak self] in self?.previous() },
+                seek: { [weak self] time in self?.seek(to: time) },
+                togglePlayPause: { [weak self] in self?.togglePlayPause() }
+            )
+        )
+    }
+
+    private func configureObservers() {
+        let center = NotificationCenter.default
+        observers.append(
+            center.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let item = notification.object as? AVPlayerItem,
+                      item === self?.avPlayer?.currentItem else {
+                    return
+                }
+                Task { @MainActor in self?.handleTrackEnded() }
+            }
+        )
+        observers.append(
+            center.addObserver(
+                forName: .AVPlayerItemFailedToPlayToEndTime,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let item = notification.object as? AVPlayerItem,
+                      item === self?.avPlayer?.currentItem else {
+                    return
+                }
+                Task { @MainActor in
+                    self?.pause()
+                    self?.library.errorPresentation = AppErrorPresentation(
+                        title: "播放中断",
+                        message: "当前歌曲无法继续播放，文件可能已损坏或暂时不可用。"
+                    )
+                }
+            }
+        )
+        observers.append(
+            center.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                Task { @MainActor in
+                    self?.handleInterruption(notification)
+                }
+            }
+        )
+        observers.append(
+            center.addObserver(
+                forName: AVAudioSession.routeChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                Task { @MainActor in
+                    self?.handleRouteChange(notification)
+                }
+            }
+        )
+    }
+
+    private func handleInterruption(_ notification: Notification) {
+        guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: rawType) else {
+            return
+        }
+
+        if type == .began {
+            isPlaying = false
+            updateNowPlaying()
+        } else if type == .ended {
+            let optionsRaw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
+            if options.contains(.shouldResume) {
+                resume()
+            }
+        }
+    }
+
+    private func handleRouteChange(_ notification: Notification) {
+        guard let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason),
+              reason == .oldDeviceUnavailable else {
+            return
+        }
+        pause()
+    }
+}
+
+private enum Keys {
+    static let playbackMode = "sylara.ios.playbackMode"
+    static let repeatMode = "sylara.ios.repeatMode"
+    static let lastSongID = "sylara.ios.lastSongID"
+    static let lastQueueIDs = "sylara.ios.lastQueueIDs"
+    static let lastSourceQueueIDs = "sylara.ios.lastSourceQueueIDs"
+    static let lastQueueTitle = "sylara.ios.lastQueueTitle"
+}

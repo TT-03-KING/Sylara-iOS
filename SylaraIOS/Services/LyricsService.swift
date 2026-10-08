@@ -1,0 +1,78 @@
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+final class LyricsService {
+    @ObservationIgnored private var memoryCache: [UUID: LyricsDocument] = [:]
+
+    func lyrics(for song: Song) async -> LyricsDocument {
+        if let cached = memoryCache[song.id] {
+            return cached
+        }
+
+        let source: String?
+        if let embedded = song.embeddedLyrics, !embedded.isEmpty {
+            source = embedded
+        } else if let sidecar = try? sidecarLyrics(for: song) {
+            source = sidecar
+        } else {
+            source = nil
+        }
+
+        let document: LyricsDocument
+        if let source, !source.isEmpty {
+            document = LyricsParser.parse(source)
+        } else {
+            document = fallbackLyrics(for: song)
+        }
+
+        memoryCache[song.id] = document
+        return document
+    }
+
+    func invalidate(songID: UUID? = nil) {
+        if let songID {
+            memoryCache.removeValue(forKey: songID)
+        } else {
+            memoryCache.removeAll()
+        }
+    }
+
+    func attachExternalLyrics(_ source: String, to song: Song) throws {
+        try AppDirectories.prepare()
+        let destination = AppDirectories.lyricsDirectory
+            .appendingPathComponent("\(song.id.uuidString).lrc")
+        try source.write(to: destination, atomically: true, encoding: .utf8)
+        invalidate(songID: song.id)
+    }
+
+    private func sidecarLyrics(for song: Song) throws -> String? {
+        let lyricIDURL = AppDirectories.lyricsDirectory
+            .appendingPathComponent("\(song.id.uuidString).lrc")
+        if FileManager.default.fileExists(atPath: lyricIDURL.path) {
+            return try String(contentsOf: lyricIDURL, encoding: .utf8)
+        }
+
+        guard let audioURL = song.localURL else { return nil }
+        let adjacent = audioURL.deletingPathExtension().appendingPathExtension("lrc")
+        guard FileManager.default.fileExists(atPath: adjacent.path) else { return nil }
+        return try String(contentsOf: adjacent, encoding: .utf8)
+    }
+
+    private func fallbackLyrics(for song: Song) -> LyricsDocument {
+        LyricsDocument(
+            metadata: ["ti": song.title, "ar": song.artist],
+            lines: [
+                LyricLine(
+                    startTime: 0,
+                    endTime: max(song.duration, 4),
+                    text: song.title,
+                    translation: song.displayArtist,
+                    words: [],
+                    sourceOrder: 0
+                )
+            ]
+        )
+    }
+}

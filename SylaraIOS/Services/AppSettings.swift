@@ -1,0 +1,229 @@
+import Foundation
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+final class AppSettings {
+    var appearance: AppAppearance {
+        didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) }
+    }
+    var accentColor: AccentColorChoice {
+        didSet { defaults.set(accentColor.rawValue, forKey: Keys.accentColor) }
+    }
+    var launchAnimationDuration: Double {
+        didSet { defaults.set(launchAnimationDuration, forKey: Keys.launchAnimationDuration) }
+    }
+    var showLaunchProgress: Bool {
+        didSet { defaults.set(showLaunchProgress, forKey: Keys.showLaunchProgress) }
+    }
+    var defaultPlaybackMode: PlaybackMode {
+        didSet { defaults.set(defaultPlaybackMode.rawValue, forKey: Keys.defaultPlaybackMode) }
+    }
+    var lyricsFontSize: Double {
+        didSet { defaults.set(lyricsFontSize, forKey: Keys.lyricsFontSize) }
+    }
+    var lyricsFontWeight: Int {
+        didSet { defaults.set(lyricsFontWeight, forKey: Keys.lyricsFontWeight) }
+    }
+    var translationFontSize: Double {
+        didSet { defaults.set(translationFontSize, forKey: Keys.translationFontSize) }
+    }
+    var translationFontWeight: Int {
+        didSet { defaults.set(translationFontWeight, forKey: Keys.translationFontWeight) }
+    }
+    var showTranslation: Bool {
+        didSet { defaults.set(showTranslation, forKey: Keys.showTranslation) }
+    }
+    var resumePlayback: Bool {
+        didSet { defaults.set(resumePlayback, forKey: Keys.resumePlayback) }
+    }
+    var artworkCornerRadius: Double {
+        didSet { defaults.set(artworkCornerRadius, forKey: Keys.artworkCornerRadius) }
+    }
+    var gridDensity: GridDensity {
+        didSet { defaults.set(gridDensity.rawValue, forKey: Keys.gridDensity) }
+    }
+    var librarySort: LibrarySort {
+        didSet { defaults.set(librarySort.rawValue, forKey: Keys.librarySort) }
+    }
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        appearance = AppAppearance(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
+        accentColor = AccentColorChoice(rawValue: defaults.string(forKey: Keys.accentColor) ?? "") ?? .teal
+        launchAnimationDuration = defaults.object(forKey: Keys.launchAnimationDuration) as? Double ?? 1.5
+        showLaunchProgress = defaults.object(forKey: Keys.showLaunchProgress) as? Bool ?? true
+        defaultPlaybackMode = PlaybackMode(rawValue: defaults.string(forKey: Keys.defaultPlaybackMode) ?? "") ?? .stableRandom
+        lyricsFontSize = defaults.object(forKey: Keys.lyricsFontSize) as? Double ?? 28
+        lyricsFontWeight = defaults.object(forKey: Keys.lyricsFontWeight) as? Int ?? 800
+        translationFontSize = defaults.object(forKey: Keys.translationFontSize) as? Double ?? 17
+        translationFontWeight = defaults.object(forKey: Keys.translationFontWeight) as? Int ?? 600
+        showTranslation = defaults.object(forKey: Keys.showTranslation) as? Bool ?? true
+        resumePlayback = defaults.object(forKey: Keys.resumePlayback) as? Bool ?? true
+        artworkCornerRadius = defaults.object(forKey: Keys.artworkCornerRadius) as? Double ?? 14
+        gridDensity = GridDensity(rawValue: defaults.string(forKey: Keys.gridDensity) ?? "") ?? .comfortable
+        librarySort = LibrarySort(rawValue: defaults.string(forKey: Keys.librarySort) ?? "") ?? .recent
+    }
+
+    func snapshot() -> AppSettingsSnapshot {
+        AppSettingsSnapshot(
+            appearance: appearance.rawValue,
+            accentColor: accentColor.rawValue,
+            launchAnimationDuration: launchAnimationDuration,
+            showLaunchProgress: showLaunchProgress,
+            defaultPlaybackMode: defaultPlaybackMode.rawValue,
+            lyricsFontSize: lyricsFontSize,
+            lyricsFontWeight: lyricsFontWeight,
+            translationFontSize: translationFontSize,
+            translationFontWeight: translationFontWeight,
+            showTranslation: showTranslation,
+            resumePlayback: resumePlayback,
+            artworkCornerRadius: artworkCornerRadius,
+            gridDensity: gridDensity.rawValue,
+            librarySort: librarySort.rawValue
+        )
+    }
+
+    func apply(_ snapshot: AppSettingsSnapshot) {
+        appearance = AppAppearance(rawValue: snapshot.appearance) ?? appearance
+        accentColor = AccentColorChoice(rawValue: snapshot.accentColor) ?? accentColor
+        launchAnimationDuration = min(4, max(0.5, snapshot.launchAnimationDuration))
+        showLaunchProgress = snapshot.showLaunchProgress
+        defaultPlaybackMode = PlaybackMode(rawValue: snapshot.defaultPlaybackMode) ?? defaultPlaybackMode
+        lyricsFontSize = min(48, max(18, snapshot.lyricsFontSize))
+        lyricsFontWeight = min(1000, max(300, snapshot.lyricsFontWeight))
+        translationFontSize = min(30, max(12, snapshot.translationFontSize))
+        translationFontWeight = min(1000, max(300, snapshot.translationFontWeight))
+        showTranslation = snapshot.showTranslation
+        resumePlayback = snapshot.resumePlayback
+        artworkCornerRadius = min(28, max(0, snapshot.artworkCornerRadius))
+        gridDensity = GridDensity(rawValue: snapshot.gridDensity) ?? gridDensity
+        librarySort = LibrarySort(rawValue: snapshot.librarySort) ?? librarySort
+    }
+}
+
+enum AppAppearance: String, Codable, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+enum AccentColorChoice: String, Codable, CaseIterable, Identifiable {
+    case teal
+    case blue
+    case pink
+    case orange
+    case lavender
+    case mint
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .teal: return "青绿"
+        case .blue: return "海蓝"
+        case .pink: return "珊瑚"
+        case .orange: return "暖橙"
+        case .lavender: return "雾紫"
+        case .mint: return "薄荷"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .teal: return Color(red: 0.12, green: 0.72, blue: 0.68)
+        case .blue: return Color(red: 0.20, green: 0.48, blue: 0.96)
+        case .pink: return Color(red: 0.93, green: 0.35, blue: 0.50)
+        case .orange: return Color(red: 0.96, green: 0.54, blue: 0.20)
+        case .lavender: return Color(red: 0.55, green: 0.44, blue: 0.92)
+        case .mint: return Color(red: 0.20, green: 0.76, blue: 0.54)
+        }
+    }
+}
+
+enum GridDensity: String, Codable, CaseIterable, Identifiable {
+    case compact
+    case comfortable
+    case large
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .compact: return "紧凑"
+        case .comfortable: return "标准"
+        case .large: return "大封面"
+        }
+    }
+
+    func columns(for width: CGFloat) -> Int {
+        switch self {
+        case .compact:
+            return width > 700 ? 6 : 3
+        case .comfortable:
+            return width > 700 ? 4 : 2
+        case .large:
+            return width > 700 ? 3 : 2
+        }
+    }
+}
+
+enum LibrarySort: String, Codable, CaseIterable, Identifiable {
+    case recent
+    case title
+    case artist
+    case album
+    case duration
+    case playCount
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .recent: return "最近添加"
+        case .title: return "歌曲名称"
+        case .artist: return "歌手"
+        case .album: return "专辑"
+        case .duration: return "时长"
+        case .playCount: return "播放次数"
+        }
+    }
+}
+
+private enum Keys {
+    static let appearance = "sylara.ios.appearance"
+    static let accentColor = "sylara.ios.accentColor"
+    static let launchAnimationDuration = "sylara.ios.launchAnimationDuration"
+    static let showLaunchProgress = "sylara.ios.showLaunchProgress"
+    static let defaultPlaybackMode = "sylara.ios.defaultPlaybackMode"
+    static let lyricsFontSize = "sylara.ios.lyricsFontSize"
+    static let lyricsFontWeight = "sylara.ios.lyricsFontWeight"
+    static let translationFontSize = "sylara.ios.translationFontSize"
+    static let translationFontWeight = "sylara.ios.translationFontWeight"
+    static let showTranslation = "sylara.ios.showTranslation"
+    static let resumePlayback = "sylara.ios.resumePlayback"
+    static let artworkCornerRadius = "sylara.ios.artworkCornerRadius"
+    static let gridDensity = "sylara.ios.gridDensity"
+    static let librarySort = "sylara.ios.librarySort"
+}

@@ -1,0 +1,528 @@
+import Foundation
+import Observation
+import SwiftData
+
+@MainActor
+@Observable
+final class LibraryStore {
+    let container: ModelContainer
+    var importProgress: ImportProgress?
+    var errorPresentation: AppErrorPresentation?
+    var noticeMessage: String?
+
+    @ObservationIgnored private let context: ModelContext
+
+    init(container: ModelContainer) {
+        self.container = container
+        context = ModelContext(container)
+        context.autosaveEnabled = true
+    }
+
+    static func makeContainer() -> ModelContainer {
+        let schema = Schema([
+            Song.self,
+            Playlist.self,
+            PlaylistItem.self
+        ])
+        let configuration = ModelConfiguration(
+            "Sylara",
+            schema: schema,
+            isStoredInMemoryOnly: false,
+            allowsSave: true
+        )
+
+        do {
+            return try ModelContainer(for: schema, configurations: [configuration])
+        } catch {
+            fatalError("无法创建 Sylara 数据库：\(error.localizedDescription)")
+        }
+    }
+
+    func prepare() {
+        do {
+            try AppDirectories.prepare()
+            let songs = try fetchSongs()
+            for song in songs where song.source == .imported {
+                guard let url = song.localURL else {
+                    song.isUnavailable = true
+                    continue
+                }
+                song.isUnavailable = !FileManager.default.fileExists(atPath: url.path)
+            }
+            try save()
+        } catch {
+            present(error, title: "资料库初始化失败")
+        }
+    }
+
+    func fetchSongs() throws -> [Song] {
+        let descriptor = FetchDescriptor<Song>(
+            sortBy: [SortDescriptor(\Song.dateAdded, order: .reverse)]
+        )
+        return try context.fetch(descriptor)
+    }
+
+    func fetchPlaylists() throws -> [Playlist] {
+        let descriptor = FetchDescriptor<Playlist>(
+            sortBy: [SortDescriptor(\Playlist.updatedAt, order: .reverse)]
+        )
+        return try context.fetch(descriptor)
+    }
+
+    @discardableResult
+    func importPickedFiles(
+        _ urls: [URL],
+        markFavorite: Bool = false
+    ) async -> [Song] {
+        guard !urls.isEmpty else { return [] }
+        importProgress = ImportProgress(title: "正在导入歌曲", completed: 0, total: urls.count)
+        defer { importProgress = nil }
+        var importedSongs: [Song] = []
+
+        do {
+            let existingSongs = try fetchSongs()
+            var existingMediaIDs = Set(existingSongs.compactMap(\.mediaLibraryID))
+            var existingKeys = Set(existingSongs.map(\.matchKey))
+            var importedCount = 0
+            var failedCount = 0
+
+            for (index, url) in urls.enumerated() {
+                importProgress = ImportProgress(
+                    title: "正在导入 \(url.deletingPathExtension().lastPathComponent)",
+                    completed: index,
+                    total: urls.count
+                )
+
+                let candidates: [ImportedSongCandidate]
+                do {
+                    candidates = try await FileImportService.importAudioFiles([url])
+                } catch {
+                    failedCount += 1
+                    continue
+                }
+                for candidate in candidates {
+                    guard let song = makeSong(
+                        from: candidate,
+                        existingMediaIDs: &existingMediaIDs,
+                        existingKeys: &existingKeys
+                    ) else {
+                        continue
+                    }
+                    song.isFavorite = markFavorite
+                    context.insert(song)
+                    importedSongs.append(song)
+                    importedCount += 1
+                }
+                try save()
+                await Task.yield()
+            }
+
+            if failedCount > 0 {
+                noticeMessage = "已导入 \(importedCount) 首，跳过 \(failedCount) 个无法读取的文件"
+            } else {
+                noticeMessage = importedCount > 0
+                    ? "已导入 \(importedCount) 首歌曲"
+                    : "所选歌曲都已在资料库中"
+            }
+            return importedSongs
+        } catch {
+            present(error, title: "导入歌曲失败")
+            return importedSongs
+        }
+    }
+
+    func importSystemMediaLibrary() async {
+        do {
+            try await MediaLibraryService.requestAuthorization()
+        } catch {
+            present(error, title: "无法访问媒体库")
+            return
+        }
+
+        importProgress = ImportProgress(title: "正在读取媒体库", completed: 0, total: 1)
+        defer { importProgress = nil }
+
+        let candidates = await MediaLibraryService.fetchSongs()
+        importProgress = ImportProgress(title: "正在整理歌曲", completed: 0, total: candidates.count)
+
+        do {
+            let existingSongs = try fetchSongs()
+            var existingMediaIDs = Set(existingSongs.compactMap(\.mediaLibraryID))
+            var existingKeys = Set(existingSongs.map(\.matchKey))
+            var importedCount = 0
+
+            for (index, candidate) in candidates.enumerated() {
+                if let song = makeSong(
+                    from: candidate,
+                    existingMediaIDs: &existingMediaIDs,
+                    existingKeys: &existingKeys
+                ) {
+                    context.insert(song)
+                    importedCount += 1
+                }
+                if index.isMultiple(of: 40) {
+                    importProgress = ImportProgress(
+                        title: "正在读取媒体库",
+                        completed: index,
+                        total: candidates.count
+                    )
+                    await Task.yield()
+                }
+            }
+
+            try save()
+            noticeMessage = importedCount > 0
+                ? "已从系统媒体库导入 \(importedCount) 首歌曲"
+                : "媒体库中的歌曲已经全部导入"
+        } catch {
+            present(error, title: "媒体库导入失败")
+        }
+    }
+
+    func toggleFavorite(_ song: Song) {
+        song.isFavorite.toggle()
+        try? save()
+    }
+
+    func setFavorite(_ songs: [Song], favorite: Bool) {
+        for song in songs {
+            song.isFavorite = favorite
+        }
+        try? save()
+    }
+
+    @discardableResult
+    func createPlaylist(named rawName: String) -> Playlist? {
+        let name = normalizedPlaylistName(rawName)
+        guard !name.isEmpty else { return nil }
+
+        do {
+            let playlist = Playlist(name: name)
+            context.insert(playlist)
+            try save()
+            return playlist
+        } catch {
+            present(error, title: "新建歌单失败")
+            return nil
+        }
+    }
+
+    func renamePlaylist(_ playlist: Playlist, to rawName: String) {
+        let name = normalizedPlaylistName(rawName)
+        guard !name.isEmpty else { return }
+        playlist.name = name
+        playlist.updatedAt = Date()
+        try? save()
+    }
+
+    func deletePlaylist(_ playlist: Playlist) {
+        context.delete(playlist)
+        try? save()
+    }
+
+    func addSongs(_ songs: [Song], to playlist: Playlist) {
+        let existingIDs = Set(playlist.items.compactMap { $0.song?.id })
+        var nextPosition = (playlist.items.map(\.position).max() ?? -1) + 1
+        var inserted = 0
+
+        for song in Song.uniqueList(songs) where !existingIDs.contains(song.id) {
+            let item = PlaylistItem(
+                position: nextPosition,
+                playlist: nil,
+                song: song
+            )
+            context.insert(item)
+            item.playlist = playlist
+            nextPosition += 1
+            inserted += 1
+        }
+
+        playlist.updatedAt = Date()
+        try? save()
+        noticeMessage = inserted > 0
+            ? "已加入 \(inserted) 首歌曲"
+            : "这些歌曲已经在歌单中"
+    }
+
+    func removeSongs(_ songs: [Song], from playlist: Playlist) {
+        let songIDs = Set(songs.map(\.id))
+        let items = playlist.items.filter { item in
+            guard let songID = item.song?.id else { return false }
+            return songIDs.contains(songID)
+        }
+        for item in items {
+            playlist.items.removeAll { $0.id == item.id }
+            context.delete(item)
+        }
+        normalizePositions(in: playlist)
+        playlist.updatedAt = Date()
+        try? save()
+    }
+
+    func removePlaylistItems(_ items: [PlaylistItem], from playlist: Playlist) {
+        let ids = Set(items.map(\.id))
+        for item in items {
+            playlist.items.removeAll { $0.id == item.id }
+            context.delete(item)
+        }
+        _ = ids
+        normalizePositions(in: playlist)
+        playlist.updatedAt = Date()
+        try? save()
+    }
+
+    func deleteSongs(_ songs: [Song]) {
+        let playlists = (try? fetchPlaylists()) ?? []
+        for song in songs {
+            for playlist in playlists {
+                let matchingItems = playlist.items.filter { $0.song?.id == song.id }
+                for item in matchingItems {
+                    playlist.items.removeAll { $0.id == item.id }
+                    context.delete(item)
+                }
+                normalizePositions(in: playlist)
+            }
+            if let localURL = song.localURL {
+                try? FileManager.default.removeItem(at: localURL)
+            }
+            context.delete(song)
+        }
+        try? save()
+    }
+
+    func updatePlaybackState(for song: Song, position: Double, completed: Bool = false) {
+        song.lastPosition = max(0, position)
+        song.lastPlayedAt = Date()
+        if completed {
+            song.playCount += 1
+        }
+        try? save()
+    }
+
+    func exportFavorites() throws -> Data {
+        let favorites = try fetchSongs()
+            .filter(\.isFavorite)
+            .map(PortableTrack.init)
+        let envelope = LibraryTransferEnvelope(
+            formatVersion: 1,
+            exportedAt: Date(),
+            favorites: favorites,
+            playlists: nil
+        )
+        return try TransferService.encode(envelope)
+    }
+
+    func exportPlaylists() throws -> Data {
+        let playlists = try fetchPlaylists().map { playlist in
+            PortablePlaylist(
+                name: playlist.name,
+                tracks: playlist.orderedSongs.map(PortableTrack.init)
+            )
+        }
+        let envelope = LibraryTransferEnvelope(
+            formatVersion: 1,
+            exportedAt: Date(),
+            favorites: nil,
+            playlists: playlists
+        )
+        return try TransferService.encode(envelope)
+    }
+
+    func exportPlaylist(_ playlist: Playlist) throws -> Data {
+        let envelope = LibraryTransferEnvelope(
+            formatVersion: 1,
+            exportedAt: Date(),
+            favorites: nil,
+            playlists: [
+                PortablePlaylist(
+                    name: playlist.name,
+                    tracks: playlist.orderedSongs.map(PortableTrack.init)
+                )
+            ]
+        )
+        return try TransferService.encode(envelope)
+    }
+
+    @discardableResult
+    func importFavorites(from data: Data) -> Int {
+        do {
+            let envelope = try TransferService.decode(LibraryTransferEnvelope.self, from: data)
+            let existingSongs = try fetchSongs()
+            let matched = match(tracks: envelope.favorites ?? [], in: existingSongs)
+            setFavorite(matched, favorite: true)
+            noticeMessage = "已合并 \(matched.count) 首喜爱歌曲，未找到的歌曲已跳过"
+            return matched.count
+        } catch {
+            present(error, title: "导入喜爱歌单失败")
+            return 0
+        }
+    }
+
+    @discardableResult
+    func importPlaylists(from data: Data) -> Int {
+        do {
+            let envelope = try TransferService.decode(LibraryTransferEnvelope.self, from: data)
+            let existingSongs = try fetchSongs()
+            let existingPlaylists = try fetchPlaylists()
+            var importedPlaylistCount = 0
+
+            for portable in envelope.playlists ?? [] {
+                let name = normalizedPlaylistName(portable.name)
+                guard !name.isEmpty else { continue }
+
+                let playlist: Playlist
+                if let existing = existingPlaylists.first(where: {
+                    $0.name.caseInsensitiveCompare(name) == .orderedSame
+                }) {
+                    playlist = existing
+                } else {
+                    playlist = Playlist(name: name)
+                    context.insert(playlist)
+                }
+
+                let matchedSongs = match(tracks: portable.tracks, in: existingSongs)
+                addSongs(matchedSongs, to: playlist)
+                importedPlaylistCount += 1
+            }
+
+            try save()
+            noticeMessage = "已合并 \(importedPlaylistCount) 个歌单，未找到的歌曲已跳过"
+            return importedPlaylistCount
+        } catch {
+            present(error, title: "导入歌单失败")
+            return 0
+        }
+    }
+
+    func exportSettings(_ settings: AppSettings) throws -> Data {
+        let envelope = SettingsTransferEnvelope(
+            formatVersion: 1,
+            exportedAt: Date(),
+            settings: settings.snapshot()
+        )
+        return try TransferService.encode(envelope)
+    }
+
+    func importSettings(from data: Data, settings: AppSettings) {
+        do {
+            let envelope = try TransferService.decode(SettingsTransferEnvelope.self, from: data)
+            settings.apply(envelope.settings)
+            noticeMessage = "设置已导入"
+        } catch {
+            present(error, title: "导入设置失败")
+        }
+    }
+
+    func clearNotices() {
+        errorPresentation = nil
+        noticeMessage = nil
+    }
+
+    private func makeSong(
+        from candidate: ImportedSongCandidate,
+        existingMediaIDs: inout Set<String>,
+        existingKeys: inout Set<String>
+    ) -> Song? {
+        if let mediaLibraryID = candidate.mediaLibraryID,
+           existingMediaIDs.contains(mediaLibraryID) {
+            return nil
+        }
+
+        let song = Song(
+            title: candidate.title,
+            artist: candidate.artist,
+            album: candidate.album,
+            duration: candidate.duration,
+            source: candidate.source,
+            localPath: candidate.localPath.isEmpty ? nil : candidate.localPath,
+            mediaLibraryID: candidate.mediaLibraryID,
+            artworkData: candidate.artworkData,
+            embeddedLyrics: candidate.embeddedLyrics,
+            isUnavailable: candidate.isUnavailable
+        )
+
+        if existingKeys.contains(song.matchKey) {
+            if let localPath = candidate.localPath?.nilIfEmpty {
+                try? FileManager.default.removeItem(
+                    at: AppDirectories.musicDirectory.appendingPathComponent(localPath)
+                )
+            }
+            return nil
+        }
+        if let mediaLibraryID = candidate.mediaLibraryID {
+            existingMediaIDs.insert(mediaLibraryID)
+        }
+        existingKeys.insert(song.matchKey)
+        return song
+    }
+
+    private func match(tracks: [PortableTrack], in songs: [Song]) -> [Song] {
+        var exact: [String: Song] = [:]
+        var loose: [String: Song] = [:]
+        for song in songs {
+            exact[song.matchKey] = song
+            loose[looseMatchKey(title: song.title, artist: song.artist)] = song
+        }
+
+        return tracks.compactMap { track in
+            let exactKey = portableMatchKey(track)
+            if let song = exact[exactKey] {
+                return song
+            }
+            return loose[looseMatchKey(title: track.title, artist: track.artist)]
+        }
+    }
+
+    private func portableMatchKey(_ track: PortableTrack) -> String {
+        let title = track.title
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = track.artist
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let album = track.album
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let duration = Int((track.duration * 2).rounded())
+        return "\(title)|\(artist)|\(album)|\(duration)"
+    }
+
+    private func looseMatchKey(title: String, artist: String) -> String {
+        let normalizedTitle = title
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedArtist = artist
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(normalizedTitle)|\(normalizedArtist)"
+    }
+
+    private func normalizePlaylistName(_ rawName: String) -> String {
+        rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func normalizePositions(in playlist: Playlist) {
+        for (index, item) in playlist.orderedItems.enumerated() {
+            item.position = index
+        }
+    }
+
+    private func save() throws {
+        if context.hasChanges {
+            try context.save()
+        }
+    }
+
+    private func present(_ error: Error, title: String) {
+        errorPresentation = AppErrorPresentation(
+            title: title,
+            message: error.localizedDescription
+        )
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
+    }
+}

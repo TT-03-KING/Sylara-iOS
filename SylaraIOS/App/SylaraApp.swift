@@ -1,0 +1,42 @@
+import SwiftData
+import SwiftUI
+
+@main
+struct SylaraApp: App {
+    @State private var settings: AppSettings
+    @State private var library: LibraryStore
+    @State private var lyricsService: LyricsService
+    @State private var player: AudioPlayerService
+
+    private let container: ModelContainer
+
+    init() {
+        let settings = AppSettings()
+        let container = LibraryStore.makeContainer()
+        let library = LibraryStore(container: container)
+        let lyricsService = LyricsService()
+        let player = AudioPlayerService(
+            library: library,
+            lyricsService: lyricsService
+        )
+
+        _settings = State(initialValue: settings)
+        _library = State(initialValue: library)
+        _lyricsService = State(initialValue: lyricsService)
+        _player = State(initialValue: player)
+        self.container = container
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            LaunchContainerView()
+                .environment(settings)
+                .environment(library)
+                .environment(lyricsService)
+                .environment(player)
+                .modelContainer(container)
+                .preferredColorScheme(settings.appearance.colorScheme)
+                .tint(settings.accentColor.color)
+        }
+    }
+}
