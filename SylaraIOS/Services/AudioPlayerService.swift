@@ -662,12 +662,23 @@ final class AudioPlayerService {
 
     private func activateAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(
-            .playback,
-            mode: .default,
-            options: [.allowAirPlay, .allowBluetoothA2DP]
-        )
-        try session.setActive(true)
+        if session.category != .playback || session.mode != .default {
+            do {
+                try session.setCategory(.playback, mode: .default, options: [])
+            } catch {
+                AppLog.log(
+                    "AVAudioSession setCategory failed, continuing with current category: \(error.localizedDescription)"
+                )
+            }
+        }
+        do {
+            try session.setActive(true)
+        } catch {
+            AppLog.log(
+                "AVAudioSession setActive failed, continuing playback: \(error.localizedDescription)"
+            )
+            return
+        }
         AppLog.log("AVAudioSession activated")
     }
 

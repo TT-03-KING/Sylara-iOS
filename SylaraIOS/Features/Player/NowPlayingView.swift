@@ -20,9 +20,6 @@ struct NowPlayingView: View {
 
     var body: some View {
         ZStack {
-            background
-                .opacity(backgroundOpacity)
-
             VStack(spacing: 0) {
                 if activePanel == .none {
                     standardHeader
@@ -44,7 +41,14 @@ struct NowPlayingView: View {
             .offset(y: activePanel == .none ? dragOffset : 0)
             .scaleEffect(activePanel == .none ? 1 - dragProgress * 0.035 : 1)
         }
-        .background(Color.black)
+        .background {
+            background
+                .opacity(backgroundOpacity)
+                .transaction { transaction in
+                    transaction.animation = nil
+                }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var standardHeader: some View {
@@ -110,7 +114,6 @@ struct NowPlayingView: View {
             VStack(spacing: 30) {
                 largeArtwork
                 largeSongDetails
-                playbackControls
             }
             .padding(.horizontal, 22)
             .padding(.top, 34)
@@ -137,6 +140,7 @@ struct NowPlayingView: View {
     private var bottomChrome: some View {
         VStack(spacing: 20) {
             progressPanel
+            playbackControls
             actionRow
         }
         .padding(.horizontal, 22)
@@ -181,7 +185,6 @@ struct NowPlayingView: View {
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .ignoresSafeArea()
-        .drawingGroup(opaque: true, colorMode: .linear)
     }
 
     private var largeArtwork: some View {
@@ -415,18 +418,18 @@ private struct NowPlayingActionButton: View {
     let action: () -> Void
 
     var body: some View {
+        let backgroundStyle = isActive
+            ? AnyShapeStyle(Color.primary.opacity(0.16))
+            : AnyShapeStyle(Material.ultraThinMaterial)
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 19, weight: .semibold))
                 .frame(width: 58, height: 58)
-                .foregroundStyle(isActive ? Color.accentColor : Color.primary)
-                .background(.ultraThinMaterial, in: Circle())
+                .foregroundStyle(Color.primary)
+                .background(backgroundStyle, in: Circle())
             .overlay {
                 Circle()
-                    .stroke(
-                        isActive ? Color.accentColor.opacity(0.65) : Color.white.opacity(0.14),
-                        lineWidth: 0.7
-                    )
+                    .stroke(.white.opacity(0.14), lineWidth: 0.7)
             }
         }
         .buttonStyle(.plain)

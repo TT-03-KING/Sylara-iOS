@@ -12,33 +12,40 @@ final class LyricsService {
             return cached
         }
 
-        let source: String?
+        var candidates: [String] = []
         if let embedded = song.embeddedLyrics, !embedded.isEmpty {
-            source = embedded
-        } else if let sidecar = try? sidecarLyrics(for: song) {
-            source = sidecar
-        } else if let mediaLyrics = mediaLibraryLyrics(for: song) {
-            source = mediaLyrics
-        } else if let embedded = await embeddedMetadataLyrics(for: song) {
+            candidates.append(embedded)
+        }
+        if let sidecar = try? sidecarLyrics(for: song), !sidecar.isEmpty {
+            candidates.append(sidecar)
+        }
+        if let embedded = await embeddedMetadataLyrics(for: song), !embedded.isEmpty {
             song.embeddedLyrics = embedded
-            source = embedded
-        } else {
-            source = nil
+            candidates.append(embedded)
+        }
+        if let mediaLyrics = mediaLibraryLyrics(for: song), !mediaLyrics.isEmpty {
+            candidates.append(mediaLyrics)
         }
 
-        let document: LyricsDocument
-        if let source, !source.isEmpty {
-            document = LyricsParser.parse(source, duration: song.duration)
+        for source in candidates {
+            let document = LyricsParser.parse(source, duration: song.duration)
+            guard isUsableLyrics(document, for: song) else {
+                let sample = source
+                    .replacingOccurrences(of: "\n", with: " / ")
+                    .prefix(140)
+                AppLog.log("Rejected repeated lyric metadata for \(song.title): \(sample)")
+                continue
+            }
             AppLog.log(
                 "Lyrics loaded for \(song.title), sourceChars=\(source.count), lines=\(document.lines.count)"
             )
-        } else {
-            document = .empty
-            AppLog.log("No lyrics found for \(song.title), source=\(song.source.rawValue)")
+            memoryCache[song.id] = document
+            return document
         }
 
-        memoryCache[song.id] = document
-        return document
+        AppLog.log("No usable lyrics found for \(song.title), source=\(song.source.rawValue)")
+        memoryCache[song.id] = .empty
+        return .empty
     }
 
     func invalidate(songID: UUID? = nil) {
@@ -91,6 +98,37 @@ final class LyricsService {
             return nil
         }
         return lyrics
+    }
+
+    private func isUsableLyrics(_ document: LyricsDocument, for song: Song) -> Bool {
+        let texts = document.lines
+            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !texts.isEmpty else { return false }
+
+        if texts.count == 1 {
+            return texts[0].localizedCaseInsensitiveCompare(song.title) != .orderedSame
+        }
+
+        let uniqueTexts = Set(texts.map { $0.lowercased() })
+        if uniqueTexts.count == 1,
+           let only = uniqueTexts.first,
+           only.contains(song.title.lowercased()) {
+            return false
+        }
+
+        let title = song.title.lowercased()
+        let artist = song.artist.lowercased()
+        let fakeLineCount = texts.filter { text in
+            let normalized = text.lowercased()
+            let combinesTitleAndArtist = normalized.contains(title)
+                && !artist.isEmpty
+                && normalized.contains(artist)
+            return normalized == title
+                || normalized == artist
+                || combinesTitleAndArtist
+        }.count
+        return fakeLineCount < max(3, Int(Double(texts.count) * 0.8))
     }
 
 }

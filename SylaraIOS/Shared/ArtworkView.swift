@@ -12,11 +12,17 @@ final class ArtworkImageCache {
         if let cached = images.object(forKey: key) {
             return cached
         }
-        guard let data = song.artworkData, let image = UIImage(data: data) else {
-            return nil
+        if let data = song.artworkData, let image = UIImage(data: data) {
+            images.setObject(image, forKey: key)
+            return image
         }
-        images.setObject(image, forKey: key)
-        return image
+        if let mediaID = song.mediaLibraryID,
+           let item = MediaLibraryService.mediaItem(withPersistentID: mediaID),
+           let image = item.artwork?.image(at: CGSize(width: 900, height: 900)) {
+            images.setObject(image, forKey: key)
+            return image
+        }
+        return nil
     }
 
     func color(for song: Song) -> UIColor? {
