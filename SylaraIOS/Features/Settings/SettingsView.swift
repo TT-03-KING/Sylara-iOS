@@ -8,6 +8,8 @@ struct SettingsView: View {
 
     @State private var transferDocument: TransferDocument?
     @State private var showsExporter = false
+    @State private var exportFilename = "Sylara-Settings"
+    @State private var exportContentType: UTType = .json
     @State private var showsImporter = false
     @State private var transferError: String?
 
@@ -32,8 +34,8 @@ struct SettingsView: View {
         .fileExporter(
             isPresented: $showsExporter,
             document: transferDocument,
-            contentType: .json,
-            defaultFilename: "Sylara-Settings"
+            contentType: exportContentType,
+            defaultFilename: exportFilename
         ) { result in
             if case let .failure(error) = result {
                 transferError = error.localizedDescription
@@ -226,6 +228,12 @@ struct SettingsView: View {
             }
 
             Button {
+                exportLogs()
+            } label: {
+                Label("导出日志", systemImage: "doc.text.magnifyingglass")
+            }
+
+            Button {
                 showsImporter = true
             } label: {
                 Label("导入设置", systemImage: "square.and.arrow.down")
@@ -278,6 +286,19 @@ struct SettingsView: View {
     private func exportSettings() {
         do {
             transferDocument = TransferDocument(data: try library.exportSettings(settings))
+            exportFilename = "Sylara-Settings"
+            exportContentType = .json
+            showsExporter = true
+        } catch {
+            transferError = error.localizedDescription
+        }
+    }
+
+    private func exportLogs() {
+        do {
+            transferDocument = TransferDocument(data: try AppLog.exportData())
+            exportFilename = "Sylara-Logs"
+            exportContentType = .plainText
             showsExporter = true
         } catch {
             transferError = error.localizedDescription

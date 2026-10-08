@@ -29,8 +29,12 @@ final class LyricsService {
         let document: LyricsDocument
         if let source, !source.isEmpty {
             document = LyricsParser.parse(source, duration: song.duration)
+            AppLog.log(
+                "Lyrics loaded for \(song.title), sourceChars=\(source.count), lines=\(document.lines.count)"
+            )
         } else {
             document = .empty
+            AppLog.log("No lyrics found for \(song.title), source=\(song.source.rawValue)")
         }
 
         memoryCache[song.id] = document
@@ -67,7 +71,14 @@ final class LyricsService {
     }
 
     private func embeddedMetadataLyrics(for song: Song) async -> String? {
-        guard let url = song.localURL else { return nil }
+        let mediaURL: URL?
+        if let id = song.mediaLibraryID,
+           let item = MediaLibraryService.mediaItem(withPersistentID: id) {
+            mediaURL = item.assetURL
+        } else {
+            mediaURL = nil
+        }
+        guard let url = song.localURL ?? mediaURL else { return nil }
         let asset = AVURLAsset(url: url)
         return await FileImportService.embeddedLyrics(for: asset)
     }

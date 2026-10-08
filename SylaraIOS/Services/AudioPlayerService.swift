@@ -31,6 +31,7 @@ final class AudioPlayerService {
     @ObservationIgnored private var avPlayer: AVPlayer?
     @ObservationIgnored private let systemPlayer = MPMusicPlayerController.applicationQueuePlayer
     @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var itemStatusObservation: NSKeyValueObservation?
     @ObservationIgnored private var systemTimer: Timer?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var lastPersistedSecond = -1
@@ -86,6 +87,7 @@ final class AudioPlayerService {
         do {
             try activateAudioSession()
         } catch {
+            AppLog.log("Audio session activation failed during resume: \(error.localizedDescription)")
             library.errorPresentation = AppErrorPresentation(
                 title: "播放失败",
                 message: error.localizedDescription
@@ -266,6 +268,9 @@ final class AudioPlayerService {
     private func playCurrent(startAt: TimeInterval, autoplay: Bool) {
         guard let currentIndex, queue.indices.contains(currentIndex) else { return }
         let song = queue[currentIndex]
+        AppLog.log(
+            "Play request: \(song.title), source=\(song.source.rawValue), local=\(song.localPath ?? "nil"), mediaID=\(song.mediaLibraryID ?? "nil"), autoplay=\(autoplay)"
+        )
         currentSong = song
         duration = max(song.duration, 0)
         currentTime = min(max(0, startAt), max(duration - 0.1, 0))
@@ -305,8 +310,14 @@ final class AudioPlayerService {
         startAt: TimeInterval,
         autoplay: Bool
     ) {
+        AppLog.log("Preparing AVPlayer: \(url.absoluteString)")
         teardownCurrentBackend()
         let item = AVPlayerItem(url: url)
+        itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            Task { @MainActor in
+                self?.handleAVPlayerItemStatus(item, autoplay: autoplay)
+            }
+        }
         let player = AVPlayer(playerItem: item)
         player.actionAtItemEnd = .pause
         avPlayer = player
@@ -337,6 +348,7 @@ final class AudioPlayerService {
                 isPlaying = true
             } catch {
                 isPlaying = false
+                AppLog.log("AVPlayer start failed: \(error.localizedDescription)")
                 library.errorPresentation = AppErrorPresentation(
                     title: "播放失败",
                     message: error.localizedDescription
@@ -353,6 +365,7 @@ final class AudioPlayerService {
         startAt: TimeInterval,
         autoplay: Bool
     ) {
+        AppLog.log("Preparing system player: mediaID=\(item.persistentID)")
         teardownCurrentBackend()
         backend = .systemPlayer
 
@@ -374,6 +387,7 @@ final class AudioPlayerService {
                 isPlaying = true
             } catch {
                 isPlaying = false
+                AppLog.log("System player start failed: \(error.localizedDescription)")
                 library.errorPresentation = AppErrorPresentation(
                     title: "播放失败",
                     message: error.localizedDescription
@@ -386,6 +400,8 @@ final class AudioPlayerService {
     }
 
     private func teardownCurrentBackend() {
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
         if let timeObserver, let avPlayer {
             avPlayer.removeTimeObserver(timeObserver)
             self.timeObserver = nil
@@ -396,6 +412,38 @@ final class AudioPlayerService {
         systemTimer = nil
         systemPlayer.stop()
         backend = .none
+    }
+
+    private func handleAVPlayerItemStatus(_ item: AVPlayerItem, autoplay: Bool) {
+        switch item.status {
+        case .readyToPlay:
+            AppLog.log("AVPlayerItem ready")
+        case .failed:
+            let message = item.error?.localizedDescription ?? "unknown AVPlayer error"
+            AppLog.log("AVPlayerItem failed: \(message)")
+
+            if let song = currentSong,
+               song.source == .mediaLibrary,
+               let id = song.mediaLibraryID,
+               let mediaItem = MediaLibraryService.mediaItem(withPersistentID: id) {
+                AppLog.log("Falling back to system media player for \(song.title)")
+                prepareSystemPlayer(
+                    around: song,
+                    item: mediaItem,
+                    startAt: currentTime,
+                    autoplay: autoplay || isPlaying
+                )
+                return
+            }
+
+            isPlaying = false
+            library.errorPresentation = AppErrorPresentation(
+                title: "播放失败",
+                message: message
+            )
+        default:
+            break
+        }
     }
 
     private func handleAVTimeUpdate(_ time: CMTime) {
@@ -620,6 +668,7 @@ final class AudioPlayerService {
             options: [.allowAirPlay, .allowBluetoothA2DP]
         )
         try session.setActive(true)
+        AppLog.log("AVAudioSession activated")
     }
 
     private func configureRemoteCommands() {

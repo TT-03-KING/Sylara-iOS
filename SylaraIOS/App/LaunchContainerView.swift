@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct LaunchContainerView: View {
     @Environment(AppSettings.self) private var settings
@@ -25,16 +26,16 @@ struct LaunchContainerView: View {
             restoreStarted = true
             library.prepare()
 
-            let duration = min(4, max(0.5, settings.launchAnimationDuration))
-            withAnimation(.linear(duration: duration)) {
-                progress = 1
-            }
-
             let songs = (try? library.fetchSongs()) ?? []
             await player.restoreLastSession(
                 from: songs,
                 honorResumeSetting: settings.resumePlayback
             )
+
+            let duration = min(4, max(0.5, settings.launchAnimationDuration))
+            withAnimation(.linear(duration: duration)) {
+                progress = 1
+            }
 
             let nanoseconds = UInt64(duration * 1_000_000_000)
             try? await Task.sleep(nanoseconds: nanoseconds)
@@ -44,16 +45,35 @@ struct LaunchContainerView: View {
 
     private var launchView: some View {
         ZStack {
-            LinearGradient(
-                colors: [
-                    settings.tintColor.opacity(0.95),
-                    settings.tintColor.opacity(0.42),
-                    Color.black.opacity(0.92)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
+            if let song = player.currentSong,
+               let image = ArtworkImageCache.shared.image(for: song) {
+                Color(uiColor: ArtworkImageCache.shared.color(for: song) ?? .black)
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .scaleEffect(1.18)
+                    .blur(radius: 34, opaque: true)
+                    .saturation(2.0)
+                    .opacity(0.94)
+                    .ignoresSafeArea()
+                LinearGradient(
+                    colors: [Color.black.opacity(0.12), Color.black.opacity(0.58)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
+            } else {
+                LinearGradient(
+                    colors: [
+                        settings.tintColor.opacity(0.95),
+                        settings.tintColor.opacity(0.42),
+                        Color.black.opacity(0.92)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .ignoresSafeArea()
+            }
 
             Circle()
                 .fill(.white.opacity(0.12))

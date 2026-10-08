@@ -39,6 +39,7 @@ final class LibraryStore {
     }
 
     func prepare() {
+        AppLog.log("Library prepare started")
         do {
             try AppDirectories.prepare()
             let songs = try fetchSongs()
@@ -50,7 +51,9 @@ final class LibraryStore {
                 song.isUnavailable = !FileManager.default.fileExists(atPath: url.path)
             }
             try save()
+            AppLog.log("Library prepare finished, songs=\(songs.count)")
         } catch {
+            AppLog.log("Library prepare failed: \(error.localizedDescription)")
             present(error, title: "资料库初始化失败")
         }
     }
@@ -75,6 +78,7 @@ final class LibraryStore {
         markFavorite: Bool = false
     ) async -> [Song] {
         guard !urls.isEmpty else { return [] }
+        AppLog.log("Local import started, files=\(urls.count)")
         importProgress = ImportProgress(title: "正在导入歌曲", completed: 0, total: urls.count)
         defer { importProgress = nil }
         var importedSongs: [Song] = []
@@ -97,6 +101,7 @@ final class LibraryStore {
                 do {
                     candidates = try await FileImportService.importAudioFiles([url])
                 } catch {
+                    AppLog.log("Local import failed for \(url.lastPathComponent): \(error.localizedDescription)")
                     failedCount += 1
                     continue
                 }
@@ -126,17 +131,20 @@ final class LibraryStore {
             }
             return importedSongs
         } catch {
+            AppLog.log("Local import aborted: \(error.localizedDescription)")
             present(error, title: "导入歌曲失败")
             return importedSongs
         }
     }
 
     func importSystemMediaLibrary() async {
+        AppLog.log("System media library import requested")
         importProgress = ImportProgress(title: "正在请求媒体库权限", completed: 0, total: 0)
         do {
             try await MediaLibraryService.requestAuthorization()
         } catch {
             importProgress = nil
+            AppLog.log("System media library authorization failed: \(error.localizedDescription)")
             present(error, title: "无法访问媒体库")
             return
         }
@@ -145,6 +153,7 @@ final class LibraryStore {
         defer { importProgress = nil }
 
         let candidates = await MediaLibraryService.fetchSongs()
+        AppLog.log("System media library scan returned \(candidates.count) songs")
         importProgress = ImportProgress(title: "正在整理歌曲", completed: 0, total: candidates.count)
 
         do {
@@ -176,7 +185,9 @@ final class LibraryStore {
             noticeMessage = importedCount > 0
                 ? "已从系统媒体库导入 \(importedCount) 首歌曲"
                 : "媒体库中的歌曲已经全部导入"
+            AppLog.log("System media library import completed, imported=\(importedCount)")
         } catch {
+            AppLog.log("System media library import failed: \(error.localizedDescription)")
             present(error, title: "媒体库导入失败")
         }
     }
@@ -524,6 +535,7 @@ final class LibraryStore {
     }
 
     private func present(_ error: Error, title: String) {
+        AppLog.log("\(title): \(error.localizedDescription)")
         errorPresentation = AppErrorPresentation(
             title: title,
             message: error.localizedDescription

@@ -11,6 +11,9 @@ struct SylaraApp: App {
     private let container: ModelContainer
 
     init() {
+        AppLog.log(
+            "App launched, version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? "unknown")"
+        )
         let settings = AppSettings()
         let container = LibraryStore.makeContainer()
         let library = LibraryStore(container: container)

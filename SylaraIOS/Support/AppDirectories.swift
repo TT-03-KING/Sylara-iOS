@@ -18,8 +18,22 @@ enum AppDirectories {
         applicationSupport.appendingPathComponent("Transfers", isDirectory: true)
     }
 
+    static var logsDirectory: URL {
+        applicationSupport.appendingPathComponent("Logs", isDirectory: true)
+    }
+
+    static var logFileURL: URL {
+        logsDirectory.appendingPathComponent("Sylara.log")
+    }
+
     static func prepare() throws {
-        for directory in [applicationSupport, musicDirectory, lyricsDirectory, transferDirectory] {
+        for directory in [
+            applicationSupport,
+            musicDirectory,
+            lyricsDirectory,
+            transferDirectory,
+            logsDirectory
+        ] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
         var musicDirectory = musicDirectory

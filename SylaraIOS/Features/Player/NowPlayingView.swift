@@ -21,17 +21,28 @@ struct NowPlayingView: View {
     var body: some View {
         ZStack {
             background
+                .opacity(backgroundOpacity)
 
             VStack(spacing: 0) {
                 if activePanel == .none {
                     standardHeader
-                    standardContent
                 } else {
                     compactHeader
-                    expandedPanel
                 }
+
+                Group {
+                    if activePanel == .none {
+                        standardContent
+                    } else {
+                        expandedPanel
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                bottomChrome
             }
             .offset(y: activePanel == .none ? dragOffset : 0)
+            .scaleEffect(activePanel == .none ? 1 - dragProgress * 0.035 : 1)
         }
         .background(Color.black)
     }
@@ -96,44 +107,41 @@ struct NowPlayingView: View {
 
     private var standardContent: some View {
         ScrollView {
-            VStack(spacing: 24) {
+            VStack(spacing: 30) {
                 largeArtwork
                 largeSongDetails
-                progressPanel
                 playbackControls
-                actionRow
             }
             .padding(.horizontal, 22)
-            .padding(.top, 8)
-            .padding(.bottom, 44)
+            .padding(.top, 34)
+            .padding(.bottom, 28)
         }
         .scrollIndicators(.hidden)
     }
 
     private var expandedPanel: some View {
-        VStack(spacing: 0) {
-            Group {
-                switch activePanel {
-                case .lyrics:
-                    LyricsView()
-                case .queue:
-                    PlaybackQueueContent(showsNowPlayingHeader: false)
-                case .none:
-                    EmptyView()
-                }
+        Group {
+            switch activePanel {
+            case .lyrics:
+                LyricsView()
+            case .queue:
+                PlaybackQueueContent(showsNowPlayingHeader: false)
+            case .none:
+                EmptyView()
             }
-            .transition(.opacity.combined(with: .scale(scale: 0.985)))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            compactProgressPanel
-                .padding(.horizontal, 22)
-                .padding(.top, 4)
-
-            actionRow
-                .padding(.horizontal, 22)
-                .padding(.top, 10)
-                .padding(.bottom, 12)
         }
+        .transition(.opacity.combined(with: .scale(scale: 0.99)))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var bottomChrome: some View {
+        VStack(spacing: 20) {
+            progressPanel
+            actionRow
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 18)
+        .padding(.bottom, 22)
     }
 
     private var background: some View {
@@ -173,6 +181,7 @@ struct NowPlayingView: View {
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .ignoresSafeArea()
+        .drawingGroup(opaque: true, colorMode: .linear)
     }
 
     private var largeArtwork: some View {
@@ -184,7 +193,6 @@ struct NowPlayingView: View {
         .frame(maxWidth: 352)
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .shadow(color: .black.opacity(0.32), radius: 30, y: 18)
         .matchedGeometryEffect(id: "player-artwork", in: morphNamespace)
         .gesture(dismissGesture)
     }
@@ -279,20 +287,6 @@ struct NowPlayingView: View {
         }
     }
 
-    private var compactProgressPanel: some View {
-        VStack(spacing: 5) {
-            ProgressView(value: player.progress)
-                .tint(.white)
-            HStack {
-                Text(timeText(player.currentTime))
-                Spacer()
-                Text(timeText(player.duration))
-            }
-            .font(.system(size: 10, weight: .medium, design: .monospaced))
-            .foregroundStyle(.secondary)
-        }
-    }
-
     private var playbackControls: some View {
         HStack(spacing: 42) {
             Button {
@@ -336,7 +330,7 @@ struct NowPlayingView: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 18) {
             NowPlayingActionButton(
                 systemImage: "quote.bubble",
                 accessibilityLabel: "歌词",
@@ -366,7 +360,7 @@ struct NowPlayingView: View {
                       abs(value.translation.height) > abs(value.translation.width) else {
                     return
                 }
-                dragOffset = min(220, value.translation.height)
+                dragOffset = min(260, value.translation.height)
             }
             .onEnded { value in
                 guard activePanel == .none else { return }
@@ -388,7 +382,15 @@ struct NowPlayingView: View {
     }
 
     private var playerAnimation: Animation {
-        .spring(response: 0.46, dampingFraction: 0.88)
+        .easeInOut(duration: 0.32)
+    }
+
+    private var dragProgress: CGFloat {
+        min(1, max(0, dragOffset / 260))
+    }
+
+    private var backgroundOpacity: Double {
+        1 - Double(dragProgress) * 0.98
     }
 
     private func closePlayer() {
@@ -415,8 +417,8 @@ private struct NowPlayingActionButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 17, weight: .semibold))
-                .frame(width: 50, height: 50)
+                .font(.system(size: 19, weight: .semibold))
+                .frame(width: 58, height: 58)
                 .foregroundStyle(isActive ? Color.accentColor : Color.primary)
                 .background(.ultraThinMaterial, in: Circle())
             .overlay {
@@ -435,7 +437,7 @@ private struct NowPlayingActionButton: View {
 private struct RoutePickerButton: View {
     var body: some View {
         RoutePickerRepresentable()
-            .frame(width: 50, height: 50)
+            .frame(width: 58, height: 58)
             .background(.ultraThinMaterial, in: Circle())
         .overlay {
             Circle()
