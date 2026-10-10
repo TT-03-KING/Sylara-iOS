@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreFoundation
 import Foundation
 import UIKit
 
@@ -186,21 +187,45 @@ enum FileImportService {
     }
 
     private static func stringValue(for item: AVMetadataItem) async -> String? {
-        if let value = try? await item.load(.stringValue), !value.isEmpty {
+        if let value = try? await item.load(.stringValue),
+           !value.isEmpty,
+           !value.contains("\u{FFFD}") {
             return value
         }
         guard let data = try? await item.load(.dataValue), !data.isEmpty else {
             return nil
         }
+        return decodeTextData(data)
+    }
+
+    private static func decodeTextData(_ data: Data) -> String? {
+        var payload = data
+        if let first = payload.first, first <= 3 {
+            payload.removeFirst()
+        }
+        let gb18030 = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+            )
+        )
+        let big5 = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.big5.rawValue)
+            )
+        )
         let encodings: [String.Encoding] = [
             .utf8,
             .utf16,
             .utf16LittleEndian,
             .utf16BigEndian,
+            gb18030,
+            big5,
             .isoLatin1
         ]
         for encoding in encodings {
-            if let value = String(data: data, encoding: encoding), !value.isEmpty {
+            if let value = String(data: payload, encoding: encoding),
+               !value.isEmpty,
+               !value.contains("\u{FFFD}") {
                 return value
             }
         }
@@ -234,8 +259,8 @@ enum FileImportService {
             let url = baseURL.appendingPathExtension(fileExtension)
             try? FileManager.default.startDownloadingUbiquitousItem(at: url)
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            var encoding = String.Encoding.utf8
-            if let value = try? String(contentsOf: url, usedEncoding: &encoding),
+            if let data = try? Data(contentsOf: url),
+               let value = decodeTextData(data),
                let lyrics = normalizedLyrics(value) {
                 return lyrics
             }

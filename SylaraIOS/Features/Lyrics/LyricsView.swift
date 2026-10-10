@@ -4,6 +4,7 @@ import UIKit
 struct LyricsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(AudioPlayerService.self) private var player
+    @State private var showsOffsetEditor = false
 
     var body: some View {
         Group {
@@ -38,7 +39,7 @@ struct LyricsView: View {
                             }
                         }
                         .padding(.horizontal, 20)
-                        .padding(.vertical, 80)
+                        .padding(.vertical, 48)
                     }
                     .scrollIndicators(.hidden)
                     .onChange(of: player.currentLyricIndex) { _, index in
@@ -56,6 +57,64 @@ struct LyricsView: View {
                             return
                         }
                         proxy.scrollTo(player.lyricsDocument.lines[index].id, anchor: .center)
+                    }
+                }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            Button {
+                showsOffsetEditor = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 8)
+            .padding(.trailing, 16)
+            .accessibilityLabel("调整歌词时间轴")
+        }
+        .sheet(isPresented: $showsOffsetEditor) {
+            NavigationStack {
+                Form {
+                    Section("当前歌曲偏移") {
+                        HStack {
+                            Text("时间")
+                            Spacer()
+                            Text(String(format: "%+.1f 秒", player.lyricsOffset))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { player.lyricsOffset },
+                                set: { player.setLyricsOffset($0) }
+                            ),
+                            in: -5...5,
+                            step: 0.1
+                        )
+                        HStack(spacing: 12) {
+                            Button("提前 0.5 秒") {
+                                player.adjustLyricsOffset(by: -0.5)
+                            }
+                            Spacer()
+                            Button("延后 0.5 秒") {
+                                player.adjustLyricsOffset(by: 0.5)
+                            }
+                        }
+                        Button("恢复默认") {
+                            player.setLyricsOffset(0)
+                        }
+                    }
+                }
+                .navigationTitle("歌词时间轴")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") {
+                            showsOffsetEditor = false
+                        }
                     }
                 }
             }

@@ -12,7 +12,7 @@ struct NowPlayingView: View {
     @State private var isScrubbing = false
     @State private var scrubProgress = 0.0
     @State private var activePanel: NowPlayingPanel = .none
-    @State private var dragOffset: CGFloat = 0
+    @GestureState private var dragTranslation: CGFloat = 0
 
     init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
@@ -21,8 +21,6 @@ struct NowPlayingView: View {
     var body: some View {
         ZStack {
             background
-                .offset(y: activePanel == .none ? max(0, dragOffset) : 0)
-                .compositingGroup()
 
             VStack(spacing: 0) {
                 if activePanel == .none {
@@ -43,10 +41,10 @@ struct NowPlayingView: View {
                 bottomChrome
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .offset(y: activePanel == .none ? max(0, dragOffset) : 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)
+        .offset(y: activePanel == .none ? max(0, dragTranslation) : 0)
     }
 
     private var standardHeader: some View {
@@ -104,8 +102,8 @@ struct NowPlayingView: View {
             .accessibilityLabel("收起当前面板")
         }
         .padding(.horizontal, 18)
-        .padding(.top, 6)
-        .padding(.bottom, 12)
+        .padding(.top, 16)
+        .padding(.bottom, 8)
     }
 
     private var standardContent: some View {
@@ -280,6 +278,7 @@ struct NowPlayingView: View {
                         .onChanged { value in
                             isScrubbing = true
                             scrubProgress = min(1, max(0, value.location.x / geometry.size.width))
+                            player.previewSeek(to: scrubProgress * max(player.duration, 0))
                         }
                         .onEnded { _ in
                             player.seek(to: scrubProgress * max(player.duration, 0))
@@ -292,7 +291,10 @@ struct NowPlayingView: View {
             HStack {
                 Text(timeText(isScrubbing ? scrubProgress * player.duration : player.currentTime))
                 Spacer()
-                Text(timeText(player.duration))
+                Text(remainingTimeText(
+                    isScrubbing ? scrubProgress * player.duration : player.currentTime,
+                    duration: player.duration
+                ))
             }
             .font(.system(size: 11, weight: .medium, design: .monospaced))
             .foregroundStyle(settings.playerTextColor.opacity(0.72))
@@ -369,23 +371,19 @@ struct NowPlayingView: View {
 
     private var dismissGesture: some Gesture {
         DragGesture(minimumDistance: 12)
-            .onChanged { value in
+            .updating($dragTranslation) { value, state, _ in
                 guard activePanel == .none,
                       value.translation.height > 0,
                       abs(value.translation.height) > abs(value.translation.width) else {
                     return
                 }
-                dragOffset = min(260, value.translation.height)
+                state = min(300, value.translation.height)
             }
             .onEnded { value in
                 guard activePanel == .none else { return }
                 if value.translation.height > 110
                     || value.predictedEndTranslation.height > 180 {
                     closePlayer()
-                } else {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                        dragOffset = 0
-                    }
                 }
             }
     }
@@ -412,6 +410,13 @@ struct NowPlayingView: View {
         let safeValue = value.isFinite ? max(0, value) : 0
         let total = Int(safeValue.rounded())
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    private func remainingTimeText(_ current: TimeInterval, duration: TimeInterval) -> String {
+        let safeDuration = duration.isFinite ? max(0, duration) : 0
+        let safeCurrent = current.isFinite ? min(max(0, current), safeDuration) : 0
+        let total = Int(max(0, safeDuration - safeCurrent).rounded())
+        return String(format: "-%d:%02d", total / 60, total % 60)
     }
 }
 

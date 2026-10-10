@@ -15,6 +15,7 @@ final class AudioPlayerService {
     private(set) var queueTitle = "播放列表"
     private(set) var currentLyricIndex: Int?
     private(set) var lyricsDocument: LyricsDocument = .empty
+    private(set) var lyricsOffset: TimeInterval = 0
     var playbackMode: PlaybackMode {
         didSet {
             UserDefaults.standard.set(playbackMode.rawValue, forKey: Keys.playbackMode)
@@ -146,17 +147,39 @@ final class AudioPlayerService {
         guard !queue.isEmpty, let currentIndex else { return }
         let previousIndex = (currentIndex - 1 + queue.count) % queue.count
         self.currentIndex = previousIndex
-        playCurrent(startAt: resumablePosition(for: queue[previousIndex]), autoplay: true)
+        playCurrent(startAt: 0, autoplay: true)
     }
 
     func playQueueIndex(_ index: Int) {
         guard queue.indices.contains(index) else { return }
-        let selectedSong = queue[index]
-        queue = Array(queue[index...])
-        sourceQueue = queue
-        currentIndex = 0
-        persistQueueContext()
-        playCurrent(startAt: resumablePosition(for: selectedSong), autoplay: true)
+        currentIndex = index
+        let song = queue[index]
+        Task { @MainActor in
+            playCurrent(startAt: resumablePosition(for: song), autoplay: true)
+        }
+    }
+
+    func previewSeek(to time: TimeInterval) {
+        currentTime = min(max(0, time), max(duration, 0))
+        syncPlaybackAnchor()
+        updateLyricIndex()
+    }
+
+    func setLyricsOffset(_ offset: TimeInterval) {
+        guard let song = currentSong else { return }
+        let newOffset = min(10, max(-10, offset))
+        let delta = newOffset - lyricsOffset
+        lyricsOffset = newOffset
+        UserDefaults.standard.set(
+            lyricsOffset,
+            forKey: Keys.lyricsOffsetPrefix + song.id.uuidString
+        )
+        lyricsDocument = shiftedDocument(lyricsDocument, by: delta)
+        updateLyricIndex()
+    }
+
+    func adjustLyricsOffset(by delta: TimeInterval) {
+        setLyricsOffset(lyricsOffset + delta)
     }
 
     func seek(to time: TimeInterval) {
@@ -297,6 +320,7 @@ final class AudioPlayerService {
             "Play request: \(song.title), source=\(song.source.rawValue), local=\(song.localPath ?? "nil"), mediaID=\(song.mediaLibraryID ?? "nil"), autoplay=\(autoplay)"
         )
         currentSong = song
+        lyricsOffset = storedLyricsOffset(for: song.id)
         duration = max(song.duration, 0)
         currentTime = min(max(0, startAt), max(duration - 0.1, 0))
         syncPlaybackAnchor()
@@ -642,9 +666,40 @@ final class AudioPlayerService {
     private func loadLyrics(for song: Song) async {
         let document = await lyricsService.lyrics(for: song)
         guard currentSong?.id == song.id else { return }
-        lyricsDocument = document
+        lyricsOffset = storedLyricsOffset(for: song.id)
+        lyricsDocument = shiftedDocument(document, by: lyricsOffset)
         updateLyricIndex()
         updateNowPlaying()
+    }
+
+    private func storedLyricsOffset(for songID: UUID) -> TimeInterval {
+        UserDefaults.standard.double(forKey: Keys.lyricsOffsetPrefix + songID.uuidString)
+    }
+
+    private func shiftedDocument(
+        _ document: LyricsDocument,
+        by offset: TimeInterval
+    ) -> LyricsDocument {
+        guard offset != 0 else { return document }
+        let lines = document.lines.map { line in
+            LyricLine(
+                id: line.id,
+                startTime: max(0, line.startTime + offset),
+                endTime: max(0, line.endTime + offset),
+                text: line.text,
+                translation: line.translation,
+                words: line.words.map { word in
+                    LyricWord(
+                        id: word.id,
+                        startTime: max(0, word.startTime + offset),
+                        endTime: max(0, word.endTime + offset),
+                        text: word.text
+                    )
+                },
+                sourceOrder: line.sourceOrder
+            )
+        }
+        return LyricsDocument(metadata: document.metadata, lines: lines)
     }
 
     private func persistPosition(force: Bool = false) {
@@ -823,4 +878,5 @@ private enum Keys {
     static let lastQueueIDs = "sylara.ios.lastQueueIDs"
     static let lastSourceQueueIDs = "sylara.ios.lastSourceQueueIDs"
     static let lastQueueTitle = "sylara.ios.lastQueueTitle"
+    static let lyricsOffsetPrefix = "sylara.ios.lyricsOffset."
 }
