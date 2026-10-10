@@ -43,7 +43,7 @@ struct MiniPlayerView: View {
             .glassPanel(cornerRadius: 15)
             .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
             .contentShape(Rectangle())
-            .gesture(
+            .simultaneousGesture(
                 DragGesture(minimumDistance: 24)
                     .onEnded { value in
                         let horizontal = value.translation.width

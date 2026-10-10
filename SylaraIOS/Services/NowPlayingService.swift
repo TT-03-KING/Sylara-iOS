@@ -81,11 +81,13 @@ final class NowPlayingService {
         subtitleLyric: String?
     ) {
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: song.title,
-            MPMediaItemPropertyArtist: song.artist,
-            MPMediaItemPropertyAlbumTitle: subtitleLyric.flatMap {
+            MPMediaItemPropertyTitle: subtitleLyric.flatMap {
                 $0.isEmpty ? nil : $0
-            } ?? song.album,
+            } ?? song.title,
+            MPMediaItemPropertyArtist: subtitleLyric?.isEmpty == false
+                ? "\(song.title) · \(song.artist)"
+                : song.artist,
+            MPMediaItemPropertyAlbumTitle: song.album,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, elapsed),
             MPNowPlayingInfoPropertyPlaybackRate: rate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1,

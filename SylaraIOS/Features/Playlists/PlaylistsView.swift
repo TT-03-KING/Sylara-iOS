@@ -16,6 +16,7 @@ struct PlaylistsView: View {
     @State private var showsExporter = false
     @State private var showsImporter = false
     @State private var transferError: String?
+    @State private var viewStyle: PlaylistViewStyle = .list
 
     var body: some View {
         Group {
@@ -28,38 +29,7 @@ struct PlaylistsView: View {
                     action: { showsCreatePlaylist = true }
                 )
             } else {
-                List(playlists) { playlist in
-                    NavigationLink {
-                        PlaylistDetailView(playlist: playlist)
-                    } label: {
-                        PlaylistRow(playlist: playlist)
-                    }
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .contextMenu {
-                        Button {
-                            playlistToRename = playlist
-                            renameText = playlist.name
-                        } label: {
-                            Label("重命名", systemImage: "pencil")
-                        }
-                        Button {
-                            export(playlist)
-                        } label: {
-                            Label("导出这个歌单", systemImage: "square.and.arrow.up")
-                        }
-                        Divider()
-                        Button(role: .destructive) {
-                            playlistToDelete = playlist
-                        } label: {
-                            Label("删除歌单", systemImage: "trash")
-                        }
-                    }
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .background(.ultraThinMaterial)
-                .animation(.snappy(duration: 0.24), value: playlists.map(\.id))
+                playlistContent
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -69,6 +39,15 @@ struct PlaylistsView: View {
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    viewStyle = viewStyle == .grid ? .list : .grid
+                } label: {
+                    Image(systemName: viewStyle == .grid ? "list.bullet" : "square.grid.2x2")
+                        .foregroundStyle(.primary)
+                }
+                .tint(.primary)
+                .accessibilityLabel("切换歌单显示方式")
+
                 Menu {
                     Button {
                         showsCreatePlaylist = true
@@ -150,6 +129,73 @@ struct PlaylistsView: View {
             Button("知道了", role: .cancel) {}
         } message: {
             Text(transferError ?? "未知错误")
+        }
+    }
+
+    @ViewBuilder
+    private var playlistContent: some View {
+        switch viewStyle {
+        case .list:
+            List(playlists) { playlist in
+                NavigationLink {
+                    PlaylistDetailView(playlist: playlist)
+                } label: {
+                    PlaylistRow(playlist: playlist)
+                }
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+                .contextMenu {
+                    playlistMenu(playlist)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(.ultraThinMaterial)
+            .animation(.snappy(duration: 0.24), value: playlists.map(\.id))
+
+        case .grid:
+            ScrollView {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 150), spacing: 15)],
+                    spacing: 16
+                ) {
+                    ForEach(playlists) { playlist in
+                        NavigationLink {
+                            PlaylistDetailView(playlist: playlist)
+                        } label: {
+                            PlaylistGridCell(playlist: playlist)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            playlistMenu(playlist)
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .background(.ultraThinMaterial)
+            .animation(.snappy(duration: 0.24), value: playlists.map(\.id))
+        }
+    }
+
+    @ViewBuilder
+    private func playlistMenu(_ playlist: Playlist) -> some View {
+        Button {
+            playlistToRename = playlist
+            renameText = playlist.name
+        } label: {
+            Label("重命名", systemImage: "pencil")
+        }
+        Button {
+            export(playlist)
+        } label: {
+            Label("导出这个歌单", systemImage: "square.and.arrow.up")
+        }
+        Divider()
+        Button(role: .destructive) {
+            playlistToDelete = playlist
+        } label: {
+            Label("删除歌单", systemImage: "trash")
         }
     }
 
@@ -241,4 +287,27 @@ private struct PlaylistRow: View {
         .padding(.vertical, 7)
         .contentShape(Rectangle())
     }
+}
+
+private struct PlaylistGridCell: View {
+    let playlist: Playlist
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ArtworkView(song: playlist.coverSong, cornerRadius: 14)
+
+            Text(playlist.name)
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+            Text("\(playlist.items.count) 首歌曲")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+private enum PlaylistViewStyle {
+    case list
+    case grid
 }

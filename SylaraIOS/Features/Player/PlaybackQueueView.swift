@@ -174,9 +174,8 @@ struct PlaybackQueueContent: View {
                 Spacer()
 
                 if isCurrent {
-                    Image(systemName: player.isPlaying ? "waveform" : "pause")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
+                    NowPlayingBarsView(isPlaying: player.isPlaying)
+                        .frame(width: 26, height: 18)
                 }
             }
             .padding(.vertical, 5)
@@ -185,6 +184,7 @@ struct PlaybackQueueContent: View {
                 isCurrent ? Color.white.opacity(0.12) : Color.clear,
                 in: RoundedRectangle(cornerRadius: 13, style: .continuous)
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

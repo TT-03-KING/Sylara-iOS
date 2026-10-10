@@ -46,12 +46,11 @@ struct LaunchContainerView: View {
     private var launchView: some View {
         ZStack {
             if let song = player.currentSong,
-               let image = ArtworkImageCache.shared.blurredImage(for: song) {
+               let image = ArtworkImageCache.shared.image(for: song) {
                 Color(uiColor: ArtworkImageCache.shared.color(for: song) ?? .black)
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
-                    .opacity(0.94)
                     .ignoresSafeArea()
                 LinearGradient(
                     colors: [Color.black.opacity(0.12), Color.black.opacity(0.58)],

@@ -293,7 +293,7 @@ struct NowPlayingView: View {
                     duration: player.duration
                 ))
             }
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .font(.system(size: 14, weight: .semibold, design: .rounded))
             .monospacedDigit()
             .foregroundStyle(settings.playerTextColor.opacity(0.72))
         }
@@ -431,7 +431,13 @@ private struct RoutePickerButton: View {
     let size: CGFloat
 
     var body: some View {
-        RoutePickerRepresentable()
+        ZStack {
+            Image(systemName: "airplayaudio")
+                .font(.system(size: max(21, size * 0.30), weight: .semibold))
+                .foregroundStyle(.white)
+            RoutePickerRepresentable()
+                .opacity(0.001)
+        }
             .frame(width: size, height: size)
             .background(Color.clear, in: Circle())
         .overlay {
