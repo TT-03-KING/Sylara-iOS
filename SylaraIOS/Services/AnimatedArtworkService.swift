@@ -8,7 +8,7 @@ enum AnimatedArtworkAspect: String {
     case square = "1x1"
     case tall = "3x4"
 
-    static let rendererVersion = "v3"
+    static let rendererVersion = "v4"
 
     var videoSize: CGSize {
         switch self {
@@ -198,10 +198,10 @@ actor AnimatedArtworkService {
         )
         let topHeight = max(0, coverRect.minY)
         let bottomHeight = max(0, size.height - coverRect.maxY)
-        let topFadeHeight = topHeight > 0
+        let topMaskHeight = topHeight > 0
             ? coverRect.height * 0.10
             : 0
-        let bottomFadeHeight = bottomHeight > 0
+        let bottomMaskHeight = bottomHeight > 0
             ? coverRect.height * 0.12
             : 0
 
@@ -211,25 +211,16 @@ actor AnimatedArtworkService {
         let background = makeBackgroundLayer(
             from: image,
             size: size,
-            coverRect: coverRect,
             topHeight: topHeight,
             bottomHeight: bottomHeight,
-            topFadeHeight: topFadeHeight,
-            bottomFadeHeight: bottomFadeHeight,
             format: format
-        )
-        let coverLayer = makeCoverLayer(
-            from: image,
-            size: size,
-            coverRect: coverRect,
-            topFadeHeight: topFadeHeight,
-            bottomFadeHeight: bottomFadeHeight
         )
         return makeFinalFrame(
             image: image,
             coverRect: coverRect,
             background: background,
-            coverLayer: coverLayer,
+            topMaskHeight: topMaskHeight,
+            bottomMaskHeight: bottomMaskHeight,
             size: size,
             format: format
         )
@@ -238,11 +229,8 @@ actor AnimatedArtworkService {
     private nonisolated static func makeBackgroundLayer(
         from image: CGImage,
         size: CGSize,
-        coverRect: CGRect,
         topHeight: CGFloat,
         bottomHeight: CGFloat,
-        topFadeHeight: CGFloat,
-        bottomFadeHeight: CGFloat,
         format: UIGraphicsImageRendererFormat
     ) -> UIImage? {
         guard topHeight > 0 || bottomHeight > 0 else { return nil }
@@ -301,120 +289,60 @@ actor AnimatedArtworkService {
             blurredBackground = stripBackground
         }
 
-        return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            blurredBackground.draw(in: CGRect(origin: .zero, size: size))
-
-            let topStart = min(max(0, coverRect.minY), size.height)
-            let topEnd = min(size.height, max(topStart + 1, topStart + topFadeHeight))
-            let bottomStart = max(
-                0,
-                min(size.height - 1, coverRect.maxY - bottomFadeHeight)
-            )
-            let locations = [
-                0,
-                topStart / size.height,
-                (topStart + topFadeHeight * 0.35) / size.height,
-                (topStart + topFadeHeight * 0.72) / size.height,
-                topEnd / size.height,
-                bottomStart / size.height,
-                (bottomStart + bottomFadeHeight * 0.28) / size.height,
-                (bottomStart + bottomFadeHeight * 0.65) / size.height,
-                1
-            ]
-            let colors = [
-                UIColor.black.withAlphaComponent(0.52).cgColor,
-                UIColor.black.withAlphaComponent(0.52).cgColor,
-                UIColor.black.withAlphaComponent(0.38).cgColor,
-                UIColor.black.withAlphaComponent(0.16).cgColor,
-                UIColor.black.withAlphaComponent(0).cgColor,
-                UIColor.black.withAlphaComponent(0).cgColor,
-                UIColor.black.withAlphaComponent(0.16).cgColor,
-                UIColor.black.withAlphaComponent(0.38).cgColor,
-                UIColor.black.withAlphaComponent(0.56).cgColor
-            ]
-            if let gradient = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: colors as CFArray,
-                locations: locations
-            ) {
-                context.cgContext.drawLinearGradient(
-                    gradient,
-                    start: CGPoint(x: 0, y: 0),
-                    end: CGPoint(x: 0, y: size.height),
-                    options: []
-                )
-            }
-        }
-    }
-
-    private nonisolated static func makeCoverLayer(
-        from image: CGImage,
-        size: CGSize,
-        coverRect: CGRect,
-        topFadeHeight: CGFloat,
-        bottomFadeHeight: CGFloat
-    ) -> UIImage? {
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        format.opaque = false
-        return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            UIImage(cgImage: image).draw(in: coverRect)
-            guard topFadeHeight > 0 || bottomFadeHeight > 0 else { return }
-
-            context.cgContext.setBlendMode(.destinationIn)
-            let topStart = min(max(0, coverRect.minY), size.height)
-            let topEnd = min(size.height, topStart + topFadeHeight)
-            let bottomEnd = min(size.height, max(topStart, coverRect.maxY))
-            let bottomStart = max(topEnd, bottomEnd - bottomFadeHeight)
-            let locations = [
-                topStart / size.height,
-                (topStart + topFadeHeight * 0.35) / size.height,
-                (topStart + topFadeHeight * 0.72) / size.height,
-                topEnd / size.height,
-                bottomStart / size.height,
-                (bottomStart + bottomFadeHeight * 0.28) / size.height,
-                (bottomStart + bottomFadeHeight * 0.65) / size.height,
-                bottomEnd / size.height
-            ]
-            let colors = [
-                UIColor.white.withAlphaComponent(0).cgColor,
-                UIColor.white.withAlphaComponent(0.18).cgColor,
-                UIColor.white.withAlphaComponent(0.62).cgColor,
-                UIColor.white.cgColor,
-                UIColor.white.cgColor,
-                UIColor.white.withAlphaComponent(0.62).cgColor,
-                UIColor.white.withAlphaComponent(0.18).cgColor,
-                UIColor.white.withAlphaComponent(0).cgColor
-            ]
-            if let gradient = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: colors as CFArray,
-                locations: locations
-            ) {
-                context.cgContext.drawLinearGradient(
-                    gradient,
-                    start: CGPoint(x: 0, y: 0),
-                    end: CGPoint(x: 0, y: size.height),
-                    options: []
-                )
-            }
-        }
+        return blurredBackground
     }
 
     private nonisolated static func makeFinalFrame(
         image: CGImage,
         coverRect: CGRect,
         background: UIImage?,
-        coverLayer: UIImage?,
+        topMaskHeight: CGFloat,
+        bottomMaskHeight: CGFloat,
         size: CGSize,
         format: UIGraphicsImageRendererFormat
     ) -> CGImage? {
-        UIGraphicsImageRenderer(size: size, format: format).image { _ in
+        UIGraphicsImageRenderer(size: size, format: format).image { context in
             background?.draw(in: CGRect(origin: .zero, size: size))
-            if let coverLayer {
-                coverLayer.draw(in: CGRect(origin: .zero, size: size))
-            } else {
-                UIImage(cgImage: image).draw(in: coverRect)
+            UIImage(cgImage: image).draw(in: coverRect)
+            guard topMaskHeight > 0, bottomMaskHeight > 0 else { return }
+
+            let coverTop = min(max(0, coverRect.minY), size.height)
+            let coverBottom = min(size.height, max(coverTop, coverRect.maxY))
+            let topEnd = min(size.height, coverTop + topMaskHeight)
+            let bottomStart = max(topEnd, coverBottom - bottomMaskHeight)
+            let locations = [
+                0,
+                coverTop / size.height,
+                (coverTop + topMaskHeight * 0.35) / size.height,
+                (coverTop + topMaskHeight * 0.72) / size.height,
+                topEnd / size.height,
+                bottomStart / size.height,
+                (bottomStart + bottomMaskHeight * 0.28) / size.height,
+                (bottomStart + bottomMaskHeight * 0.65) / size.height,
+                1
+            ]
+            let colors = [
+                UIColor.black.withAlphaComponent(0.56).cgColor,
+                UIColor.black.withAlphaComponent(0.56).cgColor,
+                UIColor.black.withAlphaComponent(0.42).cgColor,
+                UIColor.black.withAlphaComponent(0.18).cgColor,
+                UIColor.black.withAlphaComponent(0).cgColor,
+                UIColor.black.withAlphaComponent(0).cgColor,
+                UIColor.black.withAlphaComponent(0.18).cgColor,
+                UIColor.black.withAlphaComponent(0.42).cgColor,
+                UIColor.black.withAlphaComponent(0.58).cgColor
+            ]
+            if let gradient = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: colors as CFArray,
+                locations: locations
+            ) {
+                context.cgContext.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: 0, y: 0),
+                    end: CGPoint(x: 0, y: size.height),
+                    options: []
+                )
             }
         }.cgImage
     }
