@@ -107,17 +107,9 @@ actor AnimatedArtworkService {
             writer.add(input)
             guard writer.startWriting() else { return nil }
             writer.startSession(atSourceTime: .zero)
-            let colorContext = CIContext(options: nil)
-            let topColor = averageColor(
-                from: image,
-                topPortion: true,
-                context: colorContext
-            )
-            let bottomColor = averageColor(
-                from: image,
-                topPortion: false,
-                context: colorContext
-            )
+            guard let frameImage = makeStaticFrame(from: image, size: size) else {
+                return nil
+            }
 
             for frame in 0..<frameCount {
                 while !input.isReadyForMoreMediaData {
@@ -130,12 +122,9 @@ actor AnimatedArtworkService {
                     return nil
                 }
                 drawFrame(
-                    image,
+                    frameImage,
                     into: pixelBuffer,
-                    size: size,
-                    progress: Double(frame) / Double(max(frameCount - 1, 1)),
-                    topColor: topColor,
-                    bottomColor: bottomColor
+                    size: size
                 )
                 let time = CMTime(
                     seconds: Double(frame) / Double(frameRate),
@@ -165,10 +154,7 @@ actor AnimatedArtworkService {
     private nonisolated static func drawFrame(
         _ image: CGImage,
         into pixelBuffer: CVPixelBuffer,
-        size: CGSize,
-        progress: Double,
-        topColor: CGColor,
-        bottomColor: CGColor
+        size: CGSize
     ) {
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
@@ -186,84 +172,78 @@ actor AnimatedArtworkService {
             return
         }
 
-        context.setFillColor(topColor)
-        context.fill(
-            CGRect(x: 0, y: 0, width: size.width, height: size.height / 2)
-        )
-        context.setFillColor(bottomColor)
-        context.fill(
-            CGRect(x: 0, y: size.height / 2, width: size.width, height: size.height / 2)
-        )
-
-        let imageAspect = CGFloat(image.width) / max(CGFloat(image.height), 1)
-        let coverWidth = size.width
-        var coverHeight = coverWidth / max(imageAspect, 0.01)
-        if coverHeight > size.height {
-            coverHeight = size.height
-        }
-        let wave = (sin(progress * .pi * 2 - .pi / 2) + 1) / 2
-        let zoom = 1.005 + wave * 0.018
-        let drawWidth = coverWidth * zoom
-        let drawHeight = coverHeight * zoom
-        let coverRect = CGRect(
-            x: (size.width - drawWidth) / 2,
-            y: (size.height - drawHeight) / 2,
-            width: drawWidth,
-            height: drawHeight
-        )
         context.saveGState()
         context.translateBy(x: 0, y: size.height)
         context.scaleBy(x: 1, y: -1)
-        context.clip(to: coverRect)
-        context.draw(image, in: coverRect)
+        context.draw(image, in: CGRect(origin: .zero, size: size))
         context.restoreGState()
     }
 
-    private nonisolated static func averageColor(
+    private nonisolated static func makeStaticFrame(
         from image: CGImage,
-        topPortion: Bool,
-        context: CIContext
-    ) -> CGColor {
-        let input = CIImage(cgImage: image)
-        let extent = input.extent
-        let sampleHeight = max(1, extent.height * 0.38)
-        let sampleY = topPortion
-            ? extent.maxY - sampleHeight
-            : extent.minY
-        let sample = CGRect(
-            x: extent.minX,
-            y: sampleY,
-            width: extent.width,
-            height: sampleHeight
+        size: CGSize
+    ) -> CGImage? {
+        let imageAspect = CGFloat(image.width) / max(CGFloat(image.height), 1)
+        let coverHeight = min(size.height, size.width / max(imageAspect, 0.01))
+        let coverRect = CGRect(
+            x: 0,
+            y: (size.height - coverHeight) / 2,
+            width: size.width,
+            height: coverHeight
         )
-        guard let filter = CIFilter(
-            name: "CIAreaAverage",
-            parameters: [
-                kCIInputImageKey: input,
-                kCIInputExtentKey: CIVector(cgRect: sample)
-            ]
-        ),
-        let output = filter.outputImage else {
-            return UIColor.black.cgColor
-        }
+        let topHeight = coverRect.minY
+        let bottomHeight = size.height - coverRect.maxY
 
-        var bitmap = [UInt8](repeating: 0, count: 4)
-        bitmap.withUnsafeMutableBytes { bytes in
-            guard let baseAddress = bytes.baseAddress else { return }
-            context.render(
-                output,
-                toBitmap: baseAddress,
-                rowBytes: 4,
-                bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                format: .RGBA8,
-                colorSpace: CGColorSpaceCreateDeviceRGB()
-            )
+        guard topHeight > 0 || bottomHeight > 0 else {
+            return image
         }
-        return CGColor(
-            red: CGFloat(bitmap[0]) / 255,
-            green: CGFloat(bitmap[1]) / 255,
-            blue: CGFloat(bitmap[2]) / 255,
-            alpha: 1
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let stripHeight = max(1, min(image.height / 5, Int(image.height * 0.12)))
+        let topStrip = image.cropping(
+            to: CGRect(x: 0, y: 0, width: image.width, height: stripHeight)
         )
+        let bottomStrip = image.cropping(
+            to: CGRect(
+                x: 0,
+                y: max(0, image.height - stripHeight),
+                width: image.width,
+                height: stripHeight
+            )
+        )
+        let backgroundImage = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            if topHeight > 0, let topStrip {
+                UIImage(cgImage: topStrip).draw(
+                    in: CGRect(x: 0, y: 0, width: size.width, height: topHeight)
+                )
+            }
+            if bottomHeight > 0, let bottomStrip {
+                UIImage(cgImage: bottomStrip).draw(
+                    in: CGRect(
+                        x: 0,
+                        y: coverRect.maxY,
+                        width: size.width,
+                        height: bottomHeight
+                    )
+                )
+            }
+        }
+        guard let background = backgroundImage.cgImage else { return image }
+
+        let ciContext = CIContext(options: nil)
+        let input = CIImage(cgImage: background)
+        let blurred = input
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: 42)
+            .cropped(to: input.extent)
+        guard let blurredCGImage = ciContext.createCGImage(blurred, from: input.extent) else {
+            return image
+        }
+        let blurredBackground = UIImage(cgImage: blurredCGImage)
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            blurredBackground.draw(in: CGRect(origin: .zero, size: size))
+            UIImage(cgImage: image).draw(in: coverRect)
+        }.cgImage
     }
 }

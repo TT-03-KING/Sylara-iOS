@@ -22,6 +22,9 @@ struct SylaraApp: App {
             library: library,
             lyricsService: lyricsService
         )
+        library.onMediaLibrarySongsDeleted = { [weak player] songs in
+            player?.handleDeletedSongs(songs)
+        }
 
         _settings = State(initialValue: settings)
         _library = State(initialValue: library)

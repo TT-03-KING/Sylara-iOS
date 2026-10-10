@@ -21,6 +21,7 @@ struct SettingsView: View {
             lyricsSection(settings: settings)
             layoutSection(settings: settings)
             launchSection(settings: settings)
+            librarySyncSection
             dataSection
             aboutSection
         }
@@ -53,6 +54,11 @@ struct SettingsView: View {
             Button("知道了", role: .cancel) {}
         } message: {
             Text(transferError ?? "未知错误")
+        }
+        .overlay {
+            if let progress = library.importProgress {
+                ImportProgressOverlay(progress: progress)
+            }
         }
     }
 
@@ -276,6 +282,21 @@ struct SettingsView: View {
             showsExporter = true
         } catch {
             transferError = error.localizedDescription
+        }
+    }
+
+    private var librarySyncSection: some View {
+        Section("媒体库同步") {
+            Button {
+                Task {
+                    await library.syncSystemMediaLibrary()
+                }
+            } label: {
+                Label("同步系统媒体库", systemImage: "arrow.triangle.2.circlepath")
+            }
+            Text("只导入新增歌曲、更新变化内容，并移除已经删除的系统歌曲。")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
         }
     }
 

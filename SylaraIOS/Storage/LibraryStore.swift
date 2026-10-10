@@ -9,6 +9,7 @@ final class LibraryStore {
     var importProgress: ImportProgress?
     var errorPresentation: AppErrorPresentation?
     var noticeMessage: String?
+    @ObservationIgnored var onMediaLibrarySongsDeleted: (([Song]) -> Void)?
 
     @ObservationIgnored private let context: ModelContext
 
@@ -129,6 +130,7 @@ final class LibraryStore {
                     ? "已导入 \(importedCount) 首歌曲"
                     : "所选歌曲都已在资料库中"
             }
+            prewarmAnimatedArtwork(for: importedSongs)
             return importedSongs
         } catch {
             AppLog.log("Local import aborted: \(error.localizedDescription)")
@@ -161,6 +163,7 @@ final class LibraryStore {
             var existingMediaIDs = Set(existingSongs.compactMap(\.mediaLibraryID))
             var existingKeys = Set(existingSongs.map(\.matchKey))
             var importedCount = 0
+            var importedSongs: [Song] = []
 
             for (index, candidate) in candidates.enumerated() {
                 if let song = makeSong(
@@ -169,6 +172,7 @@ final class LibraryStore {
                     existingKeys: &existingKeys
                 ) {
                     context.insert(song)
+                    importedSongs.append(song)
                     importedCount += 1
                 }
                 if index.isMultiple(of: 40) {
@@ -182,6 +186,7 @@ final class LibraryStore {
             }
 
             try save()
+            prewarmAnimatedArtwork(for: importedSongs)
             noticeMessage = importedCount > 0
                 ? "已从系统媒体库导入 \(importedCount) 首歌曲"
                 : "媒体库中的歌曲已经全部导入"
@@ -262,6 +267,141 @@ final class LibraryStore {
                 : "这些歌曲已经在歌单中"
         } catch {
             present(error, title: "加入歌单失败")
+        }
+    }
+
+    func syncSystemMediaLibrary() async {
+        AppLog.log("System media library sync requested")
+        importProgress = ImportProgress(title: "正在请求媒体库权限", completed: 0, total: 0)
+        do {
+            try await MediaLibraryService.requestAuthorization()
+        } catch {
+            importProgress = nil
+            present(error, title: "无法访问媒体库")
+            return
+        }
+
+        importProgress = ImportProgress(title: "正在扫描系统音乐", completed: 0, total: 0)
+        defer { importProgress = nil }
+        let candidates = await MediaLibraryService.fetchSongs()
+        let candidateIDs = Set(candidates.compactMap(\.mediaLibraryID))
+
+        do {
+            let existingSongs = try fetchSongs()
+            let existingMediaSongs = existingSongs.filter { $0.source == .mediaLibrary }
+            let existingByMediaID = Dictionary(
+                uniqueKeysWithValues: existingMediaSongs.compactMap { song in
+                    song.mediaLibraryID.map { ($0, song) }
+                }
+            )
+            var existingMediaIDs = Set(existingSongs.compactMap(\.mediaLibraryID))
+            var existingKeys = Set(existingSongs.map(\.matchKey))
+            var changedSongs: [Song] = []
+            var importedCount = 0
+            var updatedCount = 0
+
+            for (index, candidate) in candidates.enumerated() {
+                if let mediaID = candidate.mediaLibraryID,
+                   let existing = existingByMediaID[mediaID] {
+                    if update(existing, from: candidate) {
+                        changedSongs.append(existing)
+                        updatedCount += 1
+                    }
+                } else {
+                    let candidateSong = makeSong(
+                        from: candidate,
+                        existingMediaIDs: &existingMediaIDs,
+                        existingKeys: &existingKeys
+                    )
+                    if let song = candidateSong {
+                        context.insert(song)
+                        changedSongs.append(song)
+                        importedCount += 1
+                    }
+                }
+                if index.isMultiple(of: 40) {
+                    importProgress = ImportProgress(
+                        title: "正在同步媒体库",
+                        completed: index,
+                        total: candidates.count
+                    )
+                    await Task.yield()
+                }
+            }
+
+            let removedSongs = existingMediaSongs.filter { song in
+                guard let mediaID = song.mediaLibraryID else { return false }
+                return !candidateIDs.contains(mediaID)
+            }
+            if !removedSongs.isEmpty {
+                onMediaLibrarySongsDeleted?(removedSongs)
+                for song in removedSongs {
+                    context.delete(song)
+                }
+            }
+            try save()
+            prewarmAnimatedArtwork(for: changedSongs)
+            noticeMessage = removedSongs.isEmpty
+                ? "新增 \(importedCount) 首，更新 \(updatedCount) 首"
+                : "新增 \(importedCount) 首，更新 \(updatedCount) 首，移除 \(removedSongs.count) 首"
+        } catch {
+            present(error, title: "同步媒体库失败")
+        }
+    }
+
+    private func update(_ song: Song, from candidate: ImportedSongCandidate) -> Bool {
+        var changed = false
+        if song.title != candidate.title {
+            song.title = candidate.title
+            changed = true
+        }
+        if song.artist != candidate.artist {
+            song.artist = candidate.artist
+            changed = true
+        }
+        if song.album != candidate.album {
+            song.album = candidate.album
+            changed = true
+        }
+        if abs(song.duration - candidate.duration) > 0.5 {
+            song.duration = candidate.duration
+            changed = true
+        }
+        if let artwork = candidate.artworkData, song.artworkData != artwork {
+            song.artworkData = artwork
+            changed = true
+        }
+        if let lyrics = candidate.embeddedLyrics, song.embeddedLyrics != lyrics {
+            song.embeddedLyrics = lyrics
+            changed = true
+        }
+        if song.isUnavailable != candidate.isUnavailable {
+            song.isUnavailable = candidate.isUnavailable
+            changed = true
+        }
+        return changed
+    }
+
+    private func prewarmAnimatedArtwork(for songs: [Song]) {
+        guard !songs.isEmpty else { return }
+        Task { @MainActor in
+            for song in songs {
+                guard let image = ArtworkImageCache.shared.image(for: song),
+                      let cgImage = image.cgImage else {
+                    continue
+                }
+                _ = await AnimatedArtworkService.shared.videoURL(
+                    for: song.id,
+                    image: cgImage,
+                    aspect: .square
+                )
+                _ = await AnimatedArtworkService.shared.videoURL(
+                    for: song.id,
+                    image: cgImage,
+                    aspect: .tall
+                )
+                await Task.yield()
+            }
         }
     }
 
