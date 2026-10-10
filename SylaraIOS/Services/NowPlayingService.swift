@@ -149,6 +149,7 @@ final class NowPlayingService {
                 }
             }
         }
+        commandCenter.likeCommand.isActive = song.isFavorite
         infoCenter.nowPlayingInfo = info
     }
 
@@ -161,6 +162,7 @@ final class NowPlayingService {
 
     func clear() {
         animatedArtworkCache.removeAll()
+        commandCenter.likeCommand.isActive = false
         infoCenter.nowPlayingInfo = nil
     }
 
@@ -170,7 +172,7 @@ final class NowPlayingService {
         image: UIImage,
         aspect: AnimatedArtworkAspect
     ) -> Any? {
-        let cacheKey = "\(song.id.uuidString)-\(aspect.rawValue)"
+        let cacheKey = "\(song.id.uuidString)-\(aspect.rawValue)-\(song.artworkCacheKey)"
         if let cached = animatedArtworkCache[cacheKey] {
             return cached
         }
@@ -186,6 +188,7 @@ final class NowPlayingService {
                 Task {
                     let url = await AnimatedArtworkService.shared.videoURL(
                         for: song.id,
+                        artworkKey: song.artworkCacheKey,
                         image: cgImage,
                         aspect: aspect
                     )
@@ -197,6 +200,7 @@ final class NowPlayingService {
         Task {
             _ = await AnimatedArtworkService.shared.videoURL(
                 for: song.id,
+                artworkKey: song.artworkCacheKey,
                 image: cgImage,
                 aspect: aspect
             )

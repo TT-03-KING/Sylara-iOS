@@ -26,18 +26,19 @@ actor AnimatedArtworkService {
 
     func videoURL(
         for songID: UUID,
+        artworkKey: String,
         image: CGImage,
         aspect: AnimatedArtworkAspect
     ) async -> URL? {
-        let key = "\(songID.uuidString)-\(aspect.rawValue)"
+        let key = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)"
         if let cached = generatedURLs[key],
-           FileManager.default.fileExists(atPath: cached.path) {
+           isUsableVideoFile(cached) {
             return cached
         }
 
         let destination = AppDirectories.animatedArtworkDirectory
             .appendingPathComponent("\(key).mp4")
-        if FileManager.default.fileExists(atPath: destination.path) {
+        if isUsableVideoFile(destination) {
             generatedURLs[key] = destination
             return destination
         }
@@ -85,6 +86,11 @@ actor AnimatedArtworkService {
                 AVVideoCodecKey: AVVideoCodecType.h264,
                 AVVideoWidthKey: Int(size.width),
                 AVVideoHeightKey: Int(size.height),
+                AVVideoColorPropertiesKey: [
+                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                    AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+                ],
                 AVVideoCompressionPropertiesKey: [
                     AVVideoAverageBitRateKey: 2_200_000,
                     AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
@@ -110,22 +116,23 @@ actor AnimatedArtworkService {
             guard let frameImage = makeStaticFrame(from: image, size: size) else {
                 return nil
             }
+            guard let pool = adaptor.pixelBufferPool else { return nil }
+            var pixelBuffer: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer) == kCVReturnSuccess,
+                  let pixelBuffer else {
+                return nil
+            }
+            drawFrame(
+                frameImage,
+                into: pixelBuffer,
+                size: size
+            )
 
             for frame in 0..<frameCount {
+                try Task.checkCancellation()
                 while !input.isReadyForMoreMediaData {
                     try await Task.sleep(nanoseconds: 1_000_000)
                 }
-                guard let pool = adaptor.pixelBufferPool else { return nil }
-                var pixelBuffer: CVPixelBuffer?
-                guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer) == kCVReturnSuccess,
-                      let pixelBuffer else {
-                    return nil
-                }
-                drawFrame(
-                    frameImage,
-                    into: pixelBuffer,
-                    size: size
-                )
                 let time = CMTime(
                     seconds: Double(frame) / Double(frameRate),
                     preferredTimescale: 600
@@ -200,7 +207,7 @@ actor AnimatedArtworkService {
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
         format.opaque = true
-        let stripHeight = max(1, min(image.height / 5, Int(image.height * 0.12)))
+        let stripHeight = max(1, min(image.height / 5, Int(Double(image.height) * 0.12)))
         let topStrip = image.cropping(
             to: CGRect(x: 0, y: 0, width: image.width, height: stripHeight)
         )
@@ -212,19 +219,20 @@ actor AnimatedArtworkService {
                 height: stripHeight
             )
         )
+        let splitY = size.height / 2
         let backgroundImage = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             if topHeight > 0, let topStrip {
                 UIImage(cgImage: topStrip).draw(
-                    in: CGRect(x: 0, y: 0, width: size.width, height: topHeight)
+                    in: CGRect(x: 0, y: 0, width: size.width, height: splitY)
                 )
             }
             if bottomHeight > 0, let bottomStrip {
                 UIImage(cgImage: bottomStrip).draw(
                     in: CGRect(
                         x: 0,
-                        y: coverRect.maxY,
+                        y: splitY,
                         width: size.width,
-                        height: bottomHeight
+                        height: size.height - splitY
                     )
                 )
             }
@@ -237,7 +245,13 @@ actor AnimatedArtworkService {
             .clampedToExtent()
             .applyingGaussianBlur(sigma: 42)
             .cropped(to: input.extent)
-        guard let blurredCGImage = ciContext.createCGImage(blurred, from: input.extent) else {
+        let outputColorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        guard let blurredCGImage = ciContext.createCGImage(
+            blurred,
+            from: input.extent,
+            format: .RGBA8,
+            colorSpace: outputColorSpace
+        ) else {
             return image
         }
         let blurredBackground = UIImage(cgImage: blurredCGImage)
@@ -245,5 +259,13 @@ actor AnimatedArtworkService {
             blurredBackground.draw(in: CGRect(origin: .zero, size: size))
             UIImage(cgImage: image).draw(in: coverRect)
         }.cgImage
+    }
+
+    private nonisolated static func isUsableVideoFile(_ url: URL) -> Bool {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attributes[.size] as? NSNumber else {
+            return false
+        }
+        return size.intValue > 1_024
     }
 }

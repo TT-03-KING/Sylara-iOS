@@ -5,7 +5,6 @@ import UIKit
 struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettings.self) private var settings
-    @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
     private let onClose: (() -> Void)?
 
@@ -226,9 +225,7 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
-                if let song = player.currentSong {
-                    library.toggleFavorite(song)
-                }
+                player.toggleCurrentFavorite()
             } label: {
                 Image(systemName: player.currentSong?.isFavorite == true ? "star.fill" : "star")
                     .font(.system(size: 23, weight: .semibold))

@@ -6,6 +6,11 @@ enum SongSource: String, Codable, CaseIterable {
     case mediaLibrary
 }
 
+extension Notification.Name {
+    static let favoriteStateDidChange = Notification.Name("sylara.ios.favoriteStateDidChange")
+    static let favoriteChangedSongIDsKey = "songIDs"
+}
+
 @Model
 final class Song {
     @Attribute(.unique) var id: UUID
@@ -90,11 +95,41 @@ final class Song {
         let roundedDuration = Int((duration * 2).rounded())
         return "\(normalizedTitle)|\(normalizedArtist)|\(normalizedAlbum)|\(roundedDuration)"
     }
+
+    var artworkCacheKey: String {
+        if let artworkData, !artworkData.isEmpty {
+            return artworkData.stableHash
+        }
+        if let mediaLibraryID {
+            return "media-\(mediaLibraryID)"
+        }
+        return "empty"
+    }
 }
 
 extension Song {
     static func uniqueList(_ songs: [Song]) -> [Song] {
         var seen = Set<UUID>()
         return songs.filter { seen.insert($0.id).inserted }
+    }
+}
+
+private extension Data {
+    var stableHash: String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        let count = UInt64(self.count)
+        for value in count.words {
+            hash ^= UInt64(value)
+            hash &*= 1_099_511_628_211
+        }
+        for byte in prefix(64) {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        for byte in suffix(64) {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return String(hash, radix: 16)
     }
 }

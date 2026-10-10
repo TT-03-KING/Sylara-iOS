@@ -9,9 +9,10 @@ final class ArtworkImageCache {
     private let colors = NSCache<NSString, UIColor>()
     private let blurredImages = NSCache<NSString, UIImage>()
     private let imageContext = CIContext(options: [.useSoftwareRenderer: false])
+    private var artworkVersions: [UUID: String] = [:]
 
     func image(for song: Song) -> UIImage? {
-        let key = song.id.uuidString as NSString
+        let key = cacheKey(for: song, prefix: "image")
         if let cached = images.object(forKey: key) {
             return cached
         }
@@ -29,7 +30,7 @@ final class ArtworkImageCache {
     }
 
     func color(for song: Song) -> UIColor? {
-        let key = song.id.uuidString as NSString
+        let key = cacheKey(for: song, prefix: "color")
         if let cached = colors.object(forKey: key) {
             return cached
         }
@@ -82,7 +83,7 @@ final class ArtworkImageCache {
     }
 
     func blurredImage(for song: Song) -> UIImage? {
-        let key = "blur-\(song.id.uuidString)" as NSString
+        let key = cacheKey(for: song, prefix: "blur")
         if let cached = blurredImages.object(forKey: key) {
             return cached
         }
@@ -104,9 +105,24 @@ final class ArtworkImageCache {
     }
 
     func remove(songID: UUID) {
-        images.removeObject(forKey: songID.uuidString as NSString)
-        colors.removeObject(forKey: songID.uuidString as NSString)
-        blurredImages.removeObject(forKey: "blur-\(songID.uuidString)" as NSString)
+        guard let version = artworkVersions.removeValue(forKey: songID) else { return }
+        removeCacheEntries(for: songID, version: version)
+    }
+
+    private func cacheKey(for song: Song, prefix: String) -> NSString {
+        let version = song.artworkCacheKey
+        if let previousVersion = artworkVersions[song.id],
+           previousVersion != version {
+            removeCacheEntries(for: song.id, version: previousVersion)
+        }
+        artworkVersions[song.id] = version
+        return "\(prefix)-\(song.id.uuidString)-\(version)" as NSString
+    }
+
+    private func removeCacheEntries(for songID: UUID, version: String) {
+        images.removeObject(forKey: "image-\(songID.uuidString)-\(version)" as NSString)
+        colors.removeObject(forKey: "color-\(songID.uuidString)-\(version)" as NSString)
+        blurredImages.removeObject(forKey: "blur-\(songID.uuidString)-\(version)" as NSString)
     }
 }
 

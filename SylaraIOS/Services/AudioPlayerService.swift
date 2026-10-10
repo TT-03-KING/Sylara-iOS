@@ -918,6 +918,26 @@ final class AudioPlayerService {
                 }
             }
         )
+        observers.append(
+            center.addObserver(
+                forName: .favoriteStateDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let songIDs = notification.userInfo?[
+                    Notification.Name.favoriteChangedSongIDsKey
+                ] as? [UUID] else {
+                    return
+                }
+                Task { @MainActor in
+                    guard let currentSongID = self?.currentSong?.id,
+                          songIDs.contains(currentSongID) else {
+                        return
+                    }
+                    self?.updateNowPlaying()
+                }
+            }
+        )
     }
 
     private func handleInterruption(_ notification: Notification) {

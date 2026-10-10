@@ -200,13 +200,16 @@ final class LibraryStore {
     func toggleFavorite(_ song: Song) {
         song.isFavorite.toggle()
         try? save()
+        notifyFavoriteStateChanged(for: [song])
     }
 
     func setFavorite(_ songs: [Song], favorite: Bool) {
-        for song in songs {
+        let uniqueSongs = Song.uniqueList(songs)
+        for song in uniqueSongs {
             song.isFavorite = favorite
         }
         try? save()
+        notifyFavoriteStateChanged(for: uniqueSongs)
     }
 
     @discardableResult
@@ -289,11 +292,9 @@ final class LibraryStore {
         do {
             let existingSongs = try fetchSongs()
             let existingMediaSongs = existingSongs.filter { $0.source == .mediaLibrary }
-            let existingByMediaID = Dictionary(
-                uniqueKeysWithValues: existingMediaSongs.compactMap { song in
-                    song.mediaLibraryID.map { ($0, song) }
-                }
-            )
+            let canonicalMediaSongs = try canonicalMediaLibrarySongs(existingMediaSongs)
+            let existingByMediaID = canonicalMediaSongs.songsByID
+            let duplicateSongs = canonicalMediaSongs.duplicates
             var existingMediaIDs = Set(existingSongs.compactMap(\.mediaLibraryID))
             var existingKeys = Set(existingSongs.map(\.matchKey))
             var changedSongs: [Song] = []
@@ -329,13 +330,15 @@ final class LibraryStore {
                 }
             }
 
-            let removedSongs = existingMediaSongs.filter { song in
+            let missingSongs = existingMediaSongs.filter { song in
                 guard let mediaID = song.mediaLibraryID else { return false }
                 return !candidateIDs.contains(mediaID)
             }
+            let removedSongs = Song.uniqueList(missingSongs + duplicateSongs)
             if !removedSongs.isEmpty {
                 onMediaLibrarySongsDeleted?(removedSongs)
                 for song in removedSongs {
+                    ArtworkImageCache.shared.remove(songID: song.id)
                     context.delete(song)
                 }
             }
@@ -346,6 +349,84 @@ final class LibraryStore {
                 : "新增 \(importedCount) 首，更新 \(updatedCount) 首，移除 \(removedSongs.count) 首"
         } catch {
             present(error, title: "同步媒体库失败")
+        }
+    }
+
+    private func canonicalMediaLibrarySongs(
+        _ songs: [Song]
+    ) throws -> (songsByID: [String: Song], duplicates: [Song]) {
+        var songsByID: [String: Song] = [:]
+        var duplicates: [Song] = []
+
+        for song in songs {
+            guard let mediaID = song.mediaLibraryID else { continue }
+            guard let existing = songsByID[mediaID] else {
+                songsByID[mediaID] = song
+                continue
+            }
+
+            let canonical = preferredMediaLibrarySong(existing, song)
+            let duplicate = canonical.id == existing.id ? song : existing
+            mergeMediaLibrarySong(duplicate, into: canonical)
+            try migratePlaylistReferences(from: duplicate, to: canonical)
+            songsByID[mediaID] = canonical
+            duplicates.append(duplicate)
+        }
+
+        return (songsByID, duplicates)
+    }
+
+    private func preferredMediaLibrarySong(_ lhs: Song, _ rhs: Song) -> Song {
+        if lhs.isFavorite != rhs.isFavorite {
+            return lhs.isFavorite ? lhs : rhs
+        }
+        if (lhs.artworkData != nil) != (rhs.artworkData != nil) {
+            return lhs.artworkData != nil ? lhs : rhs
+        }
+        if lhs.lastPlayedAt != rhs.lastPlayedAt {
+            return (lhs.lastPlayedAt ?? .distantPast) > (rhs.lastPlayedAt ?? .distantPast)
+                ? lhs
+                : rhs
+        }
+        if lhs.playCount != rhs.playCount {
+            return lhs.playCount > rhs.playCount ? lhs : rhs
+        }
+        return lhs.dateAdded <= rhs.dateAdded ? lhs : rhs
+    }
+
+    private func mergeMediaLibrarySong(_ duplicate: Song, into canonical: Song) {
+        canonical.isFavorite = canonical.isFavorite || duplicate.isFavorite
+        canonical.playCount += duplicate.playCount
+        if (duplicate.lastPlayedAt ?? .distantPast) > (canonical.lastPlayedAt ?? .distantPast) {
+            canonical.lastPlayedAt = duplicate.lastPlayedAt
+            canonical.lastPosition = duplicate.lastPosition
+        }
+        if canonical.artworkData == nil {
+            canonical.artworkData = duplicate.artworkData
+        }
+        if canonical.embeddedLyrics?.isEmpty != false {
+            canonical.embeddedLyrics = duplicate.embeddedLyrics
+        }
+        canonical.isUnavailable = canonical.isUnavailable && duplicate.isUnavailable
+    }
+
+    private func migratePlaylistReferences(from duplicate: Song, to canonical: Song) throws {
+        for playlist in try fetchPlaylists() {
+            let duplicateItems = playlist.items.filter { $0.song?.id == duplicate.id }
+            guard !duplicateItems.isEmpty else { continue }
+
+            var hasCanonicalItem = playlist.items.contains { $0.song?.id == canonical.id }
+            for item in duplicateItems {
+                if hasCanonicalItem {
+                    playlist.items.removeAll { $0.id == item.id }
+                    context.delete(item)
+                } else {
+                    item.song = canonical
+                    hasCanonicalItem = true
+                }
+            }
+            normalizePositions(in: playlist)
+            playlist.updatedAt = Date()
         }
     }
 
@@ -383,23 +464,28 @@ final class LibraryStore {
     }
 
     private func prewarmAnimatedArtwork(for songs: [Song]) {
-        guard !songs.isEmpty else { return }
+        let uniqueSongs = Song.uniqueList(songs)
+        guard !uniqueSongs.isEmpty else { return }
         Task { @MainActor in
-            for song in songs {
+            for song in uniqueSongs {
                 guard let image = ArtworkImageCache.shared.image(for: song),
                       let cgImage = image.cgImage else {
                     continue
                 }
-                _ = await AnimatedArtworkService.shared.videoURL(
+                let artworkKey = song.artworkCacheKey
+                async let squareURL = AnimatedArtworkService.shared.videoURL(
                     for: song.id,
+                    artworkKey: artworkKey,
                     image: cgImage,
                     aspect: .square
                 )
-                _ = await AnimatedArtworkService.shared.videoURL(
+                async let tallURL = AnimatedArtworkService.shared.videoURL(
                     for: song.id,
+                    artworkKey: artworkKey,
                     image: cgImage,
                     aspect: .tall
                 )
+                _ = await (squareURL, tallURL)
                 await Task.yield()
             }
         }
@@ -446,6 +532,7 @@ final class LibraryStore {
             if let localURL = song.localURL {
                 try? FileManager.default.removeItem(at: localURL)
             }
+            ArtworkImageCache.shared.remove(songID: song.id)
             context.delete(song)
         }
         try? save()
@@ -666,6 +753,16 @@ final class LibraryStore {
         for (index, item) in playlist.orderedItems.enumerated() {
             item.position = index
         }
+    }
+
+    private func notifyFavoriteStateChanged(for songs: [Song]) {
+        let songIDs = songs.map(\.id)
+        guard !songIDs.isEmpty else { return }
+        NotificationCenter.default.post(
+            name: .favoriteStateDidChange,
+            object: self,
+            userInfo: [Notification.Name.favoriteChangedSongIDsKey: songIDs]
+        )
     }
 
     private func save() throws {
