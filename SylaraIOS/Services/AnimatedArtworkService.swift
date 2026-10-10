@@ -8,7 +8,7 @@ enum AnimatedArtworkAspect: String {
     case square = "1x1"
     case tall = "3x4"
 
-    static let rendererVersion = "v2"
+    static let rendererVersion = "v3"
 
     var videoSize: CGSize {
         switch self {
@@ -198,92 +198,205 @@ actor AnimatedArtworkService {
         )
         let topHeight = max(0, coverRect.minY)
         let bottomHeight = max(0, size.height - coverRect.maxY)
+        let topFadeHeight = topHeight > 0
+            ? min(coverRect.height * 0.28, max(topHeight * 1.5, 120))
+            : 0
+        let bottomFadeHeight = bottomHeight > 0
+            ? min(coverRect.height * 0.18, max(bottomHeight * 1.25, 80))
+            : 0
 
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
         format.opaque = true
-        var extendedBackground: UIImage?
-        if topHeight > 0 || bottomHeight > 0 {
-            let stripHeight = max(
-                1,
-                min(image.height / 5, Int(Double(image.height) * 0.12))
-            )
-            let topStrip = image.cropping(
-                to: CGRect(x: 0, y: 0, width: image.width, height: stripHeight)
-            )
-            let bottomStrip = image.cropping(
-                to: CGRect(
-                    x: 0,
-                    y: max(0, image.height - stripHeight),
-                    width: image.width,
-                    height: stripHeight
-                )
-            )
-            let splitY = (size.height / 2).rounded(.down)
-            let backgroundImage = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-                if topHeight > 0, let topStrip {
-                    UIImage(cgImage: topStrip).draw(
-                        in: CGRect(x: 0, y: 0, width: size.width, height: splitY)
-                    )
-                }
-                if bottomHeight > 0, let bottomStrip {
-                    UIImage(cgImage: bottomStrip).draw(
-                        in: CGRect(
-                            x: 0,
-                            y: splitY,
-                            width: size.width,
-                            height: size.height - splitY
-                        )
-                    )
-                }
-            }
-            guard let background = backgroundImage.cgImage else {
-                return nil
-            }
-
-            let ciContext = CIContext(options: nil)
-            let input = CIImage(cgImage: background)
-            let blurred = input
-                .clampedToExtent()
-                .applyingGaussianBlur(sigma: 42)
-                .cropped(to: input.extent)
-            let outputColorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
-            guard let blurredCGImage = ciContext.createCGImage(
-                blurred,
-                from: input.extent,
-                format: .RGBA8,
-                colorSpace: outputColorSpace
-            ) else {
-                extendedBackground = UIImage(cgImage: background)
-                return makeFinalFrame(
-                    image: image,
-                    coverRect: coverRect,
-                    background: extendedBackground,
-                    size: size,
-                    format: format
-                )
-            }
-            extendedBackground = UIImage(cgImage: blurredCGImage)
-        }
+        let background = makeBackgroundLayer(
+            from: image,
+            size: size,
+            coverRect: coverRect,
+            topHeight: topHeight,
+            bottomHeight: bottomHeight,
+            topFadeHeight: topFadeHeight,
+            bottomFadeHeight: bottomFadeHeight,
+            format: format
+        )
+        let coverLayer = makeCoverLayer(
+            from: image,
+            size: size,
+            coverRect: coverRect,
+            topFadeHeight: topFadeHeight,
+            bottomFadeHeight: bottomFadeHeight
+        )
         return makeFinalFrame(
             image: image,
             coverRect: coverRect,
-            background: extendedBackground,
+            background: background,
+            coverLayer: coverLayer,
             size: size,
             format: format
         )
+    }
+
+    private nonisolated static func makeBackgroundLayer(
+        from image: CGImage,
+        size: CGSize,
+        coverRect: CGRect,
+        topHeight: CGFloat,
+        bottomHeight: CGFloat,
+        topFadeHeight: CGFloat,
+        bottomFadeHeight: CGFloat,
+        format: UIGraphicsImageRendererFormat
+    ) -> UIImage? {
+        guard topHeight > 0 || bottomHeight > 0 else { return nil }
+
+        let stripHeight = max(
+            1,
+            min(image.height / 5, Int(Double(image.height) * 0.12))
+        )
+        let topStrip = image.cropping(
+            to: CGRect(x: 0, y: 0, width: image.width, height: stripHeight)
+        )
+        let bottomStrip = image.cropping(
+            to: CGRect(
+                x: 0,
+                y: max(0, image.height - stripHeight),
+                width: image.width,
+                height: stripHeight
+            )
+        )
+        let splitY = (size.height / 2).rounded(.down)
+        let stripBackground = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            if topHeight > 0, let topStrip {
+                UIImage(cgImage: topStrip).draw(
+                    in: CGRect(x: 0, y: 0, width: size.width, height: splitY)
+                )
+            }
+            if bottomHeight > 0, let bottomStrip {
+                UIImage(cgImage: bottomStrip).draw(
+                    in: CGRect(
+                        x: 0,
+                        y: splitY,
+                        width: size.width,
+                        height: size.height - splitY
+                    )
+                )
+            }
+        }
+        guard let stripCGImage = stripBackground.cgImage else { return nil }
+
+        let ciContext = CIContext(options: nil)
+        let input = CIImage(cgImage: stripCGImage)
+        let blurred = input
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: 42)
+            .cropped(to: input.extent)
+        let outputColorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        let blurredBackground: UIImage
+        if let blurredCGImage = ciContext.createCGImage(
+            blurred,
+            from: input.extent,
+            format: .RGBA8,
+            colorSpace: outputColorSpace
+        ) {
+            blurredBackground = UIImage(cgImage: blurredCGImage)
+        } else {
+            blurredBackground = stripBackground
+        }
+
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            blurredBackground.draw(in: CGRect(origin: .zero, size: size))
+
+            let topEnd = min(size.height, max(1, coverRect.minY + topFadeHeight))
+            let bottomStart = max(
+                0,
+                min(size.height - 1, coverRect.maxY - bottomFadeHeight)
+            )
+            let locations = [
+                0,
+                topEnd / size.height,
+                bottomStart / size.height,
+                1
+            ]
+            let colors = [
+                UIColor.black.withAlphaComponent(0.44).cgColor,
+                UIColor.black.withAlphaComponent(0).cgColor,
+                UIColor.black.withAlphaComponent(0).cgColor,
+                UIColor.black.withAlphaComponent(0.56).cgColor
+            ]
+            if let gradient = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: colors as CFArray,
+                locations: locations
+            ) {
+                context.cgContext.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: 0, y: 0),
+                    end: CGPoint(x: 0, y: size.height),
+                    options: []
+                )
+            }
+        }
+    }
+
+    private nonisolated static func makeCoverLayer(
+        from image: CGImage,
+        size: CGSize,
+        coverRect: CGRect,
+        topFadeHeight: CGFloat,
+        bottomFadeHeight: CGFloat
+    ) -> UIImage? {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIImage(cgImage: image).draw(in: coverRect)
+            guard topFadeHeight > 0 || bottomFadeHeight > 0 else { return }
+
+            context.cgContext.setBlendMode(.destinationIn)
+            let topStart = min(max(0, coverRect.minY), size.height)
+            let topEnd = min(size.height, topStart + topFadeHeight)
+            let bottomEnd = min(size.height, max(topStart, coverRect.maxY))
+            let bottomStart = max(topEnd, bottomEnd - bottomFadeHeight)
+            let locations = [
+                topStart / size.height,
+                topEnd / size.height,
+                bottomStart / size.height,
+                bottomEnd / size.height
+            ]
+            let colors = [
+                UIColor.white.withAlphaComponent(0).cgColor,
+                UIColor.white.cgColor,
+                UIColor.white.cgColor,
+                UIColor.white.withAlphaComponent(0).cgColor
+            ]
+            if let gradient = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: colors as CFArray,
+                locations: locations
+            ) {
+                context.cgContext.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: 0, y: 0),
+                    end: CGPoint(x: 0, y: size.height),
+                    options: []
+                )
+            }
+        }
     }
 
     private nonisolated static func makeFinalFrame(
         image: CGImage,
         coverRect: CGRect,
         background: UIImage?,
+        coverLayer: UIImage?,
         size: CGSize,
         format: UIGraphicsImageRendererFormat
     ) -> CGImage? {
         UIGraphicsImageRenderer(size: size, format: format).image { _ in
             background?.draw(in: CGRect(origin: .zero, size: size))
-            UIImage(cgImage: image).draw(in: coverRect)
+            if let coverLayer {
+                coverLayer.draw(in: CGRect(origin: .zero, size: size))
+            } else {
+                UIImage(cgImage: image).draw(in: coverRect)
+            }
         }.cgImage
     }
 
