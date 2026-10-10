@@ -512,6 +512,9 @@ final class LibraryStore {
         if keys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork) {
             aspects.append(.tall)
         }
+        if aspects.isEmpty {
+            aspects.append(.tall)
+        }
         return aspects
     }
 
