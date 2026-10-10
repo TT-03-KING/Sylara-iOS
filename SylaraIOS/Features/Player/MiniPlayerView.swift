@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MiniPlayerView: View {
     @Environment(AudioPlayerService.self) private var player
+    let namespace: Namespace.ID
     let openPlayer: () -> Void
     @GestureState private var swipeOffset: CGFloat = 0
 
@@ -60,6 +61,12 @@ struct MiniPlayerView: View {
             HStack(spacing: 9) {
                 ArtworkView(song: song, cornerRadius: 10)
                     .frame(width: 42, height: 42)
+                    .matchedGeometryEffect(
+                        id: "nowPlayingArtwork",
+                        in: namespace,
+                        properties: .frame,
+                        anchor: .center
+                    )
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(currentLyricText ?? "暂无歌词")

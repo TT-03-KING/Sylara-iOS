@@ -6,13 +6,18 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettings.self) private var settings
     @Environment(AudioPlayerService.self) private var player
+    let namespace: Namespace.ID
     private let onClose: (() -> Void)?
 
     @State private var isScrubbing = false
     @State private var scrubProgress = 0.0
     @State private var activePanel: NowPlayingPanel = .none
 
-    init(onClose: (() -> Void)? = nil) {
+    init(
+        namespace: Namespace.ID,
+        onClose: (() -> Void)? = nil
+    ) {
+        self.namespace = namespace
         self.onClose = onClose
     }
 
@@ -146,29 +151,45 @@ struct NowPlayingView: View {
         GeometryReader { geometry in
             ZStack {
                 if let song = player.currentSong {
-                    let baseColor = ArtworkImageCache.shared.color(for: song)
-                        ?? UIColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 1)
-                    Color(uiColor: baseColor)
+                    let fallback = UIColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 1)
+                    let topColor = ArtworkImageCache.shared.topEdgeColor(for: song)
+                        ?? ArtworkImageCache.shared.color(for: song)
+                        ?? fallback
+                    let bottomColor = ArtworkImageCache.shared.bottomEdgeColor(for: song)
+                        ?? fallback
 
+                    Color(uiColor: topColor).opacity(0.34)
                     if let image = ArtworkImageCache.shared.blurredImage(for: song) {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFill()
                             .frame(width: geometry.size.width, height: geometry.size.height)
-                            .opacity(0.96)
+                            .opacity(0.92)
+                            .overlay(Color.black.opacity(0.18))
                             .clipped()
                     }
 
                     LinearGradient(
-                        colors: [
-                            Color(uiColor: baseColor).opacity(0.40),
-                            Color.clear,
-                            Color(uiColor: baseColor).opacity(0.70)
-                        ],
+                        gradient: Gradient(stops: [
+                            .init(color: Color(uiColor: topColor).opacity(0.78), location: 0),
+                            .init(color: Color(uiColor: topColor).opacity(0.42), location: 0.14),
+                            .init(color: Color(uiColor: topColor).opacity(0), location: 0.38)
+                        ]),
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    Color.black.opacity(0.12)
+
+                    LinearGradient(
+                        gradient: Gradient(stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .clear, location: 0.50),
+                            .init(color: Color.black.opacity(0.34), location: 0.70),
+                            .init(color: Color(uiColor: bottomColor).opacity(0.72), location: 0.88),
+                            .init(color: Color.black.opacity(0.82), location: 1)
+                        ]),
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 } else {
                     Color.black
                 }
@@ -187,6 +208,17 @@ struct NowPlayingView: View {
         .frame(maxWidth: 352)
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .shadow(color: .black.opacity(0.42), radius: 28, y: 18)
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .stroke(Color.white.opacity(0.12), lineWidth: 0.8)
+        }
+        .matchedGeometryEffect(
+            id: "nowPlayingArtwork",
+            in: namespace,
+            properties: .frame,
+            anchor: .center
+        )
         .transition(.opacity)
         .onTapGesture {
             togglePanel(.lyrics)
