@@ -6,18 +6,13 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettings.self) private var settings
     @Environment(AudioPlayerService.self) private var player
-    let namespace: Namespace.ID
     private let onClose: (() -> Void)?
 
     @State private var isScrubbing = false
     @State private var scrubProgress = 0.0
     @State private var activePanel: NowPlayingPanel = .none
 
-    init(
-        namespace: Namespace.ID,
-        onClose: (() -> Void)? = nil
-    ) {
-        self.namespace = namespace
+    init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
     }
 
@@ -151,47 +146,29 @@ struct NowPlayingView: View {
         GeometryReader { geometry in
             ZStack {
                 if let song = player.currentSong {
-                    let fallback = UIColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 1)
-                    let topColor = ArtworkImageCache.shared.topEdgeColor(for: song)
-                        ?? ArtworkImageCache.shared.color(for: song)
-                        ?? fallback
-                    let bottomColor = ArtworkImageCache.shared.bottomEdgeColor(for: song)
-                        ?? fallback
-                    let topMaskColor = darkened(topColor, factor: 0.58)
-                    let bottomMaskColor = darkened(bottomColor, factor: 0.42)
+                    let baseColor = ArtworkImageCache.shared.color(for: song)
+                        ?? UIColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 1)
+                    Color(uiColor: baseColor)
 
-                    Color(uiColor: topColor).opacity(0.34)
                     if let image = ArtworkImageCache.shared.blurredImage(for: song) {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFill()
                             .frame(width: geometry.size.width, height: geometry.size.height)
-                            .opacity(0.92)
-                            .overlay(Color(uiColor: bottomMaskColor).opacity(0.30))
+                            .opacity(0.96)
                             .clipped()
                     }
 
                     LinearGradient(
-                        gradient: Gradient(stops: [
-                            .init(color: Color(uiColor: topMaskColor).opacity(0.82), location: 0),
-                            .init(color: Color(uiColor: topMaskColor).opacity(0.48), location: 0.14),
-                            .init(color: Color(uiColor: topMaskColor).opacity(0), location: 0.38)
-                        ]),
+                        colors: [
+                            Color(uiColor: baseColor).opacity(0.40),
+                            Color.clear,
+                            Color(uiColor: baseColor).opacity(0.70)
+                        ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-
-                    LinearGradient(
-                        gradient: Gradient(stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: .clear, location: 0.50),
-                            .init(color: Color(uiColor: bottomMaskColor).opacity(0.36), location: 0.70),
-                            .init(color: Color(uiColor: bottomMaskColor).opacity(0.68), location: 0.88),
-                            .init(color: Color(uiColor: bottomMaskColor).opacity(0.88), location: 1)
-                        ]),
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
+                    Color.black.opacity(0.12)
                 } else {
                     Color.black
                 }
@@ -210,17 +187,6 @@ struct NowPlayingView: View {
         .frame(maxWidth: 352)
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .shadow(color: .black.opacity(0.42), radius: 28, y: 18)
-        .overlay {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 0.8)
-        }
-        .matchedGeometryEffect(
-            id: "nowPlayingArtwork",
-            in: namespace,
-            properties: .frame,
-            anchor: .center
-        )
         .transition(.opacity)
         .onTapGesture {
             togglePanel(.lyrics)
@@ -430,22 +396,6 @@ struct NowPlayingView: View {
         let safeCurrent = current.isFinite ? min(max(0, current), safeDuration) : 0
         let total = Int(max(0, safeDuration - safeCurrent).rounded())
         return String(format: "-%d:%02d", total / 60, total % 60)
-    }
-
-    private func darkened(_ color: UIColor, factor: CGFloat) -> UIColor {
-        var red: CGFloat = 0
-        var green: CGFloat = 0
-        var blue: CGFloat = 0
-        var alpha: CGFloat = 0
-        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
-            return .black
-        }
-        return UIColor(
-            red: red * factor,
-            green: green * factor,
-            blue: blue * factor,
-            alpha: 1
-        )
     }
 }
 

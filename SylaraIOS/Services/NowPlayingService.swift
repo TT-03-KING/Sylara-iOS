@@ -179,10 +179,14 @@ final class NowPlayingService {
         guard let cgImage = image.cgImage else {
             return nil
         }
+        let previewImage = AnimatedArtworkService.previewImage(
+            from: cgImage,
+            aspect: aspect
+        ) ?? image
         let artwork = MPMediaItemAnimatedArtwork(
             artworkID: cacheKey,
-            previewImageRequestHandler: { size, completion in
-                completion(renderedAnimatedArtworkPreview(image, size: size))
+            previewImageRequestHandler: { _, completion in
+                completion(previewImage)
             },
             videoAssetFileURLRequestHandler: { _, completion in
                 Task {
@@ -207,30 +211,5 @@ final class NowPlayingService {
         }
         AppLog.log("Animated artwork configured: \(cacheKey)")
         return artwork
-    }
-}
-
-private func renderedAnimatedArtworkPreview(_ image: UIImage, size: CGSize) -> UIImage {
-    guard size.width > 0, size.height > 0 else { return image }
-    let format = UIGraphicsImageRendererFormat.default()
-    format.scale = 1
-    format.opaque = true
-    return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-        let scale = max(
-            size.width / max(image.size.width, 1),
-            size.height / max(image.size.height, 1)
-        )
-        let drawSize = CGSize(
-            width: image.size.width * scale,
-            height: image.size.height * scale
-        )
-        image.draw(
-            in: CGRect(
-                x: (size.width - drawSize.width) / 2,
-                y: (size.height - drawSize.height) / 2,
-                width: drawSize.width,
-                height: drawSize.height
-            )
-        )
     }
 }

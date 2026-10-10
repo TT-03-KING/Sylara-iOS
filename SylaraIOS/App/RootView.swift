@@ -6,7 +6,6 @@ struct RootView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
     @AppStorage("sylara.ios.selectedTab") private var selectedTab: AppTab = .library
-    @Namespace private var nowPlayingArtworkNamespace
     @State private var showsNowPlaying = false
 
     var body: some View {
@@ -55,12 +54,12 @@ struct RootView: View {
             }
 
             if showsNowPlaying {
-                NowPlayingView(namespace: nowPlayingArtworkNamespace) {
+                NowPlayingView {
                     withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
                         showsNowPlaying = false
                     }
                 }
-                .transition(.opacity)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
                 .zIndex(10)
             }
         }
@@ -104,10 +103,9 @@ struct RootView: View {
     @ViewBuilder
     private var miniPlayer: some View {
         if player.hasCurrentSong {
-            MiniPlayerView(namespace: nowPlayingArtworkNamespace) {
+            MiniPlayerView {
                 showsNowPlaying = true
             }
-            .opacity(showsNowPlaying ? 0 : 1)
             .padding(.horizontal, CGFloat(settings.miniPlayerHorizontalInset))
             .padding(.bottom, 4)
             .transition(.move(edge: .bottom).combined(with: .opacity))

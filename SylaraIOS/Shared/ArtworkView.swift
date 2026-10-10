@@ -7,7 +7,6 @@ final class ArtworkImageCache {
     static let shared = ArtworkImageCache()
     private let images = NSCache<NSString, UIImage>()
     private let colors = NSCache<NSString, UIColor>()
-    private let edgeColors = NSCache<NSString, UIColor>()
     private let blurredImages = NSCache<NSString, UIImage>()
     private let imageContext = CIContext(options: [.useSoftwareRenderer: false])
     private var artworkVersions: [UUID: String] = [:]
@@ -105,14 +104,6 @@ final class ArtworkImageCache {
         return blurred
     }
 
-    func topEdgeColor(for song: Song) -> UIColor? {
-        edgeColor(for: song, topPortion: true)
-    }
-
-    func bottomEdgeColor(for song: Song) -> UIColor? {
-        edgeColor(for: song, topPortion: false)
-    }
-
     func remove(songID: UUID) {
         guard let version = artworkVersions.removeValue(forKey: songID) else { return }
         removeCacheEntries(for: songID, version: version)
@@ -131,63 +122,7 @@ final class ArtworkImageCache {
     private func removeCacheEntries(for songID: UUID, version: String) {
         images.removeObject(forKey: "image-\(songID.uuidString)-\(version)" as NSString)
         colors.removeObject(forKey: "color-\(songID.uuidString)-\(version)" as NSString)
-        edgeColors.removeObject(forKey: "edge-top-\(songID.uuidString)-\(version)" as NSString)
-        edgeColors.removeObject(forKey: "edge-bottom-\(songID.uuidString)-\(version)" as NSString)
         blurredImages.removeObject(forKey: "blur-\(songID.uuidString)-\(version)" as NSString)
-    }
-
-    private func edgeColor(for song: Song, topPortion: Bool) -> UIColor? {
-        let prefix = topPortion ? "edge-top" : "edge-bottom"
-        let key = cacheKey(for: song, prefix: prefix)
-        if let cached = edgeColors.object(forKey: key) {
-            return cached
-        }
-        guard let image = image(for: song),
-              let input = CIImage(image: image) else {
-            return nil
-        }
-        let extent = input.extent
-        let sampleHeight = max(1, extent.height * 0.14)
-        let sampleY = topPortion
-            ? extent.maxY - sampleHeight
-            : extent.minY
-        let sampleRect = CGRect(
-            x: extent.minX,
-            y: sampleY,
-            width: extent.width,
-            height: sampleHeight
-        )
-        guard let filter = CIFilter(
-            name: "CIAreaAverage",
-            parameters: [
-                kCIInputImageKey: input,
-                kCIInputExtentKey: CIVector(cgRect: sampleRect)
-            ]
-        ),
-        let output = filter.outputImage else {
-            return nil
-        }
-
-        var bitmap = [UInt8](repeating: 0, count: 4)
-        bitmap.withUnsafeMutableBytes { bytes in
-            guard let baseAddress = bytes.baseAddress else { return }
-            imageContext.render(
-                output,
-                toBitmap: baseAddress,
-                rowBytes: 4,
-                bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                format: .RGBA8,
-                colorSpace: CGColorSpaceCreateDeviceRGB()
-            )
-        }
-        let color = UIColor(
-            red: CGFloat(bitmap[0]) / 255,
-            green: CGFloat(bitmap[1]) / 255,
-            blue: CGFloat(bitmap[2]) / 255,
-            alpha: 1
-        )
-        edgeColors.setObject(color, forKey: key)
-        return color
     }
 }
 
