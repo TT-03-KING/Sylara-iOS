@@ -85,7 +85,7 @@ final class NowPlayingService {
                 $0.isEmpty ? nil : $0
             } ?? song.title,
             MPMediaItemPropertyArtist: subtitleLyric?.isEmpty == false
-                ? "\(song.title) · \(song.artist)"
+                ? "\(song.title) - \(song.artist)"
                 : song.artist,
             MPMediaItemPropertyAlbumTitle: song.album,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, elapsed),
