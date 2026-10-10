@@ -121,15 +121,15 @@ private extension Data {
             hash ^= UInt64(value)
             hash &*= 1_099_511_628_211
         }
-        let lastSampleStart = max(0, count - 64)
+        let lastSampleStart = Swift.max(0, count - 64)
         let sampleStarts = Set([
             0,
-            max(0, (count - 64) / 3),
-            max(0, (count - 64) * 2 / 3),
+            Swift.max(0, (count - 64) / 3),
+            Swift.max(0, (count - 64) * 2 / 3),
             lastSampleStart
         ])
         for start in sampleStarts.sorted() {
-            let end = min(count, start + 64)
+            let end = Swift.min(count, start + 64)
             for byte in self[start..<end] {
                 hash ^= UInt64(byte)
                 hash &*= 1_099_511_628_211
