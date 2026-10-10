@@ -199,10 +199,10 @@ actor AnimatedArtworkService {
         let topHeight = max(0, coverRect.minY)
         let bottomHeight = max(0, size.height - coverRect.maxY)
         let topFadeHeight = topHeight > 0
-            ? min(coverRect.height * 0.28, max(topHeight * 1.5, 120))
+            ? coverRect.height * 0.10
             : 0
         let bottomFadeHeight = bottomHeight > 0
-            ? min(coverRect.height * 0.18, max(bottomHeight * 1.25, 80))
+            ? coverRect.height * 0.12
             : 0
 
         let format = UIGraphicsImageRendererFormat.default()
@@ -304,21 +304,32 @@ actor AnimatedArtworkService {
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
             blurredBackground.draw(in: CGRect(origin: .zero, size: size))
 
-            let topEnd = min(size.height, max(1, coverRect.minY + topFadeHeight))
+            let topStart = min(max(0, coverRect.minY), size.height)
+            let topEnd = min(size.height, max(topStart + 1, topStart + topFadeHeight))
             let bottomStart = max(
                 0,
                 min(size.height - 1, coverRect.maxY - bottomFadeHeight)
             )
             let locations = [
                 0,
+                topStart / size.height,
+                (topStart + topFadeHeight * 0.35) / size.height,
+                (topStart + topFadeHeight * 0.72) / size.height,
                 topEnd / size.height,
                 bottomStart / size.height,
+                (bottomStart + bottomFadeHeight * 0.28) / size.height,
+                (bottomStart + bottomFadeHeight * 0.65) / size.height,
                 1
             ]
             let colors = [
-                UIColor.black.withAlphaComponent(0.44).cgColor,
+                UIColor.black.withAlphaComponent(0.52).cgColor,
+                UIColor.black.withAlphaComponent(0.52).cgColor,
+                UIColor.black.withAlphaComponent(0.38).cgColor,
+                UIColor.black.withAlphaComponent(0.16).cgColor,
                 UIColor.black.withAlphaComponent(0).cgColor,
                 UIColor.black.withAlphaComponent(0).cgColor,
+                UIColor.black.withAlphaComponent(0.16).cgColor,
+                UIColor.black.withAlphaComponent(0.38).cgColor,
                 UIColor.black.withAlphaComponent(0.56).cgColor
             ]
             if let gradient = CGGradient(
@@ -357,14 +368,22 @@ actor AnimatedArtworkService {
             let bottomStart = max(topEnd, bottomEnd - bottomFadeHeight)
             let locations = [
                 topStart / size.height,
+                (topStart + topFadeHeight * 0.35) / size.height,
+                (topStart + topFadeHeight * 0.72) / size.height,
                 topEnd / size.height,
                 bottomStart / size.height,
+                (bottomStart + bottomFadeHeight * 0.28) / size.height,
+                (bottomStart + bottomFadeHeight * 0.65) / size.height,
                 bottomEnd / size.height
             ]
             let colors = [
                 UIColor.white.withAlphaComponent(0).cgColor,
+                UIColor.white.withAlphaComponent(0.18).cgColor,
+                UIColor.white.withAlphaComponent(0.62).cgColor,
                 UIColor.white.cgColor,
                 UIColor.white.cgColor,
+                UIColor.white.withAlphaComponent(0.62).cgColor,
+                UIColor.white.withAlphaComponent(0.18).cgColor,
                 UIColor.white.withAlphaComponent(0).cgColor
             ]
             if let gradient = CGGradient(
