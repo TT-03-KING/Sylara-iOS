@@ -38,18 +38,26 @@ struct MiniPlayerView: View {
                 }
                 .buttonStyle(.plain)
 
-                Button {
-                    player.next()
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 30, height: 30)
-                }
-                .buttonStyle(.plain)
             }
             .padding(7)
             .glassPanel(cornerRadius: 15)
             .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 24)
+                    .onEnded { value in
+                        let horizontal = value.translation.width
+                        guard abs(horizontal) > abs(value.translation.height),
+                              abs(horizontal) > 48 else {
+                            return
+                        }
+                        if horizontal < 0 {
+                            player.previous()
+                        } else {
+                            player.next()
+                        }
+                    }
+            )
         }
     }
 

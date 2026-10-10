@@ -69,6 +69,9 @@ final class AppSettings {
     var playerTextWeight: Int {
         didSet { defaults.set(playerTextWeight, forKey: Keys.playerTextWeight) }
     }
+    var playerHeaderYOffset: Double {
+        didSet { defaults.set(playerHeaderYOffset, forKey: Keys.playerHeaderYOffset) }
+    }
 
     var tintColor: Color {
         Color(red: 0.92, green: 0.18, blue: 0.28)
@@ -103,6 +106,7 @@ final class AppSettings {
         miniPlayerHorizontalInset = defaults.object(forKey: Keys.miniPlayerHorizontalInset) as? Double ?? 14
         playerTextColorHex = defaults.string(forKey: Keys.playerTextColorHex) ?? "#FFFFFF"
         playerTextWeight = defaults.object(forKey: Keys.playerTextWeight) as? Int ?? 700
+        playerHeaderYOffset = defaults.object(forKey: Keys.playerHeaderYOffset) as? Double ?? 0
     }
 
     func snapshot() -> AppSettingsSnapshot {
@@ -127,7 +131,8 @@ final class AppSettings {
             playerBottomSpacing: playerBottomSpacing,
             miniPlayerHorizontalInset: miniPlayerHorizontalInset,
             playerTextColorHex: playerTextColorHex,
-            playerTextWeight: playerTextWeight
+            playerTextWeight: playerTextWeight,
+            playerHeaderYOffset: playerHeaderYOffset
         )
     }
 
@@ -153,6 +158,7 @@ final class AppSettings {
         miniPlayerHorizontalInset = min(24, max(0, snapshot.miniPlayerHorizontalInset ?? miniPlayerHorizontalInset))
         playerTextColorHex = snapshot.playerTextColorHex ?? playerTextColorHex
         playerTextWeight = min(900, max(300, snapshot.playerTextWeight ?? playerTextWeight))
+        playerHeaderYOffset = min(80, max(0, snapshot.playerHeaderYOffset ?? playerHeaderYOffset))
     }
 
     func setCustomAccentColor(_ color: Color) {
@@ -325,4 +331,5 @@ private enum Keys {
     static let miniPlayerHorizontalInset = "sylara.ios.miniPlayerHorizontalInset"
     static let playerTextColorHex = "sylara.ios.playerTextColorHex"
     static let playerTextWeight = "sylara.ios.playerTextWeight"
+    static let playerHeaderYOffset = "sylara.ios.playerHeaderYOffset"
 }

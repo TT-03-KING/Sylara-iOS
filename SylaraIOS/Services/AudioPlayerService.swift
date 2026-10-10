@@ -225,7 +225,7 @@ final class AudioPlayerService {
         repeatMode = all[(index + 1) % all.count]
     }
 
-    func restoreLastSession(from songs: [Song], honorResumeSetting: Bool) async {
+    func restoreLastSessionImmediately(from songs: [Song], honorResumeSetting: Bool) {
         guard currentSong == nil, !songs.isEmpty else { return }
 
         let lastSongID = UserDefaults.standard.string(forKey: Keys.lastSongID)
@@ -249,8 +249,14 @@ final class AudioPlayerService {
         currentIndex = queue.firstIndex { $0.id == restoredSong.id } ?? 0
         let position = honorResumeSetting ? restoredSong.lastPosition : 0
         playCurrent(startAt: position, autoplay: false)
-        await loadLyrics(for: restoredSong)
         updateLyricIndex()
+    }
+
+    func restoreLastSession(from songs: [Song], honorResumeSetting: Bool) async {
+        restoreLastSessionImmediately(
+            from: songs,
+            honorResumeSetting: honorResumeSetting
+        )
     }
 
     func refreshCurrentSong() {
@@ -655,7 +661,10 @@ final class AudioPlayerService {
     }
 
     private func updateLyricIndex() {
-        currentLyricIndex = lyricsDocument.lineIndex(at: currentTime)
+        let nextIndex = lyricsDocument.lineIndex(at: currentTime)
+        guard nextIndex != currentLyricIndex else { return }
+        currentLyricIndex = nextIndex
+        updateNowPlaying()
     }
 
     private func syncPlaybackAnchor(at date: Date = Date()) {
@@ -720,8 +729,19 @@ final class AudioPlayerService {
             elapsed: currentTime,
             duration: duration,
             rate: isPlaying ? 1 : 0,
-            lyrics: systemLyrics
+            lyrics: systemLyrics,
+            subtitleLyric: currentLyricText
         )
+    }
+
+    private var currentLyricText: String? {
+        guard let index = currentLyricIndex,
+              lyricsDocument.lines.indices.contains(index) else {
+            return nil
+        }
+        let text = lyricsDocument.lines[index].text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
     }
 
     private var systemLyrics: String? {

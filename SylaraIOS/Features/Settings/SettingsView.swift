@@ -307,6 +307,12 @@ struct SettingsView: View {
                     step: 100
                 )
             }
+            layoutSlider(
+                title: "歌词页顶部下移",
+                value: $settings.playerHeaderYOffset,
+                range: 0...80,
+                suffix: "pt"
+            )
         }
     }
 

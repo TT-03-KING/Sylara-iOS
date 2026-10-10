@@ -77,12 +77,15 @@ final class NowPlayingService {
         elapsed: TimeInterval,
         duration: TimeInterval,
         rate: Float,
-        lyrics: String?
+        lyrics: String?,
+        subtitleLyric: String?
     ) {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: song.title,
             MPMediaItemPropertyArtist: song.artist,
-            MPMediaItemPropertyAlbumTitle: song.album,
+            MPMediaItemPropertyAlbumTitle: subtitleLyric.flatMap {
+                $0.isEmpty ? nil : $0
+            } ?? song.album,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, elapsed),
             MPNowPlayingInfoPropertyPlaybackRate: rate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1,

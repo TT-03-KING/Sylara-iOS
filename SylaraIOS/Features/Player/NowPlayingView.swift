@@ -12,7 +12,6 @@ struct NowPlayingView: View {
     @State private var isScrubbing = false
     @State private var scrubProgress = 0.0
     @State private var activePanel: NowPlayingPanel = .none
-    @GestureState private var dragTranslation: CGFloat = 0
 
     init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
@@ -44,7 +43,6 @@ struct NowPlayingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)
-        .offset(y: activePanel == .none ? max(0, dragTranslation) : 0)
     }
 
     private var standardHeader: some View {
@@ -102,7 +100,7 @@ struct NowPlayingView: View {
             .accessibilityLabel("收起当前面板")
         }
         .padding(.horizontal, 18)
-        .padding(.top, 16)
+        .padding(.top, 16 + CGFloat(settings.playerHeaderYOffset))
         .padding(.bottom, 8)
     }
 
@@ -191,7 +189,6 @@ struct NowPlayingView: View {
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .transition(.opacity)
-        .gesture(dismissGesture)
     }
 
     private var compactArtwork: some View {
@@ -296,7 +293,8 @@ struct NowPlayingView: View {
                     duration: player.duration
                 ))
             }
-            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .monospacedDigit()
             .foregroundStyle(settings.playerTextColor.opacity(0.72))
         }
     }
@@ -367,25 +365,6 @@ struct NowPlayingView: View {
             }
         }
         .frame(maxWidth: .infinity)
-    }
-
-    private var dismissGesture: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .updating($dragTranslation) { value, state, _ in
-                guard activePanel == .none,
-                      value.translation.height > 0,
-                      abs(value.translation.height) > abs(value.translation.width) else {
-                    return
-                }
-                state = min(300, value.translation.height)
-            }
-            .onEnded { value in
-                guard activePanel == .none else { return }
-                if value.translation.height > 110
-                    || value.predictedEndTranslation.height > 180 {
-                    closePlayer()
-                }
-            }
     }
 
     private func togglePanel(_ panel: NowPlayingPanel) {

@@ -50,6 +50,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var miniPlayerHorizontalInset: Double?
     var playerTextColorHex: String?
     var playerTextWeight: Int?
+    var playerHeaderYOffset: Double?
 }
 
 struct SettingsTransferEnvelope: Codable {

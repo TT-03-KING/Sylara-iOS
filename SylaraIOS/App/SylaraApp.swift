@@ -28,6 +28,13 @@ struct SylaraApp: App {
         _lyricsService = State(initialValue: lyricsService)
         _player = State(initialValue: player)
         self.container = container
+
+        library.prepare()
+        let songs = (try? library.fetchSongs()) ?? []
+        player.restoreLastSessionImmediately(
+            from: songs,
+            honorResumeSetting: settings.resumePlayback
+        )
     }
 
     var body: some Scene {
