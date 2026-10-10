@@ -30,8 +30,6 @@ struct LibraryTransferEnvelope: Codable {
 
 struct AppSettingsSnapshot: Codable, Equatable {
     var appearance: String
-    var accentColor: String
-    var customAccentHex: String?
     var launchAnimationDuration: Double
     var showLaunchProgress: Bool
     var defaultPlaybackMode: String
@@ -53,6 +51,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var playerHeaderYOffset: Double?
     var lyricsTopPadding: Double?
     var lyricsBottomPadding: Double?
+    var animatedArtworkEnabled: Bool?
 }
 
 struct SettingsTransferEnvelope: Codable {

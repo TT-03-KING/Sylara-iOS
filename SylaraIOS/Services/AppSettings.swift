@@ -9,12 +9,6 @@ final class AppSettings {
     var appearance: AppAppearance {
         didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) }
     }
-    var accentColor: AccentColorChoice {
-        didSet { defaults.set(accentColor.rawValue, forKey: Keys.accentColor) }
-    }
-    var customAccentHex: String {
-        didSet { defaults.set(customAccentHex, forKey: Keys.customAccentHex) }
-    }
     var launchAnimationDuration: Double {
         didSet { defaults.set(launchAnimationDuration, forKey: Keys.launchAnimationDuration) }
     }
@@ -78,6 +72,9 @@ final class AppSettings {
     var lyricsBottomPadding: Double {
         didSet { defaults.set(lyricsBottomPadding, forKey: Keys.lyricsBottomPadding) }
     }
+    var animatedArtworkEnabled: Bool {
+        didSet { defaults.set(animatedArtworkEnabled, forKey: Keys.animatedArtworkEnabled) }
+    }
 
     var tintColor: Color {
         Color(red: 0.92, green: 0.18, blue: 0.28)
@@ -92,8 +89,6 @@ final class AppSettings {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         appearance = AppAppearance(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
-        accentColor = AccentColorChoice(rawValue: defaults.string(forKey: Keys.accentColor) ?? "") ?? .red
-        customAccentHex = defaults.string(forKey: Keys.customAccentHex) ?? ""
         launchAnimationDuration = defaults.object(forKey: Keys.launchAnimationDuration) as? Double ?? 1.5
         showLaunchProgress = defaults.object(forKey: Keys.showLaunchProgress) as? Bool ?? true
         defaultPlaybackMode = PlaybackMode(rawValue: defaults.string(forKey: Keys.defaultPlaybackMode) ?? "") ?? .stableRandom
@@ -115,13 +110,12 @@ final class AppSettings {
         playerHeaderYOffset = defaults.object(forKey: Keys.playerHeaderYOffset) as? Double ?? 16
         lyricsTopPadding = defaults.object(forKey: Keys.lyricsTopPadding) as? Double ?? 48
         lyricsBottomPadding = defaults.object(forKey: Keys.lyricsBottomPadding) as? Double ?? 48
+        animatedArtworkEnabled = defaults.object(forKey: Keys.animatedArtworkEnabled) as? Bool ?? true
     }
 
     func snapshot() -> AppSettingsSnapshot {
         AppSettingsSnapshot(
             appearance: appearance.rawValue,
-            accentColor: accentColor.rawValue,
-            customAccentHex: customAccentHex,
             launchAnimationDuration: launchAnimationDuration,
             showLaunchProgress: showLaunchProgress,
             defaultPlaybackMode: defaultPlaybackMode.rawValue,
@@ -142,14 +136,13 @@ final class AppSettings {
             playerTextWeight: playerTextWeight,
             playerHeaderYOffset: playerHeaderYOffset,
             lyricsTopPadding: lyricsTopPadding,
-            lyricsBottomPadding: lyricsBottomPadding
+            lyricsBottomPadding: lyricsBottomPadding,
+            animatedArtworkEnabled: animatedArtworkEnabled
         )
     }
 
     func apply(_ snapshot: AppSettingsSnapshot) {
         appearance = AppAppearance(rawValue: snapshot.appearance) ?? appearance
-        accentColor = AccentColorChoice(rawValue: snapshot.accentColor) ?? accentColor
-        customAccentHex = snapshot.customAccentHex ?? ""
         launchAnimationDuration = min(4, max(0.5, snapshot.launchAnimationDuration))
         showLaunchProgress = snapshot.showLaunchProgress
         defaultPlaybackMode = PlaybackMode(rawValue: snapshot.defaultPlaybackMode) ?? defaultPlaybackMode
@@ -171,10 +164,7 @@ final class AppSettings {
         playerHeaderYOffset = min(80, max(0, snapshot.playerHeaderYOffset ?? playerHeaderYOffset))
         lyricsTopPadding = min(180, max(0, snapshot.lyricsTopPadding ?? lyricsTopPadding))
         lyricsBottomPadding = min(180, max(0, snapshot.lyricsBottomPadding ?? lyricsBottomPadding))
-    }
-
-    func setCustomAccentColor(_ color: Color) {
-        customAccentHex = Self.hexString(from: color)
+        animatedArtworkEnabled = snapshot.animatedArtworkEnabled ?? animatedArtworkEnabled
     }
 
     func setPlayerTextColor(_ color: Color) {
@@ -236,42 +226,6 @@ enum AppAppearance: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum AccentColorChoice: String, Codable, CaseIterable, Identifiable {
-    case red
-    case teal
-    case blue
-    case pink
-    case orange
-    case lavender
-    case mint
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .red: return "红色"
-        case .teal: return "青绿"
-        case .blue: return "海蓝"
-        case .pink: return "珊瑚"
-        case .orange: return "暖橙"
-        case .lavender: return "雾紫"
-        case .mint: return "薄荷"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .red: return Color(red: 0.92, green: 0.18, blue: 0.28)
-        case .teal: return Color(red: 0.12, green: 0.72, blue: 0.68)
-        case .blue: return Color(red: 0.20, green: 0.48, blue: 0.96)
-        case .pink: return Color(red: 0.93, green: 0.35, blue: 0.50)
-        case .orange: return Color(red: 0.96, green: 0.54, blue: 0.20)
-        case .lavender: return Color(red: 0.55, green: 0.44, blue: 0.92)
-        case .mint: return Color(red: 0.20, green: 0.76, blue: 0.54)
-        }
-    }
-}
-
 enum GridDensity: String, Codable, CaseIterable, Identifiable {
     case compact
     case comfortable
@@ -323,8 +277,6 @@ enum LibrarySort: String, Codable, CaseIterable, Identifiable {
 
 private enum Keys {
     static let appearance = "sylara.ios.appearance"
-    static let accentColor = "sylara.ios.accentColor"
-    static let customAccentHex = "sylara.ios.customAccentHex"
     static let launchAnimationDuration = "sylara.ios.launchAnimationDuration"
     static let showLaunchProgress = "sylara.ios.showLaunchProgress"
     static let defaultPlaybackMode = "sylara.ios.defaultPlaybackMode"
@@ -346,4 +298,5 @@ private enum Keys {
     static let playerHeaderYOffset = "sylara.ios.playerHeaderYOffset"
     static let lyricsTopPadding = "sylara.ios.lyricsTopPadding"
     static let lyricsBottomPadding = "sylara.ios.lyricsBottomPadding"
+    static let animatedArtworkEnabled = "sylara.ios.animatedArtworkEnabled"
 }

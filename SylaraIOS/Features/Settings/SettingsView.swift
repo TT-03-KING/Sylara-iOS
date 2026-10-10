@@ -16,11 +16,11 @@ struct SettingsView: View {
     var body: some View {
         Form {
             appearanceSection(settings: settings)
-            playerLayoutSection(settings: settings)
             playbackSection(settings: settings)
-            launchSection(settings: settings)
+            playerLayoutSection(settings: settings)
             lyricsSection(settings: settings)
             layoutSection(settings: settings)
+            launchSection(settings: settings)
             dataSection
             aboutSection
         }
@@ -100,6 +100,11 @@ struct SettingsView: View {
 
             Toggle("记住上次播放进度", isOn: $settings.resumePlayback)
 
+            Toggle("锁屏动态封面", isOn: $settings.animatedArtworkEnabled)
+                .onChange(of: settings.animatedArtworkEnabled) { _, _ in
+                    player.refreshNowPlaying()
+                }
+
             LabeledContent("当前队列") {
                 Text(player.queueTitle)
                     .foregroundStyle(.secondary)
@@ -164,6 +169,25 @@ struct SettingsView: View {
                 title: "译文字重",
                 selection: settings.translationFontWeight,
                 apply: { settings.translationFontWeight = $0 }
+            )
+
+            layoutSlider(
+                title: "歌词页顶部下移",
+                value: $settings.playerHeaderYOffset,
+                range: 0...80,
+                suffix: "pt"
+            )
+            layoutSlider(
+                title: "歌词上留白",
+                value: $settings.lyricsTopPadding,
+                range: 0...180,
+                suffix: "pt"
+            )
+            layoutSlider(
+                title: "歌词下留白",
+                value: $settings.lyricsBottomPadding,
+                range: 0...180,
+                suffix: "pt"
             )
         }
     }
@@ -307,24 +331,6 @@ struct SettingsView: View {
                     step: 100
                 )
             }
-            layoutSlider(
-                title: "歌词页顶部下移",
-                value: $settings.playerHeaderYOffset,
-                range: 0...80,
-                suffix: "pt"
-            )
-            layoutSlider(
-                title: "歌词上留白",
-                value: $settings.lyricsTopPadding,
-                range: 0...180,
-                suffix: "pt"
-            )
-            layoutSlider(
-                title: "歌词下留白",
-                value: $settings.lyricsBottomPadding,
-                range: 0...180,
-                suffix: "pt"
-            )
         }
     }
 

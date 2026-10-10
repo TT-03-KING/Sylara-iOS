@@ -266,6 +266,10 @@ final class AudioPlayerService {
         }
     }
 
+    func refreshNowPlaying() {
+        updateNowPlaying()
+    }
+
     func persistCurrentState() {
         persistPosition(force: true)
         if let song = currentSong {

@@ -22,6 +22,10 @@ enum AppDirectories {
         applicationSupport.appendingPathComponent("Logs", isDirectory: true)
     }
 
+    static var animatedArtworkDirectory: URL {
+        applicationSupport.appendingPathComponent("AnimatedArtwork", isDirectory: true)
+    }
+
     static var logFileURL: URL {
         logsDirectory.appendingPathComponent("Sylara.log")
     }
@@ -32,7 +36,8 @@ enum AppDirectories {
             musicDirectory,
             lyricsDirectory,
             transferDirectory,
-            logsDirectory
+            logsDirectory,
+            animatedArtworkDirectory
         ] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }

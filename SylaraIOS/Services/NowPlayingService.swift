@@ -15,6 +15,7 @@ final class NowPlayingService {
     private let commandCenter = MPRemoteCommandCenter.shared()
     private let infoCenter = MPNowPlayingInfoCenter.default()
     private var isConfigured = false
+    private var animatedArtworkCache: [UUID: Any] = [:]
     private lazy var lyricsLanguageOption = MPNowPlayingInfoLanguageOption(
         type: .legible,
         languageTag: Locale.current.language.languageCode?.identifier ?? "und",
@@ -112,6 +113,15 @@ final class NowPlayingService {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
                 image
             }
+            let animatedArtworkEnabled = UserDefaults.standard.object(
+                forKey: "sylara.ios.animatedArtworkEnabled"
+            ) as? Bool ?? true
+            if animatedArtworkEnabled {
+                if #available(iOS 26.0, *),
+                   let animatedArtwork = animatedArtwork(for: song, image: image) {
+                    info[MPNowPlayingInfoProperty1x1AnimatedArtwork] = animatedArtwork
+                }
+            }
         }
         infoCenter.nowPlayingInfo = info
     }
@@ -124,6 +134,37 @@ final class NowPlayingService {
     }
 
     func clear() {
+        animatedArtworkCache.removeAll()
         infoCenter.nowPlayingInfo = nil
+    }
+
+    @available(iOS 26.0, *)
+    private func animatedArtwork(for song: Song, image: UIImage) -> Any? {
+        if let cached = animatedArtworkCache[song.id] {
+            return cached
+        }
+        guard let cgImage = image.cgImage,
+              MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(
+                MPNowPlayingInfoProperty1x1AnimatedArtwork
+              ) else {
+            return nil
+        }
+        let artwork = MPMediaItemAnimatedArtwork(
+            artworkID: song.id.uuidString,
+            previewImageRequestHandler: { _, completion in
+                completion(image)
+            },
+            videoAssetFileURLRequestHandler: { _, completion in
+                Task {
+                    let url = await AnimatedArtworkService.shared.videoURL(
+                        for: song.id,
+                        image: cgImage
+                    )
+                    completion(url)
+                }
+            }
+        )
+        animatedArtworkCache[song.id] = artwork
+        return artwork
     }
 }
