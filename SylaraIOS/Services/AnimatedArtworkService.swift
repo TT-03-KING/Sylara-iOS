@@ -353,7 +353,7 @@ actor AnimatedArtworkService {
     }
 
     private nonisolated static func makeCoverLayer(
-        image: CGImage,
+        from image: CGImage,
         size: CGSize,
         coverRect: CGRect,
         topMaskHeight: CGFloat,
