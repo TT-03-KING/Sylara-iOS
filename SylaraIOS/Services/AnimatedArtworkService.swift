@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import CoreGraphics
 import Foundation
 import UIKit
@@ -106,6 +107,17 @@ actor AnimatedArtworkService {
             writer.add(input)
             guard writer.startWriting() else { return nil }
             writer.startSession(atSourceTime: .zero)
+            let colorContext = CIContext(options: nil)
+            let topColor = averageColor(
+                from: image,
+                topPortion: true,
+                context: colorContext
+            )
+            let bottomColor = averageColor(
+                from: image,
+                topPortion: false,
+                context: colorContext
+            )
 
             for frame in 0..<frameCount {
                 while !input.isReadyForMoreMediaData {
@@ -121,7 +133,9 @@ actor AnimatedArtworkService {
                     image,
                     into: pixelBuffer,
                     size: size,
-                    progress: Double(frame) / Double(max(frameCount - 1, 1))
+                    progress: Double(frame) / Double(max(frameCount - 1, 1)),
+                    topColor: topColor,
+                    bottomColor: bottomColor
                 )
                 let time = CMTime(
                     seconds: Double(frame) / Double(frameRate),
@@ -152,7 +166,9 @@ actor AnimatedArtworkService {
         _ image: CGImage,
         into pixelBuffer: CVPixelBuffer,
         size: CGSize,
-        progress: Double
+        progress: Double,
+        topColor: CGColor,
+        bottomColor: CGColor
     ) {
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
@@ -170,28 +186,84 @@ actor AnimatedArtworkService {
             return
         }
 
-        context.setFillColor(UIColor.black.cgColor)
-        context.fill(CGRect(origin: .zero, size: size))
+        context.setFillColor(topColor)
+        context.fill(
+            CGRect(x: 0, y: 0, width: size.width, height: size.height / 2)
+        )
+        context.setFillColor(bottomColor)
+        context.fill(
+            CGRect(x: 0, y: size.height / 2, width: size.width, height: size.height / 2)
+        )
+
+        let imageAspect = CGFloat(image.width) / max(CGFloat(image.height), 1)
+        let coverWidth = size.width
+        var coverHeight = coverWidth / max(imageAspect, 0.01)
+        if coverHeight > size.height {
+            coverHeight = size.height
+        }
         let wave = (sin(progress * .pi * 2 - .pi / 2) + 1) / 2
-        let zoom = 1.035 + wave * 0.045
-        let horizontal = sin(progress * .pi * 2) * 10
-        let vertical = sin(progress * .pi * 4) * 6
-        let aspectFillScale = max(
-            size.width / CGFloat(image.width),
-            size.height / CGFloat(image.height)
-        ) * zoom
-        let drawWidth = CGFloat(image.width) * aspectFillScale
-        let drawHeight = CGFloat(image.height) * aspectFillScale
-        let rect = CGRect(
-            x: (size.width - drawWidth) / 2 + horizontal,
-            y: (size.height - drawHeight) / 2 + vertical,
+        let zoom = 1.005 + wave * 0.018
+        let drawWidth = coverWidth * zoom
+        let drawHeight = coverHeight * zoom
+        let coverRect = CGRect(
+            x: (size.width - drawWidth) / 2,
+            y: (size.height - drawHeight) / 2,
             width: drawWidth,
             height: drawHeight
         )
         context.saveGState()
         context.translateBy(x: 0, y: size.height)
         context.scaleBy(x: 1, y: -1)
-        context.draw(image, in: rect)
+        context.clip(to: coverRect)
+        context.draw(image, in: coverRect)
         context.restoreGState()
+    }
+
+    private nonisolated static func averageColor(
+        from image: CGImage,
+        topPortion: Bool,
+        context: CIContext
+    ) -> CGColor {
+        let input = CIImage(cgImage: image)
+        let extent = input.extent
+        let sampleHeight = max(1, extent.height * 0.38)
+        let sampleY = topPortion
+            ? extent.maxY - sampleHeight
+            : extent.minY
+        let sample = CGRect(
+            x: extent.minX,
+            y: sampleY,
+            width: extent.width,
+            height: sampleHeight
+        )
+        guard let filter = CIFilter(
+            name: "CIAreaAverage",
+            parameters: [
+                kCIInputImageKey: input,
+                kCIInputExtentKey: CIVector(cgRect: sample)
+            ]
+        ),
+        let output = filter.outputImage else {
+            return UIColor.black.cgColor
+        }
+
+        var bitmap = [UInt8](repeating: 0, count: 4)
+        bitmap.withUnsafeMutableBytes { bytes in
+            guard let baseAddress = bytes.baseAddress else { return }
+            context.render(
+                output,
+                toBitmap: baseAddress,
+                rowBytes: 4,
+                bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                format: .RGBA8,
+                colorSpace: CGColorSpaceCreateDeviceRGB()
+            )
+        }
+        return CGColor(
+            red: CGFloat(bitmap[0]) / 255,
+            green: CGFloat(bitmap[1]) / 255,
+            blue: CGFloat(bitmap[2]) / 255,
+            alpha: 1
+        )
     }
 }
