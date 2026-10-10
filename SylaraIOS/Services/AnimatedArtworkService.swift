@@ -27,7 +27,7 @@ actor AnimatedArtworkService {
         }
 
         let task = Task.detached(priority: .utility) {
-            Self.generateVideo(from: image, destination: destination)
+            await Self.generateVideo(from: image, destination: destination)
         }
         generationTasks[songID] = task
         let url = await task.value
