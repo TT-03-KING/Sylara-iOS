@@ -165,6 +165,9 @@ actor AnimatedArtworkService {
     ) {
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+        let colorSpace = image.colorSpace.flatMap {
+            $0.model == .rgb ? $0 : nil
+        } ?? CGColorSpaceCreateDeviceRGB()
         guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer),
               let context = CGContext(
                 data: baseAddress,
@@ -172,7 +175,7 @@ actor AnimatedArtworkService {
                 height: Int(size.height),
                 bitsPerComponent: 8,
                 bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
-                space: CGColorSpaceCreateDeviceRGB(),
+                space: colorSpace,
                 bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue
                     | CGImageAlphaInfo.premultipliedFirst.rawValue
               ) else {
