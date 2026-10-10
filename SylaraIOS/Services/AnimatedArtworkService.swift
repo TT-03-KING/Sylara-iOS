@@ -3,50 +3,74 @@ import CoreGraphics
 import Foundation
 import UIKit
 
+enum AnimatedArtworkAspect: String {
+    case square = "1x1"
+    case tall = "3x4"
+
+    var videoSize: CGSize {
+        switch self {
+        case .square:
+            return CGSize(width: 720, height: 720)
+        case .tall:
+            return CGSize(width: 720, height: 960)
+        }
+    }
+}
+
 actor AnimatedArtworkService {
     static let shared = AnimatedArtworkService()
 
-    private var generatedURLs: [UUID: URL] = [:]
-    private var generationTasks: [UUID: Task<URL?, Never>] = [:]
+    private var generatedURLs: [String: URL] = [:]
+    private var generationTasks: [String: Task<URL?, Never>] = [:]
 
-    func videoURL(for songID: UUID, image: CGImage) async -> URL? {
-        if let cached = generatedURLs[songID],
+    func videoURL(
+        for songID: UUID,
+        image: CGImage,
+        aspect: AnimatedArtworkAspect
+    ) async -> URL? {
+        let key = "\(songID.uuidString)-\(aspect.rawValue)"
+        if let cached = generatedURLs[key],
            FileManager.default.fileExists(atPath: cached.path) {
             return cached
         }
 
         let destination = AppDirectories.animatedArtworkDirectory
-            .appendingPathComponent("\(songID.uuidString).mp4")
+            .appendingPathComponent("\(key).mp4")
         if FileManager.default.fileExists(atPath: destination.path) {
-            generatedURLs[songID] = destination
+            generatedURLs[key] = destination
             return destination
         }
 
-        if let task = generationTasks[songID] {
+        if let task = generationTasks[key] {
             return await task.value
         }
 
         let task = Task.detached(priority: .utility) {
-            await Self.generateVideo(from: image, destination: destination)
+            await Self.generateVideo(
+                from: image,
+                destination: destination,
+                size: aspect.videoSize
+            )
         }
-        generationTasks[songID] = task
+        generationTasks[key] = task
         let url = await task.value
-        generationTasks[songID] = nil
+        generationTasks[key] = nil
         if let url {
-            generatedURLs[songID] = url
+            generatedURLs[key] = url
         }
         return url
     }
 
     private nonisolated static func generateVideo(
         from image: CGImage,
-        destination: URL
+        destination: URL,
+        size: CGSize
     ) async -> URL? {
-        let size = CGSize(width: 720, height: 720)
         let frameRate: Int32 = 30
         let frameCount = 180
 
         do {
+            AppLog.log("Animated artwork generation started: \(destination.lastPathComponent)")
             try FileManager.default.createDirectory(
                 at: destination.deletingLastPathComponent(),
                 withIntermediateDirectories: true
@@ -115,6 +139,7 @@ actor AnimatedArtworkService {
                 }
             }
             guard writer.status == .completed else { return nil }
+            AppLog.log("Animated artwork generation completed: \(destination.lastPathComponent)")
             return destination
         } catch {
             AppLog.log("Animated artwork generation failed: \(error.localizedDescription)")
@@ -151,8 +176,12 @@ actor AnimatedArtworkService {
         let zoom = 1.035 + wave * 0.045
         let horizontal = sin(progress * .pi * 2) * 10
         let vertical = sin(progress * .pi * 4) * 6
-        let drawWidth = size.width * zoom
-        let drawHeight = size.height * zoom
+        let aspectFillScale = max(
+            size.width / CGFloat(image.width),
+            size.height / CGFloat(image.height)
+        ) * zoom
+        let drawWidth = CGFloat(image.width) * aspectFillScale
+        let drawHeight = CGFloat(image.height) * aspectFillScale
         let rect = CGRect(
             x: (size.width - drawWidth) / 2 + horizontal,
             y: (size.height - drawHeight) / 2 + vertical,

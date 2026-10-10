@@ -189,6 +189,9 @@ struct NowPlayingView: View {
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .transition(.opacity)
+        .onTapGesture {
+            togglePanel(.lyrics)
+        }
     }
 
     private var compactArtwork: some View {

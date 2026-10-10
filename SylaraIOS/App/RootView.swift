@@ -87,6 +87,8 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 player.persistCurrentState()
+            } else {
+                player.refreshPlaybackState()
             }
         }
     }

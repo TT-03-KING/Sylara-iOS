@@ -8,6 +8,7 @@ struct NowPlayingActions {
     var previous: () -> Void
     var seek: (TimeInterval) -> Void
     var togglePlayPause: () -> Void
+    var toggleFavorite: () -> Void
 }
 
 @MainActor
@@ -15,7 +16,8 @@ final class NowPlayingService {
     private let commandCenter = MPRemoteCommandCenter.shared()
     private let infoCenter = MPNowPlayingInfoCenter.default()
     private var isConfigured = false
-    private var animatedArtworkCache: [UUID: Any] = [:]
+    private var animatedArtworkCache: [String: Any] = [:]
+    private var loggedAnimatedArtworkSupport = false
     private lazy var lyricsLanguageOption = MPNowPlayingInfoLanguageOption(
         type: .legible,
         languageTag: Locale.current.language.languageCode?.identifier ?? "und",
@@ -43,6 +45,7 @@ final class NowPlayingService {
         commandCenter.nextTrackCommand.isEnabled = true
         commandCenter.previousTrackCommand.isEnabled = true
         commandCenter.changePlaybackPositionCommand.isEnabled = true
+        commandCenter.likeCommand.isEnabled = true
 
         commandCenter.playCommand.addTarget { _ in
             Task { @MainActor in actions.play() }
@@ -69,6 +72,10 @@ final class NowPlayingService {
                 return .commandFailed
             }
             Task { @MainActor in actions.seek(event.positionTime) }
+            return .success
+        }
+        commandCenter.likeCommand.addTarget { _ in
+            Task { @MainActor in actions.toggleFavorite() }
             return .success
         }
     }
@@ -117,9 +124,28 @@ final class NowPlayingService {
                 forKey: "sylara.ios.animatedArtworkEnabled"
             ) as? Bool ?? true
             if animatedArtworkEnabled {
-                if #available(iOS 26.0, *),
-                   let animatedArtwork = animatedArtwork(for: song, image: image) {
-                    info[MPNowPlayingInfoProperty1x1AnimatedArtwork] = animatedArtwork
+                if #available(iOS 26.0, *) {
+                    let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+                    if !loggedAnimatedArtworkSupport {
+                        loggedAnimatedArtworkSupport = true
+                        AppLog.log("Animated artwork supported keys: \(supportedKeys)")
+                    }
+                    if supportedKeys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork),
+                       let squareArtwork = animatedArtwork(
+                        for: song,
+                        image: image,
+                        aspect: .square
+                       ) {
+                        info[MPNowPlayingInfoProperty1x1AnimatedArtwork] = squareArtwork
+                    }
+                    if supportedKeys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork),
+                       let tallArtwork = animatedArtwork(
+                        for: song,
+                        image: image,
+                        aspect: .tall
+                       ) {
+                        info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = tallArtwork
+                    }
                 }
             }
         }
@@ -139,32 +165,68 @@ final class NowPlayingService {
     }
 
     @available(iOS 26.0, *)
-    private func animatedArtwork(for song: Song, image: UIImage) -> Any? {
-        if let cached = animatedArtworkCache[song.id] {
+    private func animatedArtwork(
+        for song: Song,
+        image: UIImage,
+        aspect: AnimatedArtworkAspect
+    ) -> Any? {
+        let cacheKey = "\(song.id.uuidString)-\(aspect.rawValue)"
+        if let cached = animatedArtworkCache[cacheKey] {
             return cached
         }
-        guard let cgImage = image.cgImage,
-              MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(
-                MPNowPlayingInfoProperty1x1AnimatedArtwork
-              ) else {
+        guard let cgImage = image.cgImage else {
             return nil
         }
         let artwork = MPMediaItemAnimatedArtwork(
-            artworkID: song.id.uuidString,
-            previewImageRequestHandler: { _, completion in
-                completion(image)
+            artworkID: cacheKey,
+            previewImageRequestHandler: { size, completion in
+                completion(renderedAnimatedArtworkPreview(image, size: size))
             },
             videoAssetFileURLRequestHandler: { _, completion in
                 Task {
                     let url = await AnimatedArtworkService.shared.videoURL(
                         for: song.id,
-                        image: cgImage
+                        image: cgImage,
+                        aspect: aspect
                     )
                     completion(url)
                 }
             }
         )
-        animatedArtworkCache[song.id] = artwork
+        animatedArtworkCache[cacheKey] = artwork
+        Task {
+            _ = await AnimatedArtworkService.shared.videoURL(
+                for: song.id,
+                image: cgImage,
+                aspect: aspect
+            )
+        }
+        AppLog.log("Animated artwork configured: \(cacheKey)")
         return artwork
+    }
+}
+
+private func renderedAnimatedArtworkPreview(_ image: UIImage, size: CGSize) -> UIImage {
+    guard size.width > 0, size.height > 0 else { return image }
+    let format = UIGraphicsImageRendererFormat.default()
+    format.scale = 1
+    format.opaque = true
+    return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+        let scale = max(
+            size.width / max(image.size.width, 1),
+            size.height / max(image.size.height, 1)
+        )
+        let drawSize = CGSize(
+            width: image.size.width * scale,
+            height: image.size.height * scale
+        )
+        image.draw(
+            in: CGRect(
+                x: (size.width - drawSize.width) / 2,
+                y: (size.height - drawSize.height) / 2,
+                width: drawSize.width,
+                height: drawSize.height
+            )
+        )
     }
 }

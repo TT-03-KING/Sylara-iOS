@@ -22,43 +22,62 @@ struct LyricsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(32)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical) {
-                        LazyVStack(spacing: 18) {
-                            ForEach(
-                                Array(player.lyricsDocument.lines.enumerated()),
-                                id: \.element.id
-                            ) { index, line in
-                                LyricLineView(
-                                    line: line,
-                                    isCurrent: player.currentLyricIndex == index,
-                                    isPast: (player.currentLyricIndex ?? -1) > index,
-                                    showTranslation: settings.showTranslation
+                GeometryReader { geometry in
+                    let topPadding = CGFloat(settings.lyricsTopPadding)
+                    let bottomPadding = CGFloat(settings.lyricsBottomPadding)
+                    let visibleHeight = max(
+                        120,
+                        geometry.size.height - topPadding - bottomPadding
+                    )
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical) {
+                            LazyVStack(spacing: 18) {
+                                ForEach(
+                                    Array(player.lyricsDocument.lines.enumerated()),
+                                    id: \.element.id
+                                ) { index, line in
+                                    LyricLineView(
+                                        line: line,
+                                        isCurrent: player.currentLyricIndex == index,
+                                        isPast: (player.currentLyricIndex ?? -1) > index,
+                                        showTranslation: settings.showTranslation
+                                    )
+                                    .id(line.id)
+                                }
+                            }
+                            .padding(.horizontal, 20)
+                        }
+                        .scrollIndicators(.hidden)
+                        .onChange(of: player.currentLyricIndex) { _, index in
+                            guard let index,
+                                  player.lyricsDocument.lines.indices.contains(index) else {
+                                return
+                            }
+                            withAnimation(.easeInOut(duration: 0.34)) {
+                                proxy.scrollTo(
+                                    player.lyricsDocument.lines[index].id,
+                                    anchor: .center
                                 )
-                                .id(line.id)
                             }
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.top, CGFloat(settings.lyricsTopPadding))
-                        .padding(.bottom, CGFloat(settings.lyricsBottomPadding))
-                    }
-                    .scrollIndicators(.hidden)
-                    .onChange(of: player.currentLyricIndex) { _, index in
-                        guard let index,
-                              player.lyricsDocument.lines.indices.contains(index) else {
-                            return
-                        }
-                        withAnimation(.easeInOut(duration: 0.34)) {
-                            proxy.scrollTo(player.lyricsDocument.lines[index].id, anchor: .center)
+                        .onAppear {
+                            guard let index = player.currentLyricIndex,
+                                  player.lyricsDocument.lines.indices.contains(index) else {
+                                return
+                            }
+                            proxy.scrollTo(
+                                player.lyricsDocument.lines[index].id,
+                                anchor: .center
+                            )
                         }
                     }
-                    .onAppear {
-                        guard let index = player.currentLyricIndex,
-                              player.lyricsDocument.lines.indices.contains(index) else {
-                            return
-                        }
-                        proxy.scrollTo(player.lyricsDocument.lines[index].id, anchor: .center)
-                    }
+                    .frame(width: geometry.size.width, height: visibleHeight)
+                    .padding(.top, topPadding)
+                    .frame(
+                        width: geometry.size.width,
+                        height: geometry.size.height,
+                        alignment: .top
+                    )
                 }
             }
         }

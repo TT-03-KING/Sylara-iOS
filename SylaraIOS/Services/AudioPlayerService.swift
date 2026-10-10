@@ -33,6 +33,7 @@ final class AudioPlayerService {
     @ObservationIgnored private let systemPlayer = MPMusicPlayerController.applicationQueuePlayer
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var itemStatusObservation: NSKeyValueObservation?
+    @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
     @ObservationIgnored private var systemTimer: Timer?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var lastPersistedSecond = -1
@@ -68,6 +69,16 @@ final class AudioPlayerService {
 
     var hasCurrentSong: Bool {
         currentSong != nil
+    }
+
+    var nextQueueSong: Song? {
+        guard queue.count > 1, let currentIndex else { return nil }
+        return queue[(currentIndex + 1) % queue.count]
+    }
+
+    var previousQueueSong: Song? {
+        guard queue.count > 1, let currentIndex else { return nil }
+        return queue[(currentIndex - 1 + queue.count) % queue.count]
     }
 
     func play(song: Song, in songs: [Song], title: String) {
@@ -270,6 +281,29 @@ final class AudioPlayerService {
         updateNowPlaying()
     }
 
+    func refreshPlaybackState() {
+        switch backend {
+        case .avPlayer:
+            isPlaying = avPlayer?.timeControlStatus == .playing
+        case .systemPlayer:
+            isPlaying = systemPlayer.playbackState == .playing
+        case .none:
+            break
+        }
+        if isPlaying {
+            syncPlaybackAnchor()
+        } else {
+            playbackAnchorDate = nil
+        }
+        updateNowPlaying()
+    }
+
+    func toggleCurrentFavorite() {
+        guard let song = currentSong else { return }
+        library.toggleFavorite(song)
+        updateNowPlaying()
+    }
+
     func persistCurrentState() {
         persistPosition(force: true)
         if let song = currentSong {
@@ -379,6 +413,22 @@ final class AudioPlayerService {
             }
         }
         let player = AVPlayer(playerItem: item)
+        timeControlObservation = player.observe(
+            \.timeControlStatus,
+            options: [.initial, .new]
+        ) { [weak self] player, _ in
+            Task { @MainActor in
+                let playing = player.timeControlStatus == .playing
+                guard self?.isPlaying != playing else { return }
+                self?.isPlaying = playing
+                if playing {
+                    self?.syncPlaybackAnchor()
+                } else {
+                    self?.playbackAnchorDate = nil
+                }
+                self?.updateNowPlaying()
+            }
+        }
         player.actionAtItemEnd = .pause
         avPlayer = player
         backend = .avPlayer
@@ -464,6 +514,8 @@ final class AudioPlayerService {
     private func teardownCurrentBackend() {
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
+        timeControlObservation?.invalidate()
+        timeControlObservation = nil
         if let timeObserver, let avPlayer {
             avPlayer.removeTimeObserver(timeObserver)
             self.timeObserver = nil
@@ -804,7 +856,8 @@ final class AudioPlayerService {
                 next: { [weak self] in self?.next() },
                 previous: { [weak self] in self?.previous() },
                 seek: { [weak self] time in self?.seek(to: time) },
-                togglePlayPause: { [weak self] in self?.togglePlayPause() }
+                togglePlayPause: { [weak self] in self?.togglePlayPause() },
+                toggleFavorite: { [weak self] in self?.toggleCurrentFavorite() }
             )
         )
     }
