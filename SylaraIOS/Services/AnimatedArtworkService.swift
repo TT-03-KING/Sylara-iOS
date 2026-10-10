@@ -32,13 +32,13 @@ actor AnimatedArtworkService {
     ) async -> URL? {
         let key = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)"
         if let cached = generatedURLs[key],
-           isUsableVideoFile(cached) {
+           Self.isUsableVideoFile(cached) {
             return cached
         }
 
         let destination = AppDirectories.animatedArtworkDirectory
             .appendingPathComponent("\(key).mp4")
-        if isUsableVideoFile(destination) {
+        if Self.isUsableVideoFile(destination) {
             generatedURLs[key] = destination
             return destination
         }
