@@ -313,6 +313,18 @@ struct SettingsView: View {
                 range: 0...80,
                 suffix: "pt"
             )
+            layoutSlider(
+                title: "歌词上留白",
+                value: $settings.lyricsTopPadding,
+                range: 0...180,
+                suffix: "pt"
+            )
+            layoutSlider(
+                title: "歌词下留白",
+                value: $settings.lyricsBottomPadding,
+                range: 0...180,
+                suffix: "pt"
+            )
         }
     }
 

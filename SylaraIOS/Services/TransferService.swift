@@ -51,6 +51,8 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var playerTextColorHex: String?
     var playerTextWeight: Int?
     var playerHeaderYOffset: Double?
+    var lyricsTopPadding: Double?
+    var lyricsBottomPadding: Double?
 }
 
 struct SettingsTransferEnvelope: Codable {

@@ -7,27 +7,25 @@ struct MiniPlayerView: View {
     var body: some View {
         if let song = player.currentSong {
             HStack(spacing: 9) {
-                Button(action: openPlayer) {
-                    HStack(spacing: 9) {
-                        ArtworkView(song: song, cornerRadius: 10)
-                            .frame(width: 42, height: 42)
+                HStack(spacing: 9) {
+                    ArtworkView(song: song, cornerRadius: 10)
+                        .frame(width: 42, height: 42)
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(currentLyricText ?? "暂无歌词")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.primary.opacity(0.86))
-                                .lineLimit(1)
-                            Text("\(song.title) · \(song.displayArtist)")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-
-                        Spacer(minLength: 6)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(currentLyricText ?? "暂无歌词")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.86))
+                            .lineLimit(1)
+                        Text("\(song.title) · \(song.displayArtist)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    .contentShape(Rectangle())
+
+                    Spacer(minLength: 6)
                 }
-                .buttonStyle(.plain)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: openPlayer)
 
                 Button {
                     player.togglePlayPause()
@@ -43,7 +41,7 @@ struct MiniPlayerView: View {
             .glassPanel(cornerRadius: 15)
             .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
             .contentShape(Rectangle())
-            .simultaneousGesture(
+            .gesture(
                 DragGesture(minimumDistance: 24)
                     .onEnded { value in
                         let horizontal = value.translation.width

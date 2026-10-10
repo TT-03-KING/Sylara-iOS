@@ -72,6 +72,12 @@ final class AppSettings {
     var playerHeaderYOffset: Double {
         didSet { defaults.set(playerHeaderYOffset, forKey: Keys.playerHeaderYOffset) }
     }
+    var lyricsTopPadding: Double {
+        didSet { defaults.set(lyricsTopPadding, forKey: Keys.lyricsTopPadding) }
+    }
+    var lyricsBottomPadding: Double {
+        didSet { defaults.set(lyricsBottomPadding, forKey: Keys.lyricsBottomPadding) }
+    }
 
     var tintColor: Color {
         Color(red: 0.92, green: 0.18, blue: 0.28)
@@ -106,7 +112,9 @@ final class AppSettings {
         miniPlayerHorizontalInset = defaults.object(forKey: Keys.miniPlayerHorizontalInset) as? Double ?? 14
         playerTextColorHex = defaults.string(forKey: Keys.playerTextColorHex) ?? "#FFFFFF"
         playerTextWeight = defaults.object(forKey: Keys.playerTextWeight) as? Int ?? 700
-        playerHeaderYOffset = defaults.object(forKey: Keys.playerHeaderYOffset) as? Double ?? 0
+        playerHeaderYOffset = defaults.object(forKey: Keys.playerHeaderYOffset) as? Double ?? 16
+        lyricsTopPadding = defaults.object(forKey: Keys.lyricsTopPadding) as? Double ?? 48
+        lyricsBottomPadding = defaults.object(forKey: Keys.lyricsBottomPadding) as? Double ?? 48
     }
 
     func snapshot() -> AppSettingsSnapshot {
@@ -132,7 +140,9 @@ final class AppSettings {
             miniPlayerHorizontalInset: miniPlayerHorizontalInset,
             playerTextColorHex: playerTextColorHex,
             playerTextWeight: playerTextWeight,
-            playerHeaderYOffset: playerHeaderYOffset
+            playerHeaderYOffset: playerHeaderYOffset,
+            lyricsTopPadding: lyricsTopPadding,
+            lyricsBottomPadding: lyricsBottomPadding
         )
     }
 
@@ -159,6 +169,8 @@ final class AppSettings {
         playerTextColorHex = snapshot.playerTextColorHex ?? playerTextColorHex
         playerTextWeight = min(900, max(300, snapshot.playerTextWeight ?? playerTextWeight))
         playerHeaderYOffset = min(80, max(0, snapshot.playerHeaderYOffset ?? playerHeaderYOffset))
+        lyricsTopPadding = min(180, max(0, snapshot.lyricsTopPadding ?? lyricsTopPadding))
+        lyricsBottomPadding = min(180, max(0, snapshot.lyricsBottomPadding ?? lyricsBottomPadding))
     }
 
     func setCustomAccentColor(_ color: Color) {
@@ -332,4 +344,6 @@ private enum Keys {
     static let playerTextColorHex = "sylara.ios.playerTextColorHex"
     static let playerTextWeight = "sylara.ios.playerTextWeight"
     static let playerHeaderYOffset = "sylara.ios.playerHeaderYOffset"
+    static let lyricsTopPadding = "sylara.ios.lyricsTopPadding"
+    static let lyricsBottomPadding = "sylara.ios.lyricsBottomPadding"
 }

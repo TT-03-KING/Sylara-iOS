@@ -39,7 +39,8 @@ struct LyricsView: View {
                             }
                         }
                         .padding(.horizontal, 20)
-                        .padding(.vertical, 48)
+                        .padding(.top, CGFloat(settings.lyricsTopPadding))
+                        .padding(.bottom, CGFloat(settings.lyricsBottomPadding))
                     }
                     .scrollIndicators(.hidden)
                     .onChange(of: player.currentLyricIndex) { _, index in
