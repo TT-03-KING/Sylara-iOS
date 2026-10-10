@@ -172,7 +172,7 @@ final class NowPlayingService {
         image: UIImage,
         aspect: AnimatedArtworkAspect
     ) -> Any? {
-        let cacheKey = "\(song.id.uuidString)-\(aspect.rawValue)-\(song.artworkCacheKey)"
+        let cacheKey = "\(song.id.uuidString)-\(aspect.rawValue)-\(song.artworkCacheKey)-\(AnimatedArtworkAspect.rendererVersion)"
         if let cached = animatedArtworkCache[cacheKey] {
             return cached
         }

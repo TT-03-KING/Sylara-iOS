@@ -1,4 +1,5 @@
 import Foundation
+import MediaPlayer
 import Observation
 import SwiftData
 
@@ -465,7 +466,8 @@ final class LibraryStore {
 
     private func prewarmAnimatedArtwork(for songs: [Song]) {
         let uniqueSongs = Song.uniqueList(songs)
-        guard !uniqueSongs.isEmpty else { return }
+        let aspects = supportedAnimatedArtworkAspects
+        guard !uniqueSongs.isEmpty, !aspects.isEmpty else { return }
         Task { @MainActor in
             for song in uniqueSongs {
                 guard let image = ArtworkImageCache.shared.image(for: song),
@@ -473,22 +475,44 @@ final class LibraryStore {
                     continue
                 }
                 let artworkKey = song.artworkCacheKey
-                async let squareURL = AnimatedArtworkService.shared.videoURL(
-                    for: song.id,
-                    artworkKey: artworkKey,
-                    image: cgImage,
-                    aspect: .square
-                )
-                async let tallURL = AnimatedArtworkService.shared.videoURL(
-                    for: song.id,
-                    artworkKey: artworkKey,
-                    image: cgImage,
-                    aspect: .tall
-                )
-                _ = await (squareURL, tallURL)
+                if aspects.contains(.square), aspects.contains(.tall) {
+                    async let squareURL = AnimatedArtworkService.shared.videoURL(
+                        for: song.id,
+                        artworkKey: artworkKey,
+                        image: cgImage,
+                        aspect: .square
+                    )
+                    async let tallURL = AnimatedArtworkService.shared.videoURL(
+                        for: song.id,
+                        artworkKey: artworkKey,
+                        image: cgImage,
+                        aspect: .tall
+                    )
+                    _ = await (squareURL, tallURL)
+                } else if let aspect = aspects.first {
+                    _ = await AnimatedArtworkService.shared.videoURL(
+                        for: song.id,
+                        artworkKey: artworkKey,
+                        image: cgImage,
+                        aspect: aspect
+                    )
+                }
                 await Task.yield()
             }
         }
+    }
+
+    private var supportedAnimatedArtworkAspects: [AnimatedArtworkAspect] {
+        guard #available(iOS 26.0, *) else { return [] }
+        let keys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+        var aspects: [AnimatedArtworkAspect] = []
+        if keys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork) {
+            aspects.append(.square)
+        }
+        if keys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork) {
+            aspects.append(.tall)
+        }
+        return aspects
     }
 
     func removeSongs(_ songs: [Song], from playlist: Playlist) {

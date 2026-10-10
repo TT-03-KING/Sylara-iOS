@@ -8,6 +8,8 @@ enum AnimatedArtworkAspect: String {
     case square = "1x1"
     case tall = "3x4"
 
+    static let rendererVersion = "v2"
+
     var videoSize: CGSize {
         switch self {
         case .square:
@@ -30,7 +32,7 @@ actor AnimatedArtworkService {
         image: CGImage,
         aspect: AnimatedArtworkAspect
     ) async -> URL? {
-        let key = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)"
+        let key = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion)"
         if let cached = generatedURLs[key],
            Self.isUsableVideoFile(cached) {
             return cached
@@ -104,7 +106,7 @@ actor AnimatedArtworkService {
             let adaptor = AVAssetWriterInputPixelBufferAdaptor(
                 assetWriterInput: input,
                 sourcePixelBufferAttributes: [
-                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB,
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                     kCVPixelBufferWidthKey as String: Int(size.width),
                     kCVPixelBufferHeightKey as String: Int(size.height)
                 ]
@@ -116,6 +118,9 @@ actor AnimatedArtworkService {
             guard let frameImage = makeStaticFrame(from: image, size: size) else {
                 return nil
             }
+            let renderContext = CIContext(options: [.useSoftwareRenderer: false])
+            let videoColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+                ?? CGColorSpaceCreateDeviceRGB()
             guard let pool = adaptor.pixelBufferPool else { return nil }
             var pixelBuffer: CVPixelBuffer?
             guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer) == kCVReturnSuccess,
@@ -125,7 +130,9 @@ actor AnimatedArtworkService {
             drawFrame(
                 frameImage,
                 into: pixelBuffer,
-                size: size
+                size: size,
+                context: renderContext,
+                colorSpace: videoColorSpace
             )
 
             for frame in 0..<frameCount {
@@ -161,32 +168,16 @@ actor AnimatedArtworkService {
     private nonisolated static func drawFrame(
         _ image: CGImage,
         into pixelBuffer: CVPixelBuffer,
-        size: CGSize
+        size: CGSize,
+        context: CIContext,
+        colorSpace: CGColorSpace
     ) {
-        CVPixelBufferLockBaseAddress(pixelBuffer, [])
-        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
-        let colorSpace = image.colorSpace.flatMap {
-            $0.model == .rgb ? $0 : nil
-        } ?? CGColorSpaceCreateDeviceRGB()
-        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer),
-              let context = CGContext(
-                data: baseAddress,
-                width: Int(size.width),
-                height: Int(size.height),
-                bitsPerComponent: 8,
-                bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
-                space: colorSpace,
-                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue
-                    | CGImageAlphaInfo.premultipliedFirst.rawValue
-              ) else {
-            return
-        }
-
-        context.saveGState()
-        context.translateBy(x: 0, y: size.height)
-        context.scaleBy(x: 1, y: -1)
-        context.draw(image, in: CGRect(origin: .zero, size: size))
-        context.restoreGState()
+        context.render(
+            CIImage(cgImage: image),
+            to: pixelBuffer,
+            bounds: CGRect(origin: .zero, size: size),
+            colorSpace: colorSpace
+        )
     }
 
     private nonisolated static func makeStaticFrame(
