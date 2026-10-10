@@ -117,18 +117,23 @@ extension Song {
 private extension Data {
     var stableHash: String {
         var hash: UInt64 = 14_695_981_039_346_656_037
-        let count = UInt64(self.count)
-        for value in count.words {
+        for value in UInt64(count).words {
             hash ^= UInt64(value)
             hash &*= 1_099_511_628_211
         }
-        for byte in prefix(64) {
-            hash ^= UInt64(byte)
-            hash &*= 1_099_511_628_211
-        }
-        for byte in suffix(64) {
-            hash ^= UInt64(byte)
-            hash &*= 1_099_511_628_211
+        let lastSampleStart = max(0, count - 64)
+        let sampleStarts = Set([
+            0,
+            max(0, (count - 64) / 3),
+            max(0, (count - 64) * 2 / 3),
+            lastSampleStart
+        ])
+        for start in sampleStarts.sorted() {
+            let end = min(count, start + 64)
+            for byte in self[start..<end] {
+                hash ^= UInt64(byte)
+                hash &*= 1_099_511_628_211
+            }
         }
         return String(hash, radix: 16)
     }
