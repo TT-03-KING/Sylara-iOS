@@ -157,6 +157,8 @@ struct NowPlayingView: View {
                         ?? fallback
                     let bottomColor = ArtworkImageCache.shared.bottomEdgeColor(for: song)
                         ?? fallback
+                    let topMaskColor = darkened(topColor, factor: 0.58)
+                    let bottomMaskColor = darkened(bottomColor, factor: 0.42)
 
                     Color(uiColor: topColor).opacity(0.34)
                     if let image = ArtworkImageCache.shared.blurredImage(for: song) {
@@ -165,15 +167,15 @@ struct NowPlayingView: View {
                             .scaledToFill()
                             .frame(width: geometry.size.width, height: geometry.size.height)
                             .opacity(0.92)
-                            .overlay(Color.black.opacity(0.18))
+                            .overlay(Color(uiColor: bottomMaskColor).opacity(0.30))
                             .clipped()
                     }
 
                     LinearGradient(
                         gradient: Gradient(stops: [
-                            .init(color: Color(uiColor: topColor).opacity(0.78), location: 0),
-                            .init(color: Color(uiColor: topColor).opacity(0.42), location: 0.14),
-                            .init(color: Color(uiColor: topColor).opacity(0), location: 0.38)
+                            .init(color: Color(uiColor: topMaskColor).opacity(0.82), location: 0),
+                            .init(color: Color(uiColor: topMaskColor).opacity(0.48), location: 0.14),
+                            .init(color: Color(uiColor: topMaskColor).opacity(0), location: 0.38)
                         ]),
                         startPoint: .top,
                         endPoint: .bottom
@@ -183,9 +185,9 @@ struct NowPlayingView: View {
                         gradient: Gradient(stops: [
                             .init(color: .clear, location: 0),
                             .init(color: .clear, location: 0.50),
-                            .init(color: Color.black.opacity(0.34), location: 0.70),
-                            .init(color: Color(uiColor: bottomColor).opacity(0.72), location: 0.88),
-                            .init(color: Color.black.opacity(0.82), location: 1)
+                            .init(color: Color(uiColor: bottomMaskColor).opacity(0.36), location: 0.70),
+                            .init(color: Color(uiColor: bottomMaskColor).opacity(0.68), location: 0.88),
+                            .init(color: Color(uiColor: bottomMaskColor).opacity(0.88), location: 1)
                         ]),
                         startPoint: .top,
                         endPoint: .bottom
@@ -428,6 +430,22 @@ struct NowPlayingView: View {
         let safeCurrent = current.isFinite ? min(max(0, current), safeDuration) : 0
         let total = Int(max(0, safeDuration - safeCurrent).rounded())
         return String(format: "-%d:%02d", total / 60, total % 60)
+    }
+
+    private func darkened(_ color: UIColor, factor: CGFloat) -> UIColor {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
+            return .black
+        }
+        return UIColor(
+            red: red * factor,
+            green: green * factor,
+            blue: blue * factor,
+            alpha: 1
+        )
     }
 }
 

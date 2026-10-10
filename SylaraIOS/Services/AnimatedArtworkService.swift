@@ -8,7 +8,7 @@ enum AnimatedArtworkAspect: String {
     case square = "1x1"
     case tall = "3x4"
 
-    static let rendererVersion = "v4"
+    static let rendererVersion = "v5"
 
     var videoSize: CGSize {
         switch self {
@@ -204,6 +204,14 @@ actor AnimatedArtworkService {
         let bottomMaskHeight = bottomHeight > 0
             ? coverRect.height * 0.12
             : 0
+        let topMaskColor = darkened(
+            edgeColor(from: image, topPortion: true),
+            factor: 0.52
+        )
+        let bottomMaskColor = darkened(
+            edgeColor(from: image, topPortion: false),
+            factor: 0.42
+        )
 
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
@@ -221,6 +229,8 @@ actor AnimatedArtworkService {
             background: background,
             topMaskHeight: topMaskHeight,
             bottomMaskHeight: bottomMaskHeight,
+            topMaskColor: topMaskColor,
+            bottomMaskColor: bottomMaskColor,
             size: size,
             format: format
         )
@@ -298,6 +308,8 @@ actor AnimatedArtworkService {
         background: UIImage?,
         topMaskHeight: CGFloat,
         bottomMaskHeight: CGFloat,
+        topMaskColor: UIColor,
+        bottomMaskColor: UIColor,
         size: CGSize,
         format: UIGraphicsImageRendererFormat
     ) -> CGImage? {
@@ -322,15 +334,15 @@ actor AnimatedArtworkService {
                 1
             ]
             let colors = [
-                UIColor.black.withAlphaComponent(0.56).cgColor,
-                UIColor.black.withAlphaComponent(0.56).cgColor,
-                UIColor.black.withAlphaComponent(0.42).cgColor,
-                UIColor.black.withAlphaComponent(0.18).cgColor,
-                UIColor.black.withAlphaComponent(0).cgColor,
-                UIColor.black.withAlphaComponent(0).cgColor,
-                UIColor.black.withAlphaComponent(0.18).cgColor,
-                UIColor.black.withAlphaComponent(0.42).cgColor,
-                UIColor.black.withAlphaComponent(0.58).cgColor
+                topMaskColor.withAlphaComponent(0.76).cgColor,
+                topMaskColor.withAlphaComponent(0.70).cgColor,
+                topMaskColor.withAlphaComponent(0.46).cgColor,
+                topMaskColor.withAlphaComponent(0.16).cgColor,
+                topMaskColor.withAlphaComponent(0).cgColor,
+                bottomMaskColor.withAlphaComponent(0).cgColor,
+                bottomMaskColor.withAlphaComponent(0.24).cgColor,
+                bottomMaskColor.withAlphaComponent(0.54).cgColor,
+                bottomMaskColor.withAlphaComponent(0.80).cgColor
             ]
             if let gradient = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
@@ -345,6 +357,72 @@ actor AnimatedArtworkService {
                 )
             }
         }.cgImage
+    }
+
+    private nonisolated static func edgeColor(
+        from image: CGImage,
+        topPortion: Bool
+    ) -> UIColor {
+        let input = CIImage(cgImage: image)
+        let extent = input.extent
+        let sampleHeight = max(1, extent.height * 0.12)
+        let sampleY = topPortion
+            ? extent.maxY - sampleHeight
+            : extent.minY
+        let sampleRect = CGRect(
+            x: extent.minX,
+            y: sampleY,
+            width: extent.width,
+            height: sampleHeight
+        )
+        guard let filter = CIFilter(
+            name: "CIAreaAverage",
+            parameters: [
+                kCIInputImageKey: input,
+                kCIInputExtentKey: CIVector(cgRect: sampleRect)
+            ]
+        ),
+        let output = filter.outputImage else {
+            return .black
+        }
+
+        var bitmap = [UInt8](repeating: 0, count: 4)
+        bitmap.withUnsafeMutableBytes { bytes in
+            guard let baseAddress = bytes.baseAddress else { return }
+            CIContext(options: nil).render(
+                output,
+                toBitmap: baseAddress,
+                rowBytes: 4,
+                bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                format: .RGBA8,
+                colorSpace: CGColorSpaceCreateDeviceRGB()
+            )
+        }
+        return UIColor(
+            red: CGFloat(bitmap[0]) / 255,
+            green: CGFloat(bitmap[1]) / 255,
+            blue: CGFloat(bitmap[2]) / 255,
+            alpha: 1
+        )
+    }
+
+    private nonisolated static func darkened(
+        _ color: UIColor,
+        factor: CGFloat
+    ) -> UIColor {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
+            return .black
+        }
+        return UIColor(
+            red: red * factor,
+            green: green * factor,
+            blue: blue * factor,
+            alpha: 1
+        )
     }
 
     private nonisolated static func isUsableVideoFile(_ url: URL) -> Bool {
