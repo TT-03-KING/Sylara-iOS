@@ -14,6 +14,7 @@ struct ImportedSongCandidate {
     var source: SongSource
     var mediaLibraryID: String?
     var isUnavailable: Bool
+    var modifiedAt: Date?
 }
 
 enum FileImportService {
@@ -74,6 +75,8 @@ enum FileImportService {
         let fallbackTitle = sourceURL.deletingPathExtension().lastPathComponent
         let artworkData = metadata.artworkData.flatMap(compressArtwork)
         let sidecarLyrics = sidecarLyrics(for: sourceURL)
+        let modifiedAt = fileModificationDate(of: sourceURL)
+            ?? fileModificationDate(of: destinationURL)
 
         let candidate = ImportedSongCandidate(
             title: metadata.title?.nonEmpty ?? fallbackTitle,
@@ -85,7 +88,8 @@ enum FileImportService {
             embeddedLyrics: metadata.lyrics ?? sidecarLyrics,
             source: .imported,
             mediaLibraryID: nil,
-            isUnavailable: false
+            isUnavailable: false,
+            modifiedAt: modifiedAt
         )
         keepImportedFile = true
         return candidate
@@ -199,19 +203,12 @@ enum FileImportService {
     }
 
     private static func stringValue(for item: AVMetadataItem) async -> String? {
-        let loaded = try? await item.load(.stringValue)
-        let isUsable = loaded.map { !$0.isEmpty && !$0.contains("\u{FFFD}") } ?? false
-        var candidates: [String] = []
-        if isUsable, let value = loaded {
-            candidates.append(value)
-        }
-        if let data = try? await item.load(.dataValue),
-           !data.isEmpty,
-           let decoded = TextDecoding.decode(data) {
-            candidates.append(decoded)
-        }
-        guard !candidates.isEmpty else { return nil }
-        return TextDecoding.best(of: candidates)
+        let stringValue = try? await item.load(.stringValue)
+        let dataValue = try? await item.load(.dataValue)
+        return TextDecoding.bestField(
+            stringValue: stringValue,
+            data: dataValue
+        )?.text
     }
 
     private static func decodeTextData(_ data: Data) -> String? {
@@ -258,14 +255,87 @@ enum FileImportService {
         in items: [AVMetadataItem],
         matching identifiers: Set<AVMetadataIdentifier>
     ) async -> String? {
+        var best: String?
+        var bestQuality = -Double.infinity
+
         for item in items {
             guard let identifier = item.identifier,
                   identifiers.contains(identifier) else {
                 continue
             }
-            if let value = try? await item.load(.stringValue), !value.isEmpty {
-                return value
+            let stringValue = try? await item.load(.stringValue)
+            let dataValue = try? await item.load(.dataValue)
+            guard let reading = TextDecoding.bestField(
+                stringValue: stringValue,
+                data: dataValue
+            ) else {
+                continue
             }
+            if reading.quality > bestQuality + 0.02 {
+                best = reading.text
+                bestQuality = reading.quality
+            }
+        }
+        return best
+    }
+
+    /// Raw tag payloads for the text fields, used to re-read tags that the
+    /// system decoded with the wrong charset.
+    static func refinedMetadata(
+        for asset: AVAsset,
+        current: (title: String, artist: String, album: String)
+    ) async -> (title: String?, artist: String?, album: String?)? {
+        guard let items = try? await metadataItems(for: asset), !items.isEmpty else {
+            return nil
+        }
+        let title = await refinedValue(
+            in: items,
+            matching: [
+                .commonIdentifierTitle,
+                .id3MetadataTitleDescription,
+                .iTunesMetadataSongName
+            ],
+            current: current.title
+        )
+        let artist = await refinedValue(
+            in: items,
+            matching: [
+                .commonIdentifierArtist,
+                .id3MetadataLeadPerformer,
+                .iTunesMetadataArtist
+            ],
+            current: current.artist
+        )
+        let album = await refinedValue(
+            in: items,
+            matching: [
+                .commonIdentifierAlbumName,
+                .id3MetadataAlbumTitle,
+                .iTunesMetadataAlbum
+            ],
+            current: current.album
+        )
+        guard title != nil || artist != nil || album != nil else { return nil }
+        return (title, artist, album)
+    }
+
+    private static func refinedValue(
+        in items: [AVMetadataItem],
+        matching identifiers: Set<AVMetadataIdentifier>,
+        current: String
+    ) async -> String? {
+        for item in items {
+            guard let identifier = item.identifier,
+                  identifiers.contains(identifier),
+                  let data = try? await item.load(.dataValue),
+                  !data.isEmpty else {
+                continue
+            }
+            guard let value = TextDecoding.refined(data, current: current),
+                  value != current else {
+                continue
+            }
+            return value
         }
         return nil
     }
@@ -297,6 +367,14 @@ enum FileImportService {
         }
         return resized.jpegData(compressionQuality: 0.82)
     }
+
+    private static func fileModificationDate(of url: URL) -> Date? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return nil
+        }
+        return attributes[.modificationDate] as? Date
+    }
+
 }
 
 private extension String {

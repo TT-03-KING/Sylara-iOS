@@ -114,10 +114,6 @@ struct LaunchContainerView: View {
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
 
-            Text("让声音回到它本来的样子")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white.opacity(0.72))
-
             if settings.showLaunchProgress {
                 GeometryReader { geometry in
                     ZStack(alignment: .leading) {

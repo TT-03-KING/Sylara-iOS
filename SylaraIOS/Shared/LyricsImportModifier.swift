@@ -37,6 +37,7 @@ private struct LyricsImportModifier: ViewModifier {
             }
             // Imported lyrics always replace whatever the audio file carries.
             try lyricsService.attachExternalLyrics(decoded, to: target)
+            library.touch(target)
             if player.currentSong?.id == target.id {
                 player.refreshCurrentSong()
             }

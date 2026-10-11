@@ -96,7 +96,7 @@ final class AppSettings {
         showTranslation = defaults.object(forKey: Keys.showTranslation) as? Bool ?? true
         artworkCornerRadius = defaults.object(forKey: Keys.artworkCornerRadius) as? Double ?? 10
         gridDensity = GridDensity(rawValue: defaults.string(forKey: Keys.gridDensity) ?? "") ?? .compact
-        librarySort = LibrarySort(rawValue: defaults.string(forKey: Keys.librarySort) ?? "") ?? .recent
+        librarySort = Self.storedLibrarySort(defaults.string(forKey: Keys.librarySort))
         playerControlSize = defaults.object(forKey: Keys.playerControlSize) as? Double ?? 75
         playerActionSpacing = defaults.object(forKey: Keys.playerActionSpacing) as? Double ?? 28
         playerBottomSpacing = defaults.object(forKey: Keys.playerBottomSpacing) as? Double ?? 26
@@ -163,6 +163,15 @@ final class AppSettings {
 
     func setPlayerTextColor(_ color: Color) {
         playerTextColorHex = Self.hexString(from: color)
+    }
+
+    /// Older builds offered a "duration" sort which no longer exists, so unknown
+    /// values fall back to the default instead of losing the preference.
+    private static func storedLibrarySort(_ raw: String?) -> LibrarySort {
+        guard let raw, !raw.isEmpty, let sort = LibrarySort(rawValue: raw) else {
+            return .recent
+        }
+        return sort
     }
 
     private static func color(fromHex hex: String) -> Color? {
@@ -252,7 +261,7 @@ enum LibrarySort: String, Codable, CaseIterable, Identifiable {
     case title
     case artist
     case album
-    case duration
+    case modified
     case playCount
 
     var id: String { rawValue }
@@ -263,7 +272,7 @@ enum LibrarySort: String, Codable, CaseIterable, Identifiable {
         case .title: return "歌曲名称"
         case .artist: return "歌手"
         case .album: return "专辑"
-        case .duration: return "时长"
+        case .modified: return "最近修改"
         case .playCount: return "播放次数"
         }
     }

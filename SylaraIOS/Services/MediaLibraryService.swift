@@ -72,7 +72,8 @@ enum MediaLibraryService {
                     embeddedLyrics: (item.lyrics?.nonEmpty).map(TextDecoding.repaired),
                     source: .mediaLibrary,
                     mediaLibraryID: String(item.persistentID),
-                    isUnavailable: item.assetURL == nil
+                    isUnavailable: item.assetURL == nil,
+                    modifiedAt: nil
                 )
             )
 

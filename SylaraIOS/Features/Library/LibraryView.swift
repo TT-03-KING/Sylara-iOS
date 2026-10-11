@@ -10,7 +10,7 @@ struct LibraryView: View {
     @Query private var songs: [Song]
 
     @State private var searchText = ""
-    @State private var viewStyle: LibraryViewStyle = .grid
+    @AppStorage("sylara.ios.libraryViewStyle") private var viewStyle: LibraryViewStyle = .grid
     @State private var showsImporter = false
     @State private var isSelecting = false
     @State private var selectedIDs = Set<UUID>()
@@ -310,8 +310,10 @@ struct LibraryView: View {
                 }
                 return albumOrder == .orderedAscending
             }
-        case .duration:
-            return source.sorted { $0.duration < $1.duration }
+        case .modified:
+            return source.sorted {
+                ($0.modifiedAt ?? $0.dateAdded) > ($1.modifiedAt ?? $1.dateAdded)
+            }
         case .playCount:
             return source.sorted { $0.playCount > $1.playCount }
         }
@@ -330,7 +332,7 @@ struct LibraryView: View {
     }
 }
 
-private enum LibraryViewStyle {
+private enum LibraryViewStyle: String {
     case grid
     case list
 }

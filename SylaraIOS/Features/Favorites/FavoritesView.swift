@@ -9,7 +9,7 @@ struct FavoritesView: View {
     @Query private var songs: [Song]
 
     @State private var searchText = ""
-    @State private var viewStyle: FavoritesViewStyle = .grid
+    @AppStorage("sylara.ios.favoritesViewStyle") private var viewStyle: FavoritesViewStyle = .grid
     @State private var isSelecting = false
     @State private var selectedIDs = Set<UUID>()
     @State private var playlistPickerSongs: [Song] = []
@@ -303,7 +303,7 @@ struct FavoritesView: View {
     }
 }
 
-private enum FavoritesViewStyle {
+private enum FavoritesViewStyle: String {
     case grid
     case list
 }

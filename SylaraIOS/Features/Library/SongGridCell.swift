@@ -8,7 +8,7 @@ struct SongGridCell: View {
     var isPlaying = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .center, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 ArtworkView(song: song)
                     .overlay {
@@ -30,15 +30,18 @@ struct SongGridCell: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .center, spacing: 3) {
                 Text(song.title)
                     .font(.system(size: 14, weight: .semibold))
                     .lineLimit(1)
+                    .multilineTextAlignment(.center)
                 Text(song.displayArtist)
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .multilineTextAlignment(.center)
             }
+            .frame(maxWidth: .infinity)
             .padding(.horizontal, 2)
         }
         .contentShape(Rectangle())

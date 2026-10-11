@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import MediaPlayer
 import Observation
@@ -11,6 +12,7 @@ final class LibraryStore {
     var errorPresentation: AppErrorPresentation?
     var noticeMessage: String?
     @ObservationIgnored var onMediaLibrarySongsDeleted: (([Song]) -> Void)?
+    @ObservationIgnored private var isVerifyingTags = false
 
     @ObservationIgnored private let context: ModelContext
 
@@ -65,6 +67,7 @@ final class LibraryStore {
             }
             try save()
             AppLog.log("Library prepare finished, songs=\(songs.count)")
+            scheduleTagVerification()
         } catch {
             AppLog.log("Library prepare failed: \(error.localizedDescription)")
             present(error, title: "资料库初始化失败")
@@ -73,6 +76,85 @@ final class LibraryStore {
 
     private static let textMigrationKey = "sylara.ios.textMigrationVersion"
     private static let textMigrationVersion = 1
+
+    // MARK: - Tag verification
+
+    /// Re-reads tags in the background and repairs titles, artists and albums
+    /// that were decoded with the wrong charset, for example GBK tag bytes that
+    /// the system read as Big5 ("暗香" becoming "做眅"). Runs in small batches so
+    /// launches and imports stay responsive, and each song is checked once.
+    func scheduleTagVerification(batchSize: Int = 250) {
+        guard !isVerifyingTags else { return }
+        isVerifyingTags = true
+        Task { @MainActor [weak self] in
+            await self?.verifyTags(batchSize: batchSize)
+            self?.isVerifyingTags = false
+        }
+    }
+
+    private func verifyTags(batchSize: Int) async {
+        do {
+            let songs = try fetchSongs()
+            let pending = songs.filter { $0.metadataCheckedAt == nil }
+            guard !pending.isEmpty else { return }
+            var repaired = 0
+            for (index, song) in pending.prefix(batchSize).enumerated() {
+                if await verifyTags(of: song) {
+                    repaired += 1
+                }
+                if index.isMultiple(of: 8) {
+                    try save()
+                    await Task.yield()
+                }
+            }
+            try save()
+            AppLog.log(
+                "Tag verification finished, checked=\(min(batchSize, pending.count)), repaired=\(repaired), remaining=\(max(0, pending.count - batchSize))"
+            )
+        } catch {
+            AppLog.log("Tag verification failed: \(error.localizedDescription)")
+        }
+    }
+
+    @discardableResult
+    private func verifyTags(of song: Song) async -> Bool {
+        song.metadataCheckedAt = Date()
+        guard let url = fileURL(for: song) else { return false }
+        let asset = AVURLAsset(url: url)
+        guard let refined = await FileImportService.refinedMetadata(
+            for: asset,
+            current: (title: song.title, artist: song.artist, album: song.album)
+        ) else {
+            return false
+        }
+
+        var changed = false
+        if let title = refined.title, title != song.title {
+            song.title = title
+            changed = true
+        }
+        if let artist = refined.artist, artist != song.artist {
+            song.artist = artist
+            changed = true
+        }
+        if let album = refined.album, album != song.album {
+            song.album = album
+            changed = true
+        }
+        if changed {
+            song.modifiedAt = Date()
+            AppLog.log("Repaired tags for \(song.title)")
+        }
+        return changed
+    }
+
+    private func fileURL(for song: Song) -> URL? {
+        if let url = song.localURL {
+            return url
+        }
+        guard let id = song.mediaLibraryID else { return nil }
+        return MediaLibraryService.mediaItem(withPersistentID: id)?.assetURL
+    }
 
     /// Repairs text that older versions stored with the wrong encoding and
     /// clears playback positions, which are no longer remembered.
@@ -131,7 +213,12 @@ final class LibraryStore {
     ) async -> [Song] {
         guard !urls.isEmpty else { return [] }
         AppLog.log("Local import started, files=\(urls.count)")
-        importProgress = ImportProgress(title: "正在导入歌曲", completed: 0, total: urls.count)
+        importProgress = ImportProgress(
+            title: "正在导入歌曲",
+            completed: 0,
+            total: urls.count,
+            artworkData: nil
+        )
         defer { importProgress = nil }
         var importedSongs: [Song] = []
 
@@ -141,12 +228,14 @@ final class LibraryStore {
             var existingKeys = Set(existingSongs.map(\.matchKey))
             var importedCount = 0
             var failedCount = 0
+            var lastArtwork: Data?
 
             for (index, url) in urls.enumerated() {
                 importProgress = ImportProgress(
                     title: "正在导入 \(url.deletingPathExtension().lastPathComponent)",
                     completed: index,
-                    total: urls.count
+                    total: urls.count,
+                    artworkData: lastArtwork
                 )
 
                 let candidates: [ImportedSongCandidate]
@@ -158,6 +247,7 @@ final class LibraryStore {
                     continue
                 }
                 for candidate in candidates {
+                    lastArtwork = candidate.artworkData ?? lastArtwork
                     guard let song = makeSong(
                         from: candidate,
                         existingMediaIDs: &existingMediaIDs,
@@ -181,6 +271,7 @@ final class LibraryStore {
                     ? "已导入 \(importedCount) 首歌曲"
                     : "所选歌曲都已在资料库中"
             }
+            scheduleTagVerification(batchSize: 20)
             return importedSongs
         } catch {
             AppLog.log("Local import aborted: \(error.localizedDescription)")
@@ -206,7 +297,12 @@ final class LibraryStore {
 
         let candidates = await MediaLibraryService.fetchSongs()
         AppLog.log("System media library scan returned \(candidates.count) songs")
-        importProgress = ImportProgress(title: "正在整理歌曲", completed: 0, total: candidates.count)
+        importProgress = ImportProgress(
+            title: "正在整理歌曲",
+            completed: 0,
+            total: candidates.count,
+            artworkData: nil
+        )
 
         do {
             let existingSongs = try fetchSongs()
@@ -222,6 +318,12 @@ final class LibraryStore {
                         forPersistentID: mediaID
                     )
                 }
+                importProgress = ImportProgress(
+                    title: "正在读取 \(candidate.title)",
+                    completed: index,
+                    total: candidates.count,
+                    artworkData: candidate.artworkData
+                )
                 if let song = makeSong(
                     from: candidate,
                     existingMediaIDs: &existingMediaIDs,
@@ -231,11 +333,6 @@ final class LibraryStore {
                     importedCount += 1
                 }
                 if index.isMultiple(of: 20) {
-                    importProgress = ImportProgress(
-                        title: "正在读取媒体库",
-                        completed: index,
-                        total: candidates.count
-                    )
                     try save()
                     await Task.yield()
                 }
@@ -246,6 +343,7 @@ final class LibraryStore {
                 ? "已从系统媒体库导入 \(importedCount) 首歌曲"
                 : "媒体库中的歌曲已经全部导入"
             AppLog.log("System media library import completed, imported=\(importedCount)")
+            scheduleTagVerification()
         } catch {
             AppLog.log("System media library import failed: \(error.localizedDescription)")
             present(error, title: "媒体库导入失败")
@@ -358,6 +456,12 @@ final class LibraryStore {
             for (index, candidate) in candidates.enumerated() {
                 if let mediaID = candidate.mediaLibraryID,
                    let existing = existingByMediaID[mediaID] {
+                    importProgress = ImportProgress(
+                        title: "正在同步 \(candidate.title)",
+                        completed: index,
+                        total: candidates.count,
+                        artworkData: existing.artworkData
+                    )
                     if update(existing, from: candidate) {
                         updatedCount += 1
                     }
@@ -365,6 +469,19 @@ final class LibraryStore {
                         attachArtwork(to: existing, mediaID: mediaID)
                     }
                 } else {
+                    var candidate = candidate
+                    if candidate.artworkData == nil,
+                       let mediaID = candidate.mediaLibraryID {
+                        candidate.artworkData = MediaLibraryService.artworkData(
+                            forPersistentID: mediaID
+                        )
+                    }
+                    importProgress = ImportProgress(
+                        title: "正在同步 \(candidate.title)",
+                        completed: index,
+                        total: candidates.count,
+                        artworkData: candidate.artworkData
+                    )
                     let candidateSong = makeSong(
                         from: candidate,
                         existingMediaIDs: &existingMediaIDs,
@@ -379,11 +496,6 @@ final class LibraryStore {
                     }
                 }
                 if index.isMultiple(of: 20) {
-                    importProgress = ImportProgress(
-                        title: "正在同步媒体库",
-                        completed: index,
-                        total: candidates.count
-                    )
                     try save()
                     await Task.yield()
                 }
@@ -405,6 +517,7 @@ final class LibraryStore {
             noticeMessage = removedSongs.isEmpty
                 ? "新增 \(importedCount) 首，更新 \(updatedCount) 首"
                 : "新增 \(importedCount) 首，更新 \(updatedCount) 首，移除 \(removedSongs.count) 首"
+            scheduleTagVerification()
         } catch {
             present(error, title: "同步媒体库失败")
         }
@@ -412,7 +525,15 @@ final class LibraryStore {
 
     private func attachArtwork(to song: Song, mediaID: String) {
         guard let data = MediaLibraryService.artworkData(forPersistentID: mediaID) else { return }
+        ArtworkImageCache.shared.remove(songID: song.id)
         song.artworkData = data
+        song.modifiedAt = Date()
+    }
+
+    /// Marks a song as recently changed, for example after lyrics were imported.
+    func touch(_ song: Song) {
+        song.modifiedAt = Date()
+        try? save()
     }
 
     private func canonicalMediaLibrarySongs(
@@ -495,23 +616,28 @@ final class LibraryStore {
 
     private func update(_ song: Song, from candidate: ImportedSongCandidate) -> Bool {
         var changed = false
-        if song.title != candidate.title {
-            song.title = candidate.title
-            changed = true
-        }
-        if song.artist != candidate.artist {
-            song.artist = candidate.artist
-            changed = true
-        }
-        if song.album != candidate.album {
-            song.album = candidate.album
-            changed = true
+        // Verified tags were read from the file itself; the system's version of
+        // them may be decoded with the wrong charset, so keep ours.
+        if song.metadataCheckedAt == nil {
+            if song.title != candidate.title {
+                song.title = candidate.title
+                changed = true
+            }
+            if song.artist != candidate.artist {
+                song.artist = candidate.artist
+                changed = true
+            }
+            if song.album != candidate.album {
+                song.album = candidate.album
+                changed = true
+            }
         }
         if abs(song.duration - candidate.duration) > 0.5 {
             song.duration = candidate.duration
             changed = true
         }
         if let artwork = candidate.artworkData, song.artworkData != artwork {
+            ArtworkImageCache.shared.remove(songID: song.id)
             song.artworkData = artwork
             changed = true
         }
@@ -522,6 +648,9 @@ final class LibraryStore {
         if song.isUnavailable != candidate.isUnavailable {
             song.isUnavailable = candidate.isUnavailable
             changed = true
+        }
+        if changed {
+            song.modifiedAt = Date()
         }
         return changed
     }
@@ -733,6 +862,7 @@ final class LibraryStore {
             embeddedLyrics: candidate.embeddedLyrics,
             isUnavailable: candidate.isUnavailable
         )
+        song.modifiedAt = candidate.modifiedAt ?? song.dateAdded
 
         if existingKeys.contains(song.matchKey) {
             if let localPath = candidate.localPath.nilIfEmpty {

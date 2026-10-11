@@ -22,6 +22,11 @@ final class Song {
     var localPath: String?
     var mediaLibraryID: String?
     var dateAdded: Date
+    /// Last time the song entry changed, used by the "recently modified" sort.
+    var modifiedAt: Date?
+    /// When the stored tags were verified against the file, so the background
+    /// tag check runs once per song.
+    var metadataCheckedAt: Date?
     var isFavorite: Bool
     var playCount: Int
     var lastPlayedAt: Date?
@@ -52,6 +57,8 @@ final class Song {
         self.localPath = localPath
         self.mediaLibraryID = mediaLibraryID
         self.dateAdded = Date()
+        self.modifiedAt = nil
+        self.metadataCheckedAt = nil
         self.isFavorite = false
         self.playCount = 0
         self.lastPlayedAt = nil
