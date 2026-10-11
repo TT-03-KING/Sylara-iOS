@@ -13,6 +13,7 @@ final class LibraryStore {
     var noticeMessage: String?
     @ObservationIgnored var onMediaLibrarySongsDeleted: (([Song]) -> Void)?
     @ObservationIgnored private var isVerifyingTags = false
+    @ObservationIgnored private var isPreloadingArtwork = false
 
     @ObservationIgnored private let context: ModelContext
 
@@ -68,6 +69,7 @@ final class LibraryStore {
             try save()
             AppLog.log("Library prepare finished, songs=\(songs.count)")
             scheduleTagVerification()
+            scheduleArtworkPreload()
         } catch {
             AppLog.log("Library prepare failed: \(error.localizedDescription)")
             present(error, title: "资料库初始化失败")
@@ -81,14 +83,31 @@ final class LibraryStore {
 
     /// Re-reads tags in the background and repairs titles, artists and albums
     /// that were decoded with the wrong charset, for example GBK tag bytes that
-    /// the system read as Big5 ("暗香" becoming "做眅"). Runs in small batches so
-    /// launches and imports stay responsive, and each song is checked once.
-    func scheduleTagVerification(batchSize: Int = 250) {
+    /// the system read as Big5 ("暗香" becoming "做眅").
+    ///
+    /// Reading tags from hundreds of files back to back floods the media daemon
+    /// and makes the first seconds of a cold launch stutter, so the pass starts
+    /// a few seconds after launch, runs a small batch and pauses between songs.
+    /// Each song is checked once per library.
+    func scheduleTagVerification(batchSize: Int = 40, startDelay: Double = 6) {
         guard !isVerifyingTags else { return }
         isVerifyingTags = true
         Task { @MainActor [weak self] in
+            if startDelay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(startDelay * 1_000_000_000))
+            }
             await self?.verifyTags(batchSize: batchSize)
             self?.isVerifyingTags = false
+        }
+    }
+
+    /// Verifies one song immediately, used when playback starts so a wrong name
+    /// is corrected the moment the user looks at it.
+    func verifyTagsForPlayingSong(_ song: Song) {
+        guard song.metadataCheckedAt == nil else { return }
+        Task { @MainActor [weak self] in
+            _ = await self?.verifyTags(of: song)
+            try? self?.save()
         }
     }
 
@@ -96,7 +115,7 @@ final class LibraryStore {
         do {
             let songs = try fetchSongs()
             let pending = songs
-                .filter { $0.metadataCheckedAt == nil }
+                .filter { $0.metadataCheckedAt == nil && Self.needsTagCheck($0) }
                 // Songs the user actually listens to get checked first, so a
                 // wrong name is corrected as early as possible.
                 .sorted { lhs, rhs in
@@ -106,14 +125,12 @@ final class LibraryStore {
                 }
             guard !pending.isEmpty else { return }
             var repaired = 0
-            for (index, song) in pending.prefix(batchSize).enumerated() {
+            for song in pending.prefix(batchSize) {
                 if await verifyTags(of: song) {
                     repaired += 1
                 }
-                if index.isMultiple(of: 8) {
-                    try save()
-                    await Task.yield()
-                }
+                try save()
+                try? await Task.sleep(nanoseconds: 180_000_000)
             }
             try save()
             AppLog.log(
@@ -126,6 +143,7 @@ final class LibraryStore {
 
     @discardableResult
     private func verifyTags(of song: Song) async -> Bool {
+        // Mark first: a song that cannot be read is not retried on every launch.
         song.metadataCheckedAt = Date()
         guard let url = fileURL(for: song) else { return false }
         let asset = AVURLAsset(url: url)
@@ -153,7 +171,15 @@ final class LibraryStore {
             song.modifiedAt = Date()
             AppLog.log("Repaired tags for \(song.title)")
         }
+        song.metadataCheckedAt = Date()
         return changed
+    }
+
+    /// Only songs with non ASCII text can have been decoded with the wrong
+    /// charset, so pure ASCII titles are skipped entirely.
+    private static func needsTagCheck(_ song: Song) -> Bool {
+        let text = song.title + song.artist + song.album
+        return !text.unicodeScalars.allSatisfy(\.isASCII)
     }
 
     private func fileURL(for song: Song) -> URL? {
@@ -162,6 +188,57 @@ final class LibraryStore {
         }
         guard let id = song.mediaLibraryID else { return nil }
         return MediaLibraryService.mediaItem(withPersistentID: id)?.assetURL
+    }
+
+    // MARK: - Artwork preload
+
+    /// Cover art of media library songs is read on demand, which can leave gaps
+    /// right after the first sync. This pass fills them in ahead of time, slowly
+    /// enough that scrolling stays smooth.
+    func scheduleArtworkPreload(batchSize: Int = 60, startDelay: Double = 8) {
+        guard !isPreloadingArtwork else { return }
+        isPreloadingArtwork = true
+        Task { @MainActor [weak self] in
+            if startDelay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(startDelay * 1_000_000_000))
+            }
+            await self?.preloadArtwork(batchSize: batchSize)
+            self?.isPreloadingArtwork = false
+        }
+    }
+
+    /// Loads the cover of one song right away, used when it starts playing.
+    func preloadArtwork(for song: Song) {
+        guard song.artworkData == nil, let mediaID = song.mediaLibraryID else { return }
+        Task { @MainActor [weak self] in
+            guard let data = MediaLibraryService.artworkData(forPersistentID: mediaID) else {
+                return
+            }
+            ArtworkImageCache.shared.remove(songID: song.id)
+            song.artworkData = data
+            try? self?.save()
+        }
+    }
+
+    private func preloadArtwork(batchSize: Int) async {
+        guard let songs = try? fetchSongs() else { return }
+        let pending = songs.filter { $0.artworkData == nil && $0.mediaLibraryID != nil }
+        guard !pending.isEmpty else { return }
+
+        var fetched = 0
+        for song in pending.prefix(batchSize) {
+            guard let mediaID = song.mediaLibraryID else { continue }
+            if let data = MediaLibraryService.artworkData(forPersistentID: mediaID) {
+                ArtworkImageCache.shared.remove(songID: song.id)
+                song.artworkData = data
+                try? save()
+                fetched += 1
+            }
+            try? await Task.sleep(nanoseconds: 60_000_000)
+        }
+        AppLog.log(
+            "Artwork preload finished, fetched=\(fetched), remaining=\(max(0, pending.count - batchSize))"
+        )
     }
 
     /// Repairs text that older versions stored with the wrong encoding and
@@ -317,6 +394,7 @@ final class LibraryStore {
             var existingMediaIDs = Set(existingSongs.compactMap(\.mediaLibraryID))
             var existingKeys = Set(existingSongs.map(\.matchKey))
             var importedCount = 0
+            var artworkFetched = 0
 
             for (index, candidate) in candidates.enumerated() {
                 var candidate = candidate
@@ -339,6 +417,9 @@ final class LibraryStore {
                 ) {
                     context.insert(song)
                     importedCount += 1
+                    if song.artworkData != nil {
+                        artworkFetched += 1
+                    }
                 }
                 if index.isMultiple(of: 20) {
                     try save()
@@ -352,6 +433,8 @@ final class LibraryStore {
                 : "媒体库中的歌曲已经全部导入"
             AppLog.log("System media library import completed, imported=\(importedCount)")
             scheduleTagVerification()
+            scheduleArtworkPreload(startDelay: 2)
+            AppLog.log("Media library import artwork: \(artworkFetched)/\(importedCount)")
         } catch {
             AppLog.log("System media library import failed: \(error.localizedDescription)")
             present(error, title: "媒体库导入失败")
@@ -526,6 +609,8 @@ final class LibraryStore {
                 ? "新增 \(importedCount) 首，更新 \(updatedCount) 首"
                 : "新增 \(importedCount) 首，更新 \(updatedCount) 首，移除 \(removedSongs.count) 首"
             scheduleTagVerification()
+            scheduleArtworkPreload(startDelay: 2)
+            AppLog.log("Media library sync finished, new=\(importedCount), updated=\(updatedCount)")
         } catch {
             present(error, title: "同步媒体库失败")
         }

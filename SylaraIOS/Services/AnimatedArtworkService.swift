@@ -80,8 +80,11 @@ actor AnimatedArtworkService {
         destination: URL,
         size: CGSize
     ) async -> URL? {
-        let frameRate: Int32 = 30
-        let frameCount = 180
+        // The video is a still frame, so a short loop is enough. Encoding 180
+        // frames per song cost about a second of CPU and made scrolling stutter
+        // while a new song started.
+        let frameRate: Int32 = 15
+        let frameCount = 45
 
         do {
             AppLog.log("Animated artwork generation started: \(destination.lastPathComponent)")

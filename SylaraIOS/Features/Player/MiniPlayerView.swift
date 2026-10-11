@@ -7,24 +7,29 @@ struct MiniPlayerView: View {
     @State private var dragOffset: CGFloat = 0
 
     private let barHeight: CGFloat = 58
+    /// Distance between two bars in the strip. It is wider than the bar so the
+    /// neighbouring bars sit fully off screen instead of showing a sliver next
+    /// to the rounded corners.
+    private let pagePitchOverhang: CGFloat = 44
 
     var body: some View {
         if let song = player.currentSong {
             GeometryReader { geometry in
                 let width = geometry.size.width
+                let pitch = width + pagePitchOverhang
                 let next = player.nextQueueSong
                 let previous = player.previousQueueSong
-                let offset = min(width, max(-width, dragOffset))
+                let offset = min(pitch, max(-pitch, dragOffset))
 
                 ZStack {
                     if let previous {
                         card(for: previous, isCurrent: false)
-                            .offset(x: -width + offset)
+                            .offset(x: -pitch + offset)
                     }
 
                     if let next {
                         card(for: next, isCurrent: false)
-                            .offset(x: width + offset)
+                            .offset(x: pitch + offset)
                     }
 
                     card(for: song, isCurrent: true)
@@ -115,6 +120,7 @@ struct MiniPlayerView: View {
     /// Finishes the page turn: the neighbouring bar slides into place, and only
     /// then does the player switch songs, so the strip never jumps.
     private func turnPage(width: CGFloat, forward: Bool) {
+        let pitch = width + pagePitchOverhang
         let hasNeighbour = forward
             ? player.nextQueueSong != nil
             : player.previousQueueSong != nil
@@ -126,7 +132,7 @@ struct MiniPlayerView: View {
         }
 
         withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
-            dragOffset = forward ? -width : width
+            dragOffset = forward ? -pitch : pitch
         } completion: {
             if forward {
                 player.next()

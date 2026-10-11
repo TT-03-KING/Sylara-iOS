@@ -110,7 +110,13 @@ struct LibraryView: View {
                 .tint(.primary)
             }
         }
-        .searchable(text: $searchText, prompt: "搜索歌曲、歌手或专辑")
+        // The drawer placement keeps the native "hide on scroll down, reveal on
+        // scroll up" behaviour instead of pinning the field to the top.
+        .searchable(
+            text: $searchText,
+            placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: "搜索歌曲、歌手或专辑"
+        )
         .dismissesKeyboardOnInteraction()
         .safeAreaInset(edge: .bottom) {
             if isSelecting, !selectedIDs.isEmpty {
@@ -283,6 +289,8 @@ struct LibraryView: View {
             }
         } else {
             player.play(song: song, in: sorted(songs), title: "全部歌曲")
+            // Starting a song should get the keyboard out of the way.
+            Self.endSearchEditing()
         }
     }
 

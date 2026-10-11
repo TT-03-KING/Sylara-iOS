@@ -44,6 +44,11 @@ struct NowPlayingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)
+        .onAppear {
+            // Entering the player always closes the keyboard, even if the user
+            // was searching right before.
+            Self.endSearchEditing()
+        }
     }
 
     private var standardHeader: some View {
