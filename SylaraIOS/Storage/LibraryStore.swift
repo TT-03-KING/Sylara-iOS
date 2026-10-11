@@ -15,7 +15,12 @@ final class LibraryStore {
     @ObservationIgnored private var tagCheckQueue: [UUID] = []
     @ObservationIgnored private var queuedTagChecks = Set<UUID>()
     @ObservationIgnored private var isCheckingTags = false
+    @ObservationIgnored private var tagChecksThisSession = 0
     @ObservationIgnored private var isPreloadingArtwork = false
+
+    /// Tag reads hit the media library, so only a limited number is done per
+    /// launch; the rest are picked up on later launches or when a song plays.
+    private static let maxTagChecksPerSession = 60
 
     @ObservationIgnored private let context: ModelContext
 
@@ -86,8 +91,9 @@ final class LibraryStore {
     /// screen and for the song that starts playing, so the reads follow what the
     /// user actually looks at. Checking whole libraries in a burst right after
     /// launch flooded the media daemon and made the first seconds stutter.
-    func verifyTagsIfNeeded(_ song: Song) {
+    func verifyTagsIfNeeded(_ song: Song, force: Bool = false) {
         guard song.metadataCheckedAt == nil, Self.needsTagCheck(song) else { return }
+        if !force, tagChecksThisSession >= Self.maxTagChecksPerSession { return }
         guard queuedTagChecks.insert(song.id).inserted else { return }
         tagCheckQueue.append(song.id)
         startTagCheckWorkerIfNeeded()
@@ -110,11 +116,12 @@ final class LibraryStore {
             queuedTagChecks.remove(id)
             guard let song = song(with: id) else { continue }
             checked += 1
+            tagChecksThisSession += 1
             if await verifyTags(of: song) {
                 repaired += 1
             }
             try? save()
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            try? await Task.sleep(nanoseconds: 200_000_000)
         }
         if checked > 0 {
             AppLog.log("Tag verification finished, checked=\(checked), repaired=\(repaired)")

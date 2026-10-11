@@ -299,8 +299,8 @@ struct ArtworkView: View {
         GeometryReader { geometry in
             ZStack {
                 placeholder
-                if let artwork {
-                    Image(uiImage: artwork)
+                if let displayed {
+                    Image(uiImage: displayed)
                         .resizable()
                         .scaledToFill()
                 } else {
@@ -317,6 +317,17 @@ struct ArtworkView: View {
         .task(id: loadKey) {
             await loadArtwork()
         }
+    }
+
+    /// Never draws a cover that belongs to another song, and prefers the cached
+    /// image of the current one so switching songs shows it immediately instead
+    /// of flashing the previous cover for a frame.
+    private var displayed: UIImage? {
+        if let artwork, artworkKey == loadKey {
+            return artwork
+        }
+        guard let song else { return nil }
+        return ArtworkImageCache.shared.cachedImage(for: song, maxSide: maxSide)
     }
 
     private var loadKey: String {

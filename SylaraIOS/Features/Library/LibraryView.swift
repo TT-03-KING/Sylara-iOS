@@ -19,11 +19,6 @@ struct LibraryView: View {
     @State private var showsDeleteConfirmation = false
     @State private var lyricsTarget: Song?
     @State private var showsLyricsImporter = false
-    @State private var headerVisible = true
-    @State private var lastScrollOffset: CGFloat = 0
-    @FocusState private var isSearchFocused: Bool
-
-    private let libraryHeaderHeight: CGFloat = 96
 
     private var filteredSongs: [Song] {
         let source = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -60,12 +55,61 @@ struct LibraryView: View {
                 songContent
             }
         }
-        .toolbar(.hidden, for: .navigationBar)
-        .overlay(alignment: .top) {
-            libraryHeader
-                .offset(y: headerVisible ? 0 : -(libraryHeaderHeight + 24))
-                .animation(.easeOut(duration: 0.2), value: headerVisible)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                PageTitle(title: "歌曲")
+            }
+
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !songs.isEmpty {
+                    Button {
+                        isSelecting.toggle()
+                        if !isSelecting {
+                            selectedIDs.removeAll()
+                        }
+                    } label: {
+                        Image(systemName: isSelecting ? "checkmark.circle.fill" : "checkmark.circle")
+                            .foregroundStyle(.primary)
+                    }
+                    .accessibilityLabel(isSelecting ? "完成选择" : "选择歌曲")
+                    .tint(.primary)
+                }
+
+                Button {
+                    viewStyle = viewStyle == .grid ? .list : .grid
+                } label: {
+                    Image(systemName: viewStyle == .grid ? "list.bullet" : "square.grid.2x2")
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityLabel("切换显示方式")
+                .tint(.primary)
+
+                sortMenu
+
+                Menu {
+                    Button {
+                        showsImporter = true
+                    } label: {
+                        Label("导入本地文件", systemImage: "folder.badge.plus")
+                    }
+                    Button {
+                        Task {
+                            await library.importSystemMediaLibrary()
+                        }
+                    } label: {
+                        Label("从系统媒体库导入", systemImage: "music.note.list")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityLabel("添加歌曲")
+                .tint(.primary)
+            }
         }
+        .searchable(text: $searchText, prompt: "搜索歌曲、歌手或专辑")
+        .dismissesKeyboardOnInteraction()
         .safeAreaInset(edge: .bottom) {
             if isSelecting, !selectedIDs.isEmpty {
                 MultiSelectionBar(
@@ -126,17 +170,6 @@ struct LibraryView: View {
     private var songContent: some View {
         ScrollView {
             VStack(spacing: 0) {
-                Color.clear
-                    .frame(height: 0)
-                    .background(
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: LibraryScrollOffsetKey.self,
-                                value: proxy.frame(in: .named(libraryScrollSpace)).minY
-                            )
-                        }
-                    )
-
                 switch viewStyle {
                 case .grid:
                     LazyVGrid(
@@ -153,7 +186,7 @@ struct LibraryView: View {
                         }
                     }
                     .padding(.horizontal, 14)
-                    .padding(.top, libraryHeaderHeight + 8)
+                    .padding(.top, 8)
                     .padding(.bottom, 24)
                     .animation(.snappy(duration: 0.24), value: filteredSongs.map(\.id))
 
@@ -165,24 +198,12 @@ struct LibraryView: View {
                                 .padding(.leading, 74)
                         }
                     }
-                    .padding(.top, libraryHeaderHeight + 8)
+                    .padding(.top, 8)
                     .padding(.bottom, player.hasCurrentSong ? 76 : 24)
                 }
             }
         }
-        .coordinateSpace(.named(libraryScrollSpace))
         .scrollIndicators(.hidden)
-        // Tapping the list or scrolling puts the keyboard away, but taps on the
-        // search field itself (which lives in the header overlay) do not.
-        .scrollDismissesKeyboard(.immediately)
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                isSearchFocused = false
-            }
-        )
-        .onPreferenceChange(LibraryScrollOffsetKey.self) { offset in
-            handleScroll(offset)
-        }
     }
 
     private func songCell(_ song: Song) -> some View {
@@ -223,141 +244,6 @@ struct LibraryView: View {
         }
         .onAppear {
             library.verifyTagsIfNeeded(song)
-        }
-    }
-
-    // MARK: - Immersive header
-
-    private var libraryHeader: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 16) {
-                Text("歌曲")
-                    .font(.system(size: 22, weight: .bold))
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                if !songs.isEmpty {
-                    headerButton(
-                        systemImage: isSelecting ? "checkmark.circle.fill" : "checkmark.circle",
-                        label: isSelecting ? "完成选择" : "选择歌曲"
-                    ) {
-                        isSelecting.toggle()
-                        if !isSelecting {
-                            selectedIDs.removeAll()
-                        }
-                    }
-                }
-
-                headerButton(
-                    systemImage: viewStyle == .grid ? "list.bullet" : "square.grid.2x2",
-                    label: "切换显示方式"
-                ) {
-                    viewStyle = viewStyle == .grid ? .list : .grid
-                }
-
-                sortMenu
-
-                Menu {
-                    Button {
-                        showsImporter = true
-                    } label: {
-                        Label("导入本地文件", systemImage: "folder.badge.plus")
-                    }
-                    Button {
-                        Task {
-                            await library.importSystemMediaLibrary()
-                        }
-                    } label: {
-                        Label("从系统媒体库导入", systemImage: "music.note.list")
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(width: 30, height: 30)
-                }
-                .accessibilityLabel("添加歌曲")
-            }
-
-            searchField
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(.primary.opacity(0.08))
-                .frame(height: 0.5)
-        }
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.secondary)
-
-            TextField("搜索歌曲、歌手或专辑", text: $searchText)
-                .font(.system(size: 14))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .focused($isSearchFocused)
-
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清除搜索")
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 34)
-        .background(.thinMaterial, in: Capsule())
-        .overlay {
-            Capsule()
-                .stroke(.primary.opacity(0.08), lineWidth: 0.5)
-        }
-    }
-
-    private func headerButton(
-        systemImage: String,
-        label: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 17, weight: .semibold))
-                .frame(width: 30, height: 30)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-
-    /// Hides the header while the user scrolls down and brings it back on any
-    /// upward scroll, for a full screen browsing feel. The bottom bars are not
-    /// affected.
-    private func handleScroll(_ offset: CGFloat) {
-        let delta = offset - lastScrollOffset
-        lastScrollOffset = offset
-
-        if offset > -12 {
-            if !headerVisible {
-                headerVisible = true
-            }
-            return
-        }
-        guard abs(delta) > 6 else { return }
-        if delta < 0, headerVisible {
-            headerVisible = false
-        } else if delta > 0, !headerVisible {
-            headerVisible = true
         }
     }
 
@@ -420,7 +306,7 @@ struct LibraryView: View {
         } else {
             player.play(song: song, in: sorted(songs), title: "全部歌曲")
             // Starting a song should get the keyboard out of the way.
-            isSearchFocused = false
+            Self.endSearchEditing()
         }
     }
 
@@ -473,18 +359,6 @@ struct LibraryView: View {
 private enum LibraryViewStyle: String {
     case grid
     case list
-}
-
-/// Coordinate space and preference used to know how far the library content is
-/// scrolled, which drives the immersive header.
-private let libraryScrollSpace = "sylara.library.scroll"
-
-private struct LibraryScrollOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
 }
 
 private struct AudioDocumentPicker: UIViewControllerRepresentable {
