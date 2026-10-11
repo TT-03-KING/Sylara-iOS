@@ -12,7 +12,9 @@ final class LibraryStore {
     var errorPresentation: AppErrorPresentation?
     var noticeMessage: String?
     @ObservationIgnored var onMediaLibrarySongsDeleted: (([Song]) -> Void)?
-    @ObservationIgnored private var isVerifyingTags = false
+    @ObservationIgnored private var tagCheckQueue: [UUID] = []
+    @ObservationIgnored private var queuedTagChecks = Set<UUID>()
+    @ObservationIgnored private var isCheckingTags = false
     @ObservationIgnored private var isPreloadingArtwork = false
 
     @ObservationIgnored private let context: ModelContext
@@ -68,7 +70,6 @@ final class LibraryStore {
             }
             try save()
             AppLog.log("Library prepare finished, songs=\(songs.count)")
-            scheduleTagVerification()
             scheduleArtworkPreload()
         } catch {
             AppLog.log("Library prepare failed: \(error.localizedDescription)")
@@ -81,64 +82,51 @@ final class LibraryStore {
 
     // MARK: - Tag verification
 
-    /// Re-reads tags in the background and repairs titles, artists and albums
-    /// that were decoded with the wrong charset, for example GBK tag bytes that
-    /// the system read as Big5 ("暗香" becoming "做眅").
-    ///
-    /// Reading tags from hundreds of files back to back floods the media daemon
-    /// and makes the first seconds of a cold launch stutter, so the pass starts
-    /// a few seconds after launch, runs a small batch and pauses between songs.
-    /// Each song is checked once per library.
-    func scheduleTagVerification(batchSize: Int = 40, startDelay: Double = 6) {
-        guard !isVerifyingTags else { return }
-        isVerifyingTags = true
+    /// Queues a song for tag verification. Called for songs as they appear on
+    /// screen and for the song that starts playing, so the reads follow what the
+    /// user actually looks at. Checking whole libraries in a burst right after
+    /// launch flooded the media daemon and made the first seconds stutter.
+    func verifyTagsIfNeeded(_ song: Song) {
+        guard song.metadataCheckedAt == nil, Self.needsTagCheck(song) else { return }
+        guard queuedTagChecks.insert(song.id).inserted else { return }
+        tagCheckQueue.append(song.id)
+        startTagCheckWorkerIfNeeded()
+    }
+
+    private func startTagCheckWorkerIfNeeded() {
+        guard !isCheckingTags else { return }
+        isCheckingTags = true
         Task { @MainActor [weak self] in
-            if startDelay > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(startDelay * 1_000_000_000))
-            }
-            await self?.verifyTags(batchSize: batchSize)
-            self?.isVerifyingTags = false
+            await self?.drainTagCheckQueue()
+            self?.isCheckingTags = false
         }
     }
 
-    /// Verifies one song immediately, used when playback starts so a wrong name
-    /// is corrected the moment the user looks at it.
-    func verifyTagsForPlayingSong(_ song: Song) {
-        guard song.metadataCheckedAt == nil else { return }
-        Task { @MainActor [weak self] in
-            _ = await self?.verifyTags(of: song)
-            try? self?.save()
+    private func drainTagCheckQueue() async {
+        var repaired = 0
+        var checked = 0
+        while !tagCheckQueue.isEmpty {
+            let id = tagCheckQueue.removeFirst()
+            queuedTagChecks.remove(id)
+            guard let song = song(with: id) else { continue }
+            checked += 1
+            if await verifyTags(of: song) {
+                repaired += 1
+            }
+            try? save()
+            try? await Task.sleep(nanoseconds: 120_000_000)
+        }
+        if checked > 0 {
+            AppLog.log("Tag verification finished, checked=\(checked), repaired=\(repaired)")
         }
     }
 
-    private func verifyTags(batchSize: Int) async {
-        do {
-            let songs = try fetchSongs()
-            let pending = songs
-                .filter { $0.metadataCheckedAt == nil && Self.needsTagCheck($0) }
-                // Songs the user actually listens to get checked first, so a
-                // wrong name is corrected as early as possible.
-                .sorted { lhs, rhs in
-                    let lhsDate = lhs.lastPlayedAt ?? lhs.dateAdded
-                    let rhsDate = rhs.lastPlayedAt ?? rhs.dateAdded
-                    return lhsDate > rhsDate
-                }
-            guard !pending.isEmpty else { return }
-            var repaired = 0
-            for song in pending.prefix(batchSize) {
-                if await verifyTags(of: song) {
-                    repaired += 1
-                }
-                try save()
-                try? await Task.sleep(nanoseconds: 180_000_000)
-            }
-            try save()
-            AppLog.log(
-                "Tag verification finished, checked=\(min(batchSize, pending.count)), repaired=\(repaired), remaining=\(max(0, pending.count - batchSize))"
-            )
-        } catch {
-            AppLog.log("Tag verification failed: \(error.localizedDescription)")
-        }
+    private func song(with id: UUID) -> Song? {
+        var descriptor = FetchDescriptor<Song>(
+            predicate: #Predicate { $0.id == id }
+        )
+        descriptor.fetchLimit = 1
+        return (try? context.fetch(descriptor))?.first
     }
 
     @discardableResult
@@ -195,7 +183,7 @@ final class LibraryStore {
     /// Cover art of media library songs is read on demand, which can leave gaps
     /// right after the first sync. This pass fills them in ahead of time, slowly
     /// enough that scrolling stays smooth.
-    func scheduleArtworkPreload(batchSize: Int = 60, startDelay: Double = 8) {
+    func scheduleArtworkPreload(batchSize: Int = 12, startDelay: Double = 20) {
         guard !isPreloadingArtwork else { return }
         isPreloadingArtwork = true
         Task { @MainActor [weak self] in
@@ -234,7 +222,7 @@ final class LibraryStore {
                 try? save()
                 fetched += 1
             }
-            try? await Task.sleep(nanoseconds: 60_000_000)
+            try? await Task.sleep(nanoseconds: 300_000_000)
         }
         AppLog.log(
             "Artwork preload finished, fetched=\(fetched), remaining=\(max(0, pending.count - batchSize))"
@@ -356,7 +344,6 @@ final class LibraryStore {
                     ? "已导入 \(importedCount) 首歌曲"
                     : "所选歌曲都已在资料库中"
             }
-            scheduleTagVerification(batchSize: 20)
             return importedSongs
         } catch {
             AppLog.log("Local import aborted: \(error.localizedDescription)")
@@ -432,7 +419,6 @@ final class LibraryStore {
                 ? "已从系统媒体库导入 \(importedCount) 首歌曲"
                 : "媒体库中的歌曲已经全部导入"
             AppLog.log("System media library import completed, imported=\(importedCount)")
-            scheduleTagVerification()
             scheduleArtworkPreload(startDelay: 2)
             AppLog.log("Media library import artwork: \(artworkFetched)/\(importedCount)")
         } catch {
@@ -608,7 +594,6 @@ final class LibraryStore {
             noticeMessage = removedSongs.isEmpty
                 ? "新增 \(importedCount) 首，更新 \(updatedCount) 首"
                 : "新增 \(importedCount) 首，更新 \(updatedCount) 首，移除 \(removedSongs.count) 首"
-            scheduleTagVerification()
             scheduleArtworkPreload(startDelay: 2)
             AppLog.log("Media library sync finished, new=\(importedCount), updated=\(updatedCount)")
         } catch {

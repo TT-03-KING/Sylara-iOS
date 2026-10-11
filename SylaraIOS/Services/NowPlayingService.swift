@@ -208,6 +208,10 @@ final class NowPlayingService {
         )
         animatedArtworkCache[cacheKey] = artwork
         Task {
+            // Give the interface a few seconds to settle after a launch before
+            // spending a burst of CPU on encoding the lock screen video. The
+            // system player asks for the video directly if it needs it sooner.
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
             _ = await AnimatedArtworkService.shared.videoURL(
                 for: song.id,
                 artworkKey: song.artworkCacheKey,

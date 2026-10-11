@@ -409,7 +409,7 @@ final class AudioPlayerService {
         }
 
         UserDefaults.standard.set(song.id.uuidString, forKey: Keys.lastSongID)
-        library.verifyTagsForPlayingSong(song)
+        library.verifyTagsIfNeeded(song)
         library.preloadArtwork(for: song)
         updateLyricIndex()
         updateNowPlaying()
