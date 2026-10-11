@@ -461,10 +461,17 @@ private struct RoutePickerButton: View {
         // the output menu. The previous version faked the icon and hid the real
         // control at 0.001 opacity, which is why taps did nothing.
         RoutePickerRepresentable()
+            .frame(width: glyphSize, height: glyphSize)
             .frame(width: size, height: size)
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
         .accessibilityLabel("选择播放设备")
+    }
+
+    /// The route picker draws its glyph across its whole bounds, so its frame is
+    /// kept at icon size to match the lyrics and queue buttons.
+    private var glyphSize: CGFloat {
+        max(23, size * 0.32)
     }
 }
 
