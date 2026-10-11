@@ -2,6 +2,31 @@ import Foundation
 import Observation
 import AVFoundation
 
+/// Where a lyrics document came from. User supplied lyrics always override
+/// whatever is embedded inside the audio file.
+enum LyricsOrigin {
+    case imported
+    case adjacentFile
+    case storedMetadata
+    case embeddedMetadata
+    case mediaLibrary
+
+    var label: String {
+        switch self {
+        case .imported:
+            return "imported"
+        case .adjacentFile:
+            return "lrcFile"
+        case .storedMetadata:
+            return "libraryMetadata"
+        case .embeddedMetadata:
+            return "embeddedMetadata"
+        case .mediaLibrary:
+            return "mediaLibrary"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class LyricsService {
@@ -12,33 +37,27 @@ final class LyricsService {
             return cached
         }
 
-        var candidates: [String] = []
-        if let embedded = song.embeddedLyrics, !embedded.isEmpty {
-            candidates.append(embedded)
-        }
-        if let sidecar = try? sidecarLyrics(for: song), !sidecar.isEmpty {
-            candidates.append(sidecar)
-        }
-        if let embedded = await embeddedMetadataLyrics(for: song), !embedded.isEmpty {
-            song.embeddedLyrics = embedded
-            candidates.append(embedded)
-        }
-        if let mediaLyrics = mediaLibraryLyrics(for: song), !mediaLyrics.isEmpty {
-            candidates.append(mediaLyrics)
+        // Cheap sources first: lyrics imported by the user, then an LRC file
+        // sitting next to the audio file, then lyrics stored in the database.
+        if let document = resolve(song: song, candidates: localCandidates(for: song)) {
+            memoryCache[song.id] = document
+            return document
         }
 
-        for source in candidates {
-            let document = LyricsParser.parse(source, duration: song.duration)
-            guard isUsableLyrics(document, for: song) else {
-                let sample = source
-                    .replacingOccurrences(of: "\n", with: " / ")
-                    .prefix(140)
-                AppLog.log("Rejected repeated lyric metadata for \(song.title): \(sample)")
-                continue
+        // Expensive sources last: reading the audio file itself.
+        var remoteCandidates: [(origin: LyricsOrigin, text: String)] = []
+        if let embedded = await embeddedMetadataLyrics(for: song), !embedded.isEmpty {
+            let repaired = TextDecoding.repaired(embedded)
+            if repaired != song.embeddedLyrics {
+                song.embeddedLyrics = repaired
             }
-            AppLog.log(
-                "Lyrics loaded for \(song.title), sourceChars=\(source.count), lines=\(document.lines.count), translations=\(document.lines.filter { $0.translation != nil }.count), wordTimed=\(document.lines.filter(\.isWordTimed).count)"
-            )
+            remoteCandidates.append((.embeddedMetadata, repaired))
+        }
+        if let lyrics = mediaLibraryLyrics(for: song), !lyrics.isEmpty {
+            remoteCandidates.append((.mediaLibrary, lyrics))
+        }
+
+        if let document = resolve(song: song, candidates: remoteCandidates) {
             memoryCache[song.id] = document
             return document
         }
@@ -46,6 +65,11 @@ final class LyricsService {
         AppLog.log("No usable lyrics found for \(song.title), source=\(song.source.rawValue)")
         memoryCache[song.id] = .empty
         return .empty
+    }
+
+    /// True when the user explicitly imported lyrics for this song.
+    func hasImportedLyrics(for song: Song) -> Bool {
+        FileManager.default.fileExists(atPath: boundLyricsURL(for: song).path)
     }
 
     func invalidate(songID: UUID? = nil) {
@@ -58,23 +82,71 @@ final class LyricsService {
 
     func attachExternalLyrics(_ source: String, to song: Song) throws {
         try AppDirectories.prepare()
-        let destination = AppDirectories.lyricsDirectory
-            .appendingPathComponent("\(song.id.uuidString).lrc")
+        let destination = boundLyricsURL(for: song)
         try source.write(to: destination, atomically: true, encoding: .utf8)
         invalidate(songID: song.id)
     }
 
-    private func sidecarLyrics(for song: Song) throws -> String? {
-        let lyricIDURL = AppDirectories.lyricsDirectory
-            .appendingPathComponent("\(song.id.uuidString).lrc")
-        if FileManager.default.fileExists(atPath: lyricIDURL.path) {
-            return try String(contentsOf: lyricIDURL, encoding: .utf8)
+    private func resolve(
+        song: Song,
+        candidates: [(origin: LyricsOrigin, text: String)]
+    ) -> LyricsDocument? {
+        for candidate in candidates {
+            let source = TextDecoding.repaired(candidate.text)
+            let document = LyricsParser.parse(source, duration: song.duration)
+            guard isUsableLyrics(document, for: song) else {
+                let sample = source
+                    .replacingOccurrences(of: "\n", with: " / ")
+                    .prefix(140)
+                AppLog.log(
+                    "Rejected \(candidate.origin.label) lyrics for \(song.title): \(sample)"
+                )
+                continue
+            }
+            AppLog.log(
+                "Lyrics loaded for \(song.title), origin=\(candidate.origin.label), sourceChars=\(source.count), lines=\(document.lines.count), translations=\(document.lines.filter { $0.translation != nil }.count), wordTimed=\(document.lines.filter(\.isWordTimed).count)"
+            )
+            return document
         }
+        return nil
+    }
 
+    private func localCandidates(for song: Song) -> [(origin: LyricsOrigin, text: String)] {
+        var candidates: [(origin: LyricsOrigin, text: String)] = []
+        if let bound = boundLyrics(for: song), !bound.isEmpty {
+            candidates.append((.imported, bound))
+        }
+        if let adjacent = adjacentLyrics(for: song), !adjacent.isEmpty {
+            candidates.append((.adjacentFile, adjacent))
+        }
+        if let stored = song.embeddedLyrics, !stored.isEmpty {
+            candidates.append((.storedMetadata, stored))
+        }
+        return candidates
+    }
+
+    private func boundLyricsURL(for song: Song) -> URL {
+        AppDirectories.lyricsDirectory
+            .appendingPathComponent("\(song.id.uuidString).lrc")
+    }
+
+    private func boundLyrics(for song: Song) -> String? {
+        loadText(at: boundLyricsURL(for: song))
+    }
+
+    private func adjacentLyrics(for song: Song) -> String? {
         guard let audioURL = song.localURL else { return nil }
         let adjacent = audioURL.deletingPathExtension().appendingPathExtension("lrc")
-        guard FileManager.default.fileExists(atPath: adjacent.path) else { return nil }
-        return try String(contentsOf: adjacent, encoding: .utf8)
+        return loadText(at: adjacent)
+    }
+
+    private func loadText(at url: URL) -> String? {
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
+              !data.isEmpty else {
+            return nil
+        }
+        return TextDecoding.decode(data)
     }
 
     private func embeddedMetadataLyrics(for song: Song) async -> String? {
@@ -97,7 +169,7 @@ final class LyricsService {
               !lyrics.isEmpty else {
             return nil
         }
-        return lyrics
+        return TextDecoding.repaired(lyrics)
     }
 
     private func isUsableLyrics(_ document: LyricsDocument, for song: Song) -> Bool {
@@ -105,6 +177,10 @@ final class LyricsService {
             .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard !texts.isEmpty else { return false }
+
+        let joined = texts.joined(separator: "\n")
+        if TextDecoding.containsReplacementCharacter(joined) { return false }
+        if TextDecoding.looksLikeMojibake(joined) { return false }
 
         if texts.count == 1 {
             return texts[0].localizedCaseInsensitiveCompare(song.title) != .orderedSame
@@ -130,5 +206,4 @@ final class LyricsService {
         }.count
         return fakeLineCount < max(3, Int(Double(texts.count) * 0.8))
     }
-
 }

@@ -9,18 +9,30 @@ struct LyricsView: View {
     var body: some View {
         Group {
             if player.lyricsDocument.lines.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "quote.bubble")
-                        .font(.system(size: 34, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Text("暂无歌词")
-                        .font(.system(size: 18, weight: .semibold))
-                    Text("可以为当前歌曲导入同名 LRC 文件。")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                if player.lyricsState == .loading {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .controlSize(.large)
+                        Text("正在载入歌词…")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(32)
+                } else {
+                    VStack(spacing: 12) {
+                        Image(systemName: "quote.bubble")
+                            .font(.system(size: 34, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("暂无歌词")
+                            .font(.system(size: 18, weight: .semibold))
+                        Text("可以为当前歌曲导入同名 LRC 文件。")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(32)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(32)
             } else {
                 GeometryReader { geometry in
                     let topPadding = CGFloat(settings.lyricsTopPadding)

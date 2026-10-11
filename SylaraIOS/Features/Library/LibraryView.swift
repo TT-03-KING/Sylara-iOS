@@ -111,6 +111,7 @@ struct LibraryView: View {
             }
         }
         .searchable(text: $searchText, prompt: "搜索歌曲、歌手或专辑")
+        .dismissesKeyboardOnInteraction()
         .safeAreaInset(edge: .bottom) {
             if isSelecting, !selectedIDs.isEmpty {
                 MultiSelectionBar(

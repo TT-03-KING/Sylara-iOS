@@ -128,7 +128,19 @@ enum FileImportService {
             matching: [.commonIdentifierArtwork, .iTunesMetadataCoverArt]
         )
 
-        return await (title, artist, album, lyrics, artworkData)
+        let titleValue = await title
+        let artistValue = await artist
+        let albumValue = await album
+        let lyricsValue = await lyrics
+        let artworkValue = await artworkData
+
+        return (
+            titleValue.map(TextDecoding.repaired),
+            artistValue.map(TextDecoding.repaired),
+            albumValue.map(TextDecoding.repaired),
+            lyricsValue,
+            artworkValue
+        )
     }
 
     static func embeddedLyrics(for asset: AVAsset) async -> String? {
@@ -187,49 +199,23 @@ enum FileImportService {
     }
 
     private static func stringValue(for item: AVMetadataItem) async -> String? {
-        if let value = try? await item.load(.stringValue),
-           !value.isEmpty,
-           !value.contains("\u{FFFD}") {
-            return value
+        let loaded = try? await item.load(.stringValue)
+        let isUsable = loaded.map { !$0.isEmpty && !$0.contains("\u{FFFD}") } ?? false
+        var candidates: [String] = []
+        if isUsable, let value = loaded {
+            candidates.append(value)
         }
-        guard let data = try? await item.load(.dataValue), !data.isEmpty else {
-            return nil
+        if let data = try? await item.load(.dataValue),
+           !data.isEmpty,
+           let decoded = TextDecoding.decode(data) {
+            candidates.append(decoded)
         }
-        return decodeTextData(data)
+        guard !candidates.isEmpty else { return nil }
+        return TextDecoding.best(of: candidates)
     }
 
     private static func decodeTextData(_ data: Data) -> String? {
-        var payload = data
-        if let first = payload.first, first <= 3 {
-            payload.removeFirst()
-        }
-        let gb18030 = String.Encoding(
-            rawValue: CFStringConvertEncodingToNSStringEncoding(
-                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
-            )
-        )
-        let big5 = String.Encoding(
-            rawValue: CFStringConvertEncodingToNSStringEncoding(
-                CFStringEncoding(CFStringEncodings.big5.rawValue)
-            )
-        )
-        let encodings: [String.Encoding] = [
-            .utf8,
-            .utf16,
-            .utf16LittleEndian,
-            .utf16BigEndian,
-            gb18030,
-            big5,
-            .isoLatin1
-        ]
-        for encoding in encodings {
-            if let value = String(data: payload, encoding: encoding),
-               !value.isEmpty,
-               !value.contains("\u{FFFD}") {
-                return value
-            }
-        }
-        return nil
+        TextDecoding.decode(data)
     }
 
     private static func looksLikeLyrics(_ value: String) -> Bool {

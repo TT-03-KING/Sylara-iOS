@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct EmptyStateView: View {
     let icon: String
@@ -66,6 +67,27 @@ struct GlassPanel: ViewModifier {
 extension View {
     func glassPanel(cornerRadius: CGFloat = 18) -> some View {
         modifier(GlassPanel(cornerRadius: cornerRadius))
+    }
+
+    /// Hides the keyboard when the user taps outside the search field or
+    /// scrolls the list. The gesture is simultaneous so it never swallows taps
+    /// meant for rows, buttons or artwork.
+    func dismissesKeyboardOnInteraction() -> some View {
+        simultaneousGesture(
+            TapGesture().onEnded {
+                Self.endSearchEditing()
+            }
+        )
+        .scrollDismissesKeyboard(.immediately)
+    }
+
+    static func endSearchEditing() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
     }
 }
 

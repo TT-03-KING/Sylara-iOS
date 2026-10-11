@@ -44,7 +44,7 @@ struct MiniPlayerView: View {
                                     if horizontal < -threshold {
                                         player.next()
                                     } else if horizontal > threshold {
-                                        player.previous()
+                                        player.previous(restartCurrent: false)
                                     }
                                 }
                         )
@@ -58,11 +58,11 @@ struct MiniPlayerView: View {
     private func playerCard(song: Song) -> some View {
         HStack(spacing: 9) {
             HStack(spacing: 9) {
-                ArtworkView(song: song, cornerRadius: 10)
+                ArtworkView(song: song, cornerRadius: 10, maxSide: 200)
                     .frame(width: 42, height: 42)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(currentLyricText ?? "暂无歌词")
+                    Text(leadingLine(for: song))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.primary.opacity(0.86))
                         .lineLimit(1)
@@ -93,8 +93,14 @@ struct MiniPlayerView: View {
     }
 
     private func previewArtwork(_ song: Song) -> some View {
-        ArtworkView(song: song, cornerRadius: 10)
+        ArtworkView(song: song, cornerRadius: 10, maxSide: 200)
             .frame(width: 42, height: 42)
+    }
+
+    /// Shows the current lyric line, and stays neutral while lyrics are still
+    /// loading instead of briefly claiming that the song has none.
+    private func leadingLine(for song: Song) -> String {
+        currentLyricText ?? song.displayAlbum
     }
 
     private var currentLyricText: String? {

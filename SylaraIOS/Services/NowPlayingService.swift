@@ -160,6 +160,12 @@ final class NowPlayingService {
         infoCenter.nowPlayingInfo = info
     }
 
+    /// True when the system dropped the now playing payload, for example after
+    /// the app was suspended for a long time.
+    var needsRefresh: Bool {
+        infoCenter.nowPlayingInfo == nil
+    }
+
     func clear() {
         animatedArtworkCache.removeAll()
         commandCenter.likeCommand.isActive = false

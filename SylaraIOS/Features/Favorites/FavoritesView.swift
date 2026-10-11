@@ -113,6 +113,7 @@ struct FavoritesView: View {
             }
         }
         .searchable(text: $searchText, prompt: "在喜爱中搜索")
+        .dismissesKeyboardOnInteraction()
         .safeAreaInset(edge: .bottom) {
             if isSelecting, !selectedIDs.isEmpty {
                 MultiSelectionBar(

@@ -11,6 +11,8 @@ struct NowPlayingView: View {
     @State private var isScrubbing = false
     @State private var scrubProgress = 0.0
     @State private var activePanel: NowPlayingPanel = .none
+    @State private var backgroundImage: UIImage?
+    @State private var backgroundTint: UIColor?
 
     init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
@@ -145,13 +147,13 @@ struct NowPlayingView: View {
     private var background: some View {
         GeometryReader { geometry in
             ZStack {
-                if let song = player.currentSong {
-                    let baseColor = ArtworkImageCache.shared.color(for: song)
+                if player.currentSong != nil {
+                    let baseColor = backgroundTint
                         ?? UIColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 1)
                     Color(uiColor: baseColor)
 
-                    if let image = ArtworkImageCache.shared.blurredImage(for: song) {
-                        Image(uiImage: image)
+                    if let backgroundImage {
+                        Image(uiImage: backgroundImage)
                             .resizable()
                             .scaledToFill()
                             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -176,13 +178,31 @@ struct NowPlayingView: View {
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .ignoresSafeArea()
+        .task(id: player.currentSong?.id) {
+            await loadBackground()
+        }
+    }
+
+    private func loadBackground() async {
+        guard let song = player.currentSong else {
+            backgroundTint = nil
+            backgroundImage = nil
+            return
+        }
+        let tint = await ArtworkImageCache.shared.colorAsync(for: song)
+        guard !Task.isCancelled else { return }
+        backgroundTint = tint
+        let image = await ArtworkImageCache.shared.blurredImageAsync(for: song)
+        guard !Task.isCancelled else { return }
+        backgroundImage = image
     }
 
     private var largeArtwork: some View {
         ArtworkView(
             song: player.currentSong,
             cornerRadius: 26,
-            symbolScale: 0.20
+            symbolScale: 0.20,
+            maxSide: 900
         )
         .frame(maxWidth: 352)
         .compositingGroup()
@@ -197,7 +217,8 @@ struct NowPlayingView: View {
         ArtworkView(
             song: player.currentSong,
             cornerRadius: 10,
-            symbolScale: 0.22
+            symbolScale: 0.22,
+            maxSide: 220
         )
         .frame(width: 54, height: 54)
         .transition(.opacity)

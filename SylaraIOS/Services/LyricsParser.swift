@@ -19,6 +19,11 @@ enum LyricsParser {
         var isTranslation: Bool
     }
 
+    private struct TimedSegment {
+        var time: TimeInterval
+        var text: String
+    }
+
     private enum TextScript {
         case cjk
         case latin
@@ -82,10 +87,29 @@ enum LyricsParser {
                 continue
             }
 
-            let wordResult = parseWordTimings(from: content)
-            let text = cleanText(wordResult.text)
-            guard !text.isEmpty || !wordResult.words.isEmpty else { continue }
             let isTranslation = isTranslationLine(content)
+            let text: String
+            let words: [LyricWord]
+            if timestampMatches.count >= 2 {
+                // Karaoke style LRC: several timestamps on a single line, one per
+                // syllable or word, for example `[00:12.00]你[00:12.50]好`.
+                let segments = timedSegments(from: timestampMatches, in: line)
+                let segmentWords = segments
+                    .filter { !$0.text.isEmpty }
+                    .map { LyricWord(startTime: $0.time, endTime: $0.time, text: $0.text) }
+                let joined = segmentWords.map(\.text).joined()
+                let cleaned = cleanText(joined)
+                if cleaned.isEmpty, segmentWords.isEmpty {
+                    continue
+                }
+                text = cleaned
+                words = cleaned == joined ? segmentWords : []
+            } else {
+                let wordResult = parseWordTimings(from: content)
+                text = cleanText(wordResult.text)
+                words = wordResult.words
+            }
+            guard !text.isEmpty || !words.isEmpty else { continue }
             let rawStartIndex = rawLines.count
             if let timestampMatch = timestampMatches.first,
                let time = timestampValue(from: timestampMatch, in: line) {
@@ -93,7 +117,7 @@ enum LyricsParser {
                     RawLine(
                         startTime: time,
                         text: text,
-                        words: wordResult.words,
+                        words: words,
                         sourceOrder: order,
                         isTranslation: isTranslation
                     )
@@ -338,6 +362,32 @@ enum LyricsParser {
             withTemplate: ""
         )
         return (plain, words)
+    }
+
+    private static func timedSegments(
+        from matches: [NSTextCheckingResult],
+        in line: String
+    ) -> [TimedSegment] {
+        var segments: [TimedSegment] = []
+        for index in matches.indices {
+            let match = matches[index]
+            guard let time = timestampValue(from: match, in: line) else { continue }
+            let textStart = match.range.upperBound
+            let textEnd = index + 1 < matches.count
+                ? matches[index + 1].range.location
+                : line.utf16.count
+            guard textEnd > textStart,
+                  let range = Range(
+                    NSRange(location: textStart, length: textEnd - textStart),
+                    in: line
+                  ) else {
+                continue
+            }
+            let text = String(line[range])
+            guard !text.isEmpty else { continue }
+            segments.append(TimedSegment(time: time, text: text))
+        }
+        return segments
     }
 
     private static func completeWordTimings(
