@@ -20,10 +20,11 @@ enum TextDecoding {
         )
     )
 
+    /// Windows-1252, written as its raw `kCFStringEncodingWindowsLatin1` value
+    /// (0x0500) because the `CFStringEncodings` case for it is not available in
+    /// every SDK.
     static let windowsLatin1: String.Encoding = String.Encoding(
-        rawValue: CFStringConvertEncodingToNSStringEncoding(
-            CFStringEncoding(CFStringEncodings.windowsLatin1.rawValue)
-        )
+        rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(0x0500))
     )
 
     /// Frequent simplified Chinese characters. Lyrics are made of these; the

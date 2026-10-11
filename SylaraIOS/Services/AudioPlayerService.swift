@@ -131,7 +131,7 @@ final class AudioPlayerService {
         case .systemPlayer:
             systemPlayer.play()
         case .none:
-            if let song = currentSong {
+            if currentSong != nil {
                 playCurrent(startAt: currentTime, autoplay: true)
                 return
             }
