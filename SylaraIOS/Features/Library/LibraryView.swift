@@ -220,9 +220,6 @@ struct LibraryView: View {
         .onTapGesture {
             handleTap(song)
         }
-        .onAppear {
-            library.verifyTagsIfNeeded(song)
-        }
         .transition(.scale(scale: 0.96).combined(with: .opacity))
     }
 
@@ -241,9 +238,6 @@ struct LibraryView: View {
         }
         .onTapGesture {
             handleTap(song)
-        }
-        .onAppear {
-            library.verifyTagsIfNeeded(song)
         }
     }
 

@@ -7,7 +7,7 @@ struct ImportProgressOverlay: View {
     var body: some View {
         VStack(spacing: 16) {
             if let image = artworkImage {
-                ScanningArtworkView(image: image)
+                ImportingArtworkView(image: image)
             } else {
                 ProgressView()
                     .controlSize(.large)
@@ -48,37 +48,24 @@ struct ImportProgressOverlay: View {
     }
 }
 
-/// Cover being scanned in: a bright band keeps sweeping over the artwork while
-/// the library import walks through the songs.
-private struct ScanningArtworkView: View {
+/// Cover of the song being imported. It simply fades and scales in, without any
+/// animated highlight over the image itself.
+private struct ImportingArtworkView: View {
     let image: UIImage
 
-    @State private var sweep: CGFloat = -0.36
     @State private var appeared = false
 
     private let side: CGFloat = 96
 
     var body: some View {
-        ZStack {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(width: side, height: side)
-
-            LinearGradient(
-                colors: [.clear, .white.opacity(0.72), .clear],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: side * 0.46)
-            .offset(y: sweep * side)
-            .blendMode(.plusLighter)
-        }
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFill()
         .frame(width: side, height: side)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(.white.opacity(0.22), lineWidth: 0.8)
+                .stroke(.white.opacity(0.18), lineWidth: 0.6)
         }
         .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
         .scaleEffect(appeared ? 1 : 0.9)
@@ -86,9 +73,6 @@ private struct ScanningArtworkView: View {
         .onAppear {
             withAnimation(.easeOut(duration: 0.22)) {
                 appeared = true
-            }
-            withAnimation(.linear(duration: 1.3).repeatForever(autoreverses: false)) {
-                sweep = 0.74
             }
         }
     }

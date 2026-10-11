@@ -49,22 +49,31 @@ struct LaunchContainerView: View {
                 Spacer(minLength: 0)
 
                 if let artwork {
-                    // Drawn whole, never cropped or zoomed: the gradient behind
-                    // blends the cover into the top and bottom edges.
                     Image(uiImage: artwork)
                         .resizable()
                         .scaledToFit()
-                        .frame(maxWidth: 290, maxHeight: 290)
-                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .frame(maxWidth: 340, maxHeight: 340)
+                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            RoundedRectangle(cornerRadius: 26, style: .continuous)
                                 .stroke(.white.opacity(0.16), lineWidth: 0.6)
                         }
                         .shadow(color: .black.opacity(0.34), radius: 34, y: 20)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
 
-                branding
+                if settings.showLaunchProgress {
+                    GeometryReader { geometry in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(.white.opacity(0.18))
+                            Capsule()
+                                .fill(.white)
+                                .frame(width: geometry.size.width * progress)
+                        }
+                    }
+                    .frame(width: 190, height: 4)
+                }
 
                 Spacer(minLength: 0)
             }
@@ -101,34 +110,6 @@ struct LaunchContainerView: View {
         }
     }
 
-    private var branding: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "waveform.circle.fill")
-                    .font(.system(size: 26, weight: .semibold))
-                    .symbolRenderingMode(.hierarchical)
-                Text("Sylara")
-                    .font(.system(size: 32, weight: .bold, design: .serif))
-                    .italic()
-            }
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
-
-            if settings.showLaunchProgress {
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(.white.opacity(0.18))
-                        Capsule()
-                            .fill(.white)
-                            .frame(width: geometry.size.width * progress)
-                    }
-                }
-                .frame(width: 190, height: 4)
-                .padding(.top, 10)
-            }
-        }
-    }
 
     private func loadArtwork() async {
         guard let song = player.currentSong else {

@@ -457,20 +457,14 @@ private struct RoutePickerButton: View {
     let size: CGFloat
 
     var body: some View {
-        ZStack {
-            Image(systemName: "airplayaudio")
-                .font(.system(size: max(21, size * 0.30), weight: .semibold))
-                .foregroundStyle(.white)
-            RoutePickerRepresentable()
-                .opacity(0.001)
-        }
+        // A real route picker draws its own AirPlay glyph, so tapping it opens
+        // the output menu. The previous version faked the icon and hid the real
+        // control at 0.001 opacity, which is why taps did nothing.
+        RoutePickerRepresentable()
             .frame(width: size, height: size)
-            .background(Color.clear, in: Circle())
-        .overlay {
-            Circle()
-                .stroke(Color.clear, lineWidth: 0.6)
-        }
         .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .accessibilityLabel("选择播放设备")
     }
 }
 
@@ -478,7 +472,9 @@ private struct RoutePickerRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.tintColor = .white
-        picker.accessibilityLabel = "选择播放设备"
+        picker.activeTintColor = .white
+        picker.prioritizesVideoDevices = false
+        picker.backgroundColor = .clear
         return picker
     }
 
