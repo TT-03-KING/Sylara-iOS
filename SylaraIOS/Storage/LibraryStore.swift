@@ -95,7 +95,15 @@ final class LibraryStore {
     private func verifyTags(batchSize: Int) async {
         do {
             let songs = try fetchSongs()
-            let pending = songs.filter { $0.metadataCheckedAt == nil }
+            let pending = songs
+                .filter { $0.metadataCheckedAt == nil }
+                // Songs the user actually listens to get checked first, so a
+                // wrong name is corrected as early as possible.
+                .sorted { lhs, rhs in
+                    let lhsDate = lhs.lastPlayedAt ?? lhs.dateAdded
+                    let rhsDate = rhs.lastPlayedAt ?? rhs.dateAdded
+                    return lhsDate > rhsDate
+                }
             guard !pending.isEmpty else { return }
             var repaired = 0
             for (index, song) in pending.prefix(batchSize).enumerated() {
