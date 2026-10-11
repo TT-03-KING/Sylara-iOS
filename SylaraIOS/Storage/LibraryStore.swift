@@ -12,9 +12,6 @@ final class LibraryStore {
     var errorPresentation: AppErrorPresentation?
     var noticeMessage: String?
     @ObservationIgnored var onMediaLibrarySongsDeleted: (([Song]) -> Void)?
-    @ObservationIgnored private var tagCheckQueue: [UUID] = []
-    @ObservationIgnored private var queuedTagChecks = Set<UUID>()
-    @ObservationIgnored private var isCheckingTags = false
 
     @ObservationIgnored private let context: ModelContext
 
@@ -80,20 +77,22 @@ final class LibraryStore {
 
     // MARK: - Tag verification
 
-    /// Queues one song for tag verification. Used when playback starts so a
-    /// wrong name is corrected the moment the user looks at it.
+    /// Verifies one song's tags. Used when playback starts so a wrong name is
+    /// corrected the moment the user looks at it.
     func verifyTagsForPlayingSong(_ song: Song) {
         guard song.metadataCheckedAt == nil, Self.needsTagCheck(song) else { return }
-        guard queuedTagChecks.insert(song.id).inserted else { return }
-        tagCheckQueue.append(song.id)
-        startTagCheckWorkerIfNeeded()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.verifyTags(of: song)
+            try? self.save()
+        }
     }
 
-    /// Verifies every song that has not been checked yet. This runs right after
-    /// a media library import or sync instead of on launch: the import may take
-    /// longer, but every later launch has no tag reads at all and therefore no
-    /// stutter.
-    func runTagSweep() {
+    /// Reads the tags of every song that has not been checked yet. It is awaited
+    /// from the import and sync, while their progress overlay is still on
+    /// screen, so browsing afterwards and every later launch have nothing left
+    /// to read. Tag reads are I/O bound, so several run at once.
+    private func verifyAllTags() async {
         guard let songs = try? fetchSongs() else { return }
         let pending = songs
             .filter { $0.metadataCheckedAt == nil && Self.needsTagCheck($0) }
@@ -104,50 +103,79 @@ final class LibraryStore {
             }
         guard !pending.isEmpty else { return }
 
-        AppLog.log("Tag sweep started, songs=\(pending.count)")
-        for song in pending where queuedTagChecks.insert(song.id).inserted {
-            tagCheckQueue.append(song.id)
-        }
-        startTagCheckWorkerIfNeeded()
-    }
-
-    private func startTagCheckWorkerIfNeeded() {
-        guard !isCheckingTags else { return }
-        isCheckingTags = true
-        Task { @MainActor [weak self] in
-            await self?.drainTagCheckQueue()
-            self?.isCheckingTags = false
-        }
-    }
-
-    private func drainTagCheckQueue() async {
-        var repaired = 0
+        let total = pending.count
+        AppLog.log("Tag sweep started, songs=\(total)")
         var checked = 0
-        while !tagCheckQueue.isEmpty {
-            let id = tagCheckQueue.removeFirst()
-            queuedTagChecks.remove(id)
-            guard let song = song(with: id) else { continue }
-            checked += 1
-            if await verifyTags(of: song) {
-                repaired += 1
-            }
-            if checked.isMultiple(of: 8) {
-                // Batched writes: saving per song kept the main thread busy
-                // while the user was scrolling.
-                try? save()
-            }
-            try? await Task.sleep(nanoseconds: 60_000_000)
-        }
-        try? save()
-        AppLog.log("Tag verification finished, checked=\(checked), repaired=\(repaired)")
-    }
+        var repaired = 0
 
-    private func song(with id: UUID) -> Song? {
-        var descriptor = FetchDescriptor<Song>(
-            predicate: #Predicate { $0.id == id }
-        )
-        descriptor.fetchLimit = 1
-        return (try? context.fetch(descriptor))?.first
+        for chunk in pending.chunked(into: 4) {
+            var requests: [(song: Song, url: URL, current: (title: String, artist: String, album: String))] = []
+            for song in chunk {
+                guard let url = fileURL(for: song) else {
+                    // Nothing readable: mark it so it is not retried forever.
+                    song.metadataCheckedAt = Date()
+                    checked += 1
+                    continue
+                }
+                requests.append((song, url, (song.title, song.artist, song.album)))
+            }
+
+            let refinements = await withTaskGroup(
+                of: (Int, (title: String?, artist: String?, album: String?)?).self,
+                returning: [(Int, (title: String?, artist: String?, album: String?)?)].self
+            ) { group in
+                for (index, request) in requests.enumerated() {
+                    let url = request.url
+                    let current = request.current
+                    group.addTask {
+                        let refined = await FileImportService.refinedMetadata(
+                            for: AVURLAsset(url: url),
+                            current: current
+                        )
+                        return (index, refined)
+                    }
+                }
+                var results: [(Int, (title: String?, artist: String?, album: String?)?)] = []
+                for await result in group {
+                    results.append(result)
+                }
+                return results
+            }
+
+            for (index, refined) in refinements where requests.indices.contains(index) {
+                let song = requests[index].song
+                song.metadataCheckedAt = Date()
+                checked += 1
+                guard let refined = refined else { continue }
+                var changed = false
+                if let title = refined.title, title != song.title {
+                    song.title = title
+                    changed = true
+                }
+                if let artist = refined.artist, artist != song.artist {
+                    song.artist = artist
+                    changed = true
+                }
+                if let album = refined.album, album != song.album {
+                    song.album = album
+                    changed = true
+                }
+                if changed {
+                    song.modifiedAt = Date()
+                    repaired += 1
+                    AppLog.log("Repaired tags for \(song.title)")
+                }
+            }
+
+            try? save()
+            importProgress = ImportProgress(
+                title: "正在整理歌曲信息",
+                completed: checked,
+                total: total,
+                artworkData: importProgress?.artworkData
+            )
+        }
+        AppLog.log("Tag verification finished, checked=\(checked), repaired=\(repaired)")
     }
 
     @discardableResult
@@ -201,17 +229,11 @@ final class LibraryStore {
 
     // MARK: - Artwork preload
 
-    /// Cover art of media library songs is read on demand, which can leave gaps
-    /// right after the first sync. This pass fills them in ahead of time, slowly
-    /// enough that scrolling stays smooth.
-    /// Runs the work that used to happen on launch, right after an import or
-    /// sync: missing covers first, then tag verification. Later launches have
-    /// nothing to preload and therefore no stutter.
-    func runPostImportMaintenance() {
-        Task { @MainActor [weak self] in
-            await self?.fillMissingArtwork()
-            self?.runTagSweep()
-        }
+    /// Fills in missing cover art and verifies tags while the import or sync
+    /// overlay is still visible, so nothing is left to load afterwards.
+    func runPostImportMaintenance() async {
+        await fillMissingArtwork()
+        await verifyAllTags()
     }
 
     /// Loads the cover of one song right away, used when it starts playing.
@@ -441,7 +463,7 @@ final class LibraryStore {
                 : "媒体库中的歌曲已经全部导入"
             AppLog.log("System media library import completed, imported=\(importedCount)")
             AppLog.log("Media library import artwork: \(artworkFetched)/\(importedCount)")
-            runPostImportMaintenance()
+            await runPostImportMaintenance()
         } catch {
             AppLog.log("System media library import failed: \(error.localizedDescription)")
             present(error, title: "媒体库导入失败")
@@ -616,7 +638,7 @@ final class LibraryStore {
                 ? "新增 \(importedCount) 首，更新 \(updatedCount) 首"
                 : "新增 \(importedCount) 首，更新 \(updatedCount) 首，移除 \(removedSongs.count) 首"
             AppLog.log("Media library sync finished, new=\(importedCount), updated=\(updatedCount)")
-            runPostImportMaintenance()
+            await runPostImportMaintenance()
         } catch {
             present(error, title: "同步媒体库失败")
         }
@@ -1057,5 +1079,14 @@ final class LibraryStore {
 private extension String {
     var nilIfEmpty: String? {
         isEmpty ? nil : self
+    }
+}
+
+private extension Array {
+    func chunked(into size: Int) -> [[Element]] {
+        guard size > 0, count > size else { return [self] }
+        return stride(from: 0, to: count, by: size).map {
+            Array(self[$0..<Swift.min($0 + size, count)])
+        }
     }
 }

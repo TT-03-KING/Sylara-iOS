@@ -125,6 +125,9 @@ struct LibraryView: View {
                         showsDeleteConfirmation = true
                     }
                 )
+                // Keep the action bar above the mini player instead of letting
+                // it sit underneath.
+                .padding(.bottom, player.hasCurrentSong ? 66 : 0)
             }
         }
         .sheet(isPresented: $showsImporter) {
@@ -164,6 +167,34 @@ struct LibraryView: View {
                 ImportProgressOverlay(progress: progress)
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if isSearching, !filteredSongs.isEmpty {
+                HStack(spacing: 10) {
+                    Button(isSelecting ? "完成" : "选择") {
+                        isSelecting.toggle()
+                        if !isSelecting {
+                            selectedIDs.removeAll()
+                        }
+                    }
+                    if isSelecting {
+                        Button("全选") {
+                            selectedIDs.formUnion(filteredSongs.map(\.id))
+                        }
+                    }
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .glassPanel(cornerRadius: 15)
+                .padding(.top, 6)
+                .padding(.trailing, 14)
+            }
+        }
+    }
+
+    private var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     @ViewBuilder

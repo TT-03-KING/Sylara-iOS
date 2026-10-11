@@ -457,29 +457,30 @@ private struct RoutePickerButton: View {
     let size: CGFloat
 
     var body: some View {
-        // A real route picker draws its own AirPlay glyph, so tapping it opens
-        // the output menu. The previous version faked the icon and hid the real
-        // control at 0.001 opacity, which is why taps did nothing.
-        RoutePickerRepresentable()
-            .frame(width: glyphSize, height: glyphSize)
-            .frame(width: size, height: size)
-        .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
-        .accessibilityLabel("选择播放设备")
-    }
+        // The real picker fills the whole slot so the tap area matches the other
+        // two buttons, and it is drawn with a clear tint so only the matching
+        // SF Symbol on top is visible. (An invisible view is not tappable, which
+        // is why hiding the picker behind a fake icon never worked.)
+        ZStack {
+            RoutePickerRepresentable()
+                .frame(width: size, height: size)
 
-    /// The route picker draws its glyph across its whole bounds, so its frame is
-    /// kept at icon size to match the lyrics and queue buttons.
-    private var glyphSize: CGFloat {
-        max(23, size * 0.32)
+            Image(systemName: "airplayaudio")
+                .font(.system(size: max(21, size * 0.30), weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: size, height: size)
+                .allowsHitTesting(false)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityLabel("选择播放设备")
     }
 }
 
 private struct RoutePickerRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        picker.tintColor = .white
-        picker.activeTintColor = .white
+        picker.tintColor = .clear
+        picker.activeTintColor = .clear
         picker.prioritizesVideoDevices = false
         picker.backgroundColor = .clear
         return picker
