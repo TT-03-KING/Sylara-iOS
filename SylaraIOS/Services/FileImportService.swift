@@ -350,9 +350,7 @@ enum FileImportService {
         let exactIdentifiers: Set<AVMetadataIdentifier> = [
             .commonIdentifierArtwork,
             .iTunesMetadataCoverArt,
-            .id3MetadataAttachedPicture,
-            .quickTimeMetadataCoverArt,
-            .isoMetadataCoverArt
+            .id3MetadataAttachedPicture
         ]
         let keywords = [
             "apic", "covr", "coverart", "cover", "artwork", "picture", "image", "thumbnail"
