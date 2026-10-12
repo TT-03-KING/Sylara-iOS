@@ -10,7 +10,7 @@ struct LibraryView: View {
     @Query private var songs: [Song]
 
     @State private var searchText = ""
-    @State private var viewStyle: LibraryViewStyle = .grid
+    @AppStorage("sylara.ios.libraryViewStyle") private var viewStyle: LibraryViewStyle = .grid
     @State private var showsImporter = false
     @State private var isSelecting = false
     @State private var selectedIDs = Set<UUID>()
@@ -64,11 +64,9 @@ struct LibraryView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if !songs.isEmpty {
                     Button {
-                        withAnimation {
-                            isSelecting.toggle()
-                            if !isSelecting {
-                                selectedIDs.removeAll()
-                            }
+                        isSelecting.toggle()
+                        if !isSelecting {
+                            selectedIDs.removeAll()
                         }
                     } label: {
                         Image(systemName: isSelecting ? "checkmark.circle.fill" : "checkmark.circle")
@@ -111,6 +109,7 @@ struct LibraryView: View {
             }
         }
         .searchable(text: $searchText, prompt: "搜索歌曲、歌手或专辑")
+        .dismissesKeyboardOnInteraction()
         .safeAreaInset(edge: .bottom) {
             if isSelecting, !selectedIDs.isEmpty {
                 MultiSelectionBar(
@@ -126,6 +125,9 @@ struct LibraryView: View {
                         showsDeleteConfirmation = true
                     }
                 )
+                // Keep the action bar above the mini player instead of letting
+                // it sit underneath.
+                .padding(.bottom, player.hasCurrentSong ? 66 : 0)
             }
         }
         .sheet(isPresented: $showsImporter) {
@@ -165,62 +167,108 @@ struct LibraryView: View {
                 ImportProgressOverlay(progress: progress)
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if isSearching, !filteredSongs.isEmpty {
+                HStack(spacing: 10) {
+                    Button(isSelecting ? "完成" : "选择") {
+                        isSelecting.toggle()
+                        if !isSelecting {
+                            selectedIDs.removeAll()
+                        }
+                    }
+                    if isSelecting {
+                        Button("全选") {
+                            selectedIDs.formUnion(filteredSongs.map(\.id))
+                        }
+                    }
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .glassPanel(cornerRadius: 15)
+                .padding(.top, 6)
+                .padding(.trailing, 14)
+            }
+        }
+    }
+
+    private var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     @ViewBuilder
     private var songContent: some View {
-        switch viewStyle {
-        case .grid:
-            ScrollView {
-                LazyVGrid(
-                    columns: [
-                        GridItem(
-                            .adaptive(minimum: gridMinimum),
-                            spacing: gridSpacing
-                        )
-                    ],
-                    spacing: gridSpacing
-                ) {
-                    ForEach(filteredSongs) { song in
-                        SongGridCell(
-                            song: song,
-                            isSelecting: isSelecting,
-                            isSelected: selectedIDs.contains(song.id),
-                            isCurrent: player.currentSong?.id == song.id,
-                            isPlaying: player.isPlaying
-                        )
-                        .contextMenu {
-                            songContextMenu(for: song)
+        ScrollView {
+            VStack(spacing: 0) {
+                switch viewStyle {
+                case .grid:
+                    LazyVGrid(
+                        columns: [
+                            GridItem(
+                                .adaptive(minimum: gridMinimum),
+                                spacing: gridSpacing
+                            )
+                        ],
+                        spacing: gridSpacing
+                    ) {
+                        ForEach(filteredSongs) { song in
+                            songCell(song)
                         }
-                        .onTapGesture {
-                            handleTap(song)
-                        }
-                        .transition(.scale(scale: 0.96).combined(with: .opacity))
                     }
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
-                .animation(.snappy(duration: 0.24), value: filteredSongs.map(\.id))
-            }
-        case .list:
-            List(filteredSongs) { song in
-                SongListRow(
-                    song: song,
-                    isSelecting: isSelecting,
-                    isSelected: selectedIDs.contains(song.id),
-                    isCurrent: player.currentSong?.id == song.id,
-                    isPlaying: player.isPlaying
-                )
-                .contextMenu {
-                    songContextMenu(for: song)
-                }
-                .onTapGesture {
-                    handleTap(song)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
+                    .animation(.snappy(duration: 0.24), value: filteredSongs.map(\.id))
+
+                case .list:
+                    LazyVStack(spacing: 0) {
+                        ForEach(filteredSongs) { song in
+                            songRow(song)
+                            Divider()
+                                .padding(.leading, 74)
+                        }
+                    }
+                    .padding(.top, 8)
+                    .padding(.bottom, player.hasCurrentSong ? 76 : 24)
                 }
             }
-            .listStyle(.plain)
-            .safeAreaPadding(.bottom, player.hasCurrentSong ? 76 : 0)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func songCell(_ song: Song) -> some View {
+        SongGridCell(
+            song: song,
+            isSelecting: isSelecting,
+            isSelected: selectedIDs.contains(song.id),
+            isCurrent: player.currentSong?.id == song.id,
+            isPlaying: player.isPlaying
+        )
+        .contextMenu {
+            songContextMenu(for: song)
+        }
+        .onTapGesture {
+            handleTap(song)
+        }
+        .transition(.scale(scale: 0.96).combined(with: .opacity))
+    }
+
+    private func songRow(_ song: Song) -> some View {
+        SongListRow(
+            song: song,
+            isSelecting: isSelecting,
+            isSelected: selectedIDs.contains(song.id),
+            isCurrent: player.currentSong?.id == song.id,
+            isPlaying: player.isPlaying
+        )
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .contextMenu {
+            songContextMenu(for: song)
+        }
+        .onTapGesture {
+            handleTap(song)
         }
     }
 
@@ -282,6 +330,8 @@ struct LibraryView: View {
             }
         } else {
             player.play(song: song, in: sorted(songs), title: "全部歌曲")
+            // Starting a song should get the keyboard out of the way.
+            Self.endSearchEditing()
         }
     }
 
@@ -309,8 +359,10 @@ struct LibraryView: View {
                 }
                 return albumOrder == .orderedAscending
             }
-        case .duration:
-            return source.sorted { $0.duration < $1.duration }
+        case .modified:
+            return source.sorted {
+                ($0.modifiedAt ?? $0.dateAdded) > ($1.modifiedAt ?? $1.dateAdded)
+            }
         case .playCount:
             return source.sorted { $0.playCount > $1.playCount }
         }
@@ -329,53 +381,7 @@ struct LibraryView: View {
     }
 }
 
-private enum LibraryViewStyle {
+private enum LibraryViewStyle: String {
     case grid
     case list
-}
-
-private struct AudioDocumentPicker: UIViewControllerRepresentable {
-    let onSelect: ([URL]) -> Void
-    let onCancel: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onSelect: onSelect, onCancel: onCancel)
-    }
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(
-            forOpeningContentTypes: [.audio],
-            asCopy: false
-        )
-        picker.allowsMultipleSelection = true
-        picker.shouldShowFileExtensions = true
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(
-        _ uiViewController: UIDocumentPickerViewController,
-        context: Context
-    ) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        private let onSelect: ([URL]) -> Void
-        private let onCancel: () -> Void
-
-        init(onSelect: @escaping ([URL]) -> Void, onCancel: @escaping () -> Void) {
-            self.onSelect = onSelect
-            self.onCancel = onCancel
-        }
-
-        func documentPicker(
-            _ controller: UIDocumentPickerViewController,
-            didPickDocumentsAt urls: [URL]
-        ) {
-            onSelect(urls)
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            onCancel()
-        }
-    }
 }

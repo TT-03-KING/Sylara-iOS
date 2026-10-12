@@ -11,6 +11,8 @@ struct NowPlayingView: View {
     @State private var isScrubbing = false
     @State private var scrubProgress = 0.0
     @State private var activePanel: NowPlayingPanel = .none
+    @State private var backgroundImage: UIImage?
+    @State private var backgroundTint: UIColor?
 
     init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
@@ -42,6 +44,11 @@ struct NowPlayingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)
+        .onAppear {
+            // Entering the player always closes the keyboard, even if the user
+            // was searching right before.
+            Self.endSearchEditing()
+        }
     }
 
     private var standardHeader: some View {
@@ -145,13 +152,13 @@ struct NowPlayingView: View {
     private var background: some View {
         GeometryReader { geometry in
             ZStack {
-                if let song = player.currentSong {
-                    let baseColor = ArtworkImageCache.shared.color(for: song)
+                if player.currentSong != nil {
+                    let baseColor = backgroundTint
                         ?? UIColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 1)
                     Color(uiColor: baseColor)
 
-                    if let image = ArtworkImageCache.shared.blurredImage(for: song) {
-                        Image(uiImage: image)
+                    if let backgroundImage {
+                        Image(uiImage: backgroundImage)
                             .resizable()
                             .scaledToFill()
                             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -176,13 +183,31 @@ struct NowPlayingView: View {
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .ignoresSafeArea()
+        .task(id: player.currentSong?.id) {
+            await loadBackground()
+        }
+    }
+
+    private func loadBackground() async {
+        guard let song = player.currentSong else {
+            backgroundTint = nil
+            backgroundImage = nil
+            return
+        }
+        let tint = await ArtworkImageCache.shared.colorAsync(for: song)
+        guard !Task.isCancelled else { return }
+        backgroundTint = tint
+        let image = await ArtworkImageCache.shared.blurredImageAsync(for: song)
+        guard !Task.isCancelled else { return }
+        backgroundImage = image
     }
 
     private var largeArtwork: some View {
         ArtworkView(
             song: player.currentSong,
             cornerRadius: 26,
-            symbolScale: 0.20
+            symbolScale: 0.20,
+            maxSide: 900
         )
         .frame(maxWidth: 352)
         .compositingGroup()
@@ -197,7 +222,8 @@ struct NowPlayingView: View {
         ArtworkView(
             song: player.currentSong,
             cornerRadius: 10,
-            symbolScale: 0.22
+            symbolScale: 0.22,
+            maxSide: 220
         )
         .frame(width: 54, height: 54)
         .transition(.opacity)
@@ -431,28 +457,32 @@ private struct RoutePickerButton: View {
     let size: CGFloat
 
     var body: some View {
+        // The real picker fills the whole slot so the tap area matches the other
+        // two buttons, and it is drawn with a clear tint so only the matching
+        // SF Symbol on top is visible. (An invisible view is not tappable, which
+        // is why hiding the picker behind a fake icon never worked.)
         ZStack {
+            RoutePickerRepresentable()
+                .frame(width: size, height: size)
+
             Image(systemName: "airplayaudio")
                 .font(.system(size: max(21, size * 0.30), weight: .semibold))
                 .foregroundStyle(.white)
-            RoutePickerRepresentable()
-                .opacity(0.001)
-        }
-            .frame(width: size, height: size)
-            .background(Color.clear, in: Circle())
-        .overlay {
-            Circle()
-                .stroke(Color.clear, lineWidth: 0.6)
+                .frame(width: size, height: size)
+                .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity)
+        .accessibilityLabel("选择播放设备")
     }
 }
 
 private struct RoutePickerRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        picker.tintColor = .white
-        picker.accessibilityLabel = "选择播放设备"
+        picker.tintColor = .clear
+        picker.activeTintColor = .clear
+        picker.prioritizesVideoDevices = false
+        picker.backgroundColor = .clear
         return picker
     }
 

@@ -64,10 +64,19 @@ struct ImportProgress: Equatable {
     var title: String
     var completed: Int
     var total: Int
+    /// Cover of the song currently being scanned, for the import animation.
+    var artworkData: Data? = nil
 
     var fraction: Double {
         guard total > 0 else { return 0 }
         return min(1, Double(completed) / Double(total))
+    }
+
+    static func == (lhs: ImportProgress, rhs: ImportProgress) -> Bool {
+        lhs.title == rhs.title
+            && lhs.completed == rhs.completed
+            && lhs.total == rhs.total
+            && lhs.artworkData?.count == rhs.artworkData?.count
     }
 }
 

@@ -34,10 +34,8 @@ struct SylaraApp: App {
 
         library.prepare()
         let songs = (try? library.fetchSongs()) ?? []
-        player.restoreLastSessionImmediately(
-            from: songs,
-            honorResumeSetting: settings.resumePlayback
-        )
+        player.restoreLastSessionImmediately(from: songs)
+        MediaLibraryService.startObservingLibraryChanges()
     }
 
     var body: some Scene {

@@ -104,8 +104,6 @@ struct SettingsView: View {
                 player.playbackMode = newValue
             }
 
-            Toggle("记住上次播放进度", isOn: $settings.resumePlayback)
-
             Toggle("锁屏动态封面", isOn: $settings.animatedArtworkEnabled)
                 .onChange(of: settings.animatedArtworkEnabled) { _, _ in
                     player.refreshNowPlaying()

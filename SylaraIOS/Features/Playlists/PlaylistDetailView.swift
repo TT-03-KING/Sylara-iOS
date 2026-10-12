@@ -124,6 +124,7 @@ struct PlaylistDetailView: View {
             }
         }
         .searchable(text: $searchText, prompt: "在歌单中搜索")
+        .dismissesKeyboardOnInteraction()
         .safeAreaInset(edge: .bottom) {
             if isSelecting, !selectedIDs.isEmpty {
                 MultiSelectionBar(
@@ -354,6 +355,7 @@ private struct AddSongsToPlaylistSheet: View {
             .navigationTitle("添加歌曲")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "搜索资料库")
+            .dismissesKeyboardOnInteraction()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }

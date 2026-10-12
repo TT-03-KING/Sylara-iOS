@@ -15,6 +15,7 @@ final class AudioPlayerService {
     private(set) var queueTitle = "播放列表"
     private(set) var currentLyricIndex: Int?
     private(set) var lyricsDocument: LyricsDocument = .empty
+    private(set) var lyricsState: LyricsLoadState = .loading
     private(set) var lyricsOffset: TimeInterval = 0
     var playbackMode: PlaybackMode {
         didSet {
@@ -23,7 +24,10 @@ final class AudioPlayerService {
         }
     }
     var repeatMode: RepeatMode {
-        didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: Keys.repeatMode) }
+        didSet {
+            UserDefaults.standard.set(repeatMode.rawValue, forKey: Keys.repeatMode)
+            queueRevision += 1
+        }
     }
 
     @ObservationIgnored private let library: LibraryStore
@@ -36,11 +40,19 @@ final class AudioPlayerService {
     @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
     @ObservationIgnored private var systemTimer: Timer?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
-    @ObservationIgnored private var lastPersistedSecond = -1
     @ObservationIgnored private var currentIndex: Int?
+    @ObservationIgnored private var pendingNext: (index: Int, songID: UUID?, revision: Int)?
+    @ObservationIgnored private var pendingPrevious: (index: Int, songID: UUID?, revision: Int)?
+    @ObservationIgnored private var queueRevision = 0
     @ObservationIgnored private var backend: PlaybackBackend = .none
     @ObservationIgnored private var playbackAnchorTime: TimeInterval = 0
     @ObservationIgnored private var playbackAnchorDate: Date?
+
+    enum LyricsLoadState {
+        case loading
+        case available
+        case unavailable
+    }
 
     private enum PlaybackBackend {
         case none
@@ -71,14 +83,17 @@ final class AudioPlayerService {
         currentSong != nil
     }
 
+    /// The song that the next button, a right to left swipe and the automatic
+    /// advance at the end of the track will all play.
     var nextQueueSong: Song? {
-        guard queue.count > 1, let currentIndex else { return nil }
-        return queue[(currentIndex + 1) % queue.count]
+        guard let index = resolvedNextIndex(), queue.indices.contains(index) else { return nil }
+        return queue[index]
     }
 
+    /// The song that a left to right swipe will play.
     var previousQueueSong: Song? {
-        guard queue.count > 1, let currentIndex else { return nil }
-        return queue[(currentIndex - 1 + queue.count) % queue.count]
+        guard let index = resolvedPreviousIndex(), queue.indices.contains(index) else { return nil }
+        return queue[index]
     }
 
     func play(song: Song, in songs: [Song], title: String) {
@@ -86,9 +101,10 @@ final class AudioPlayerService {
         sourceQueue = normalizedQueue
         queueTitle = title
         queue = orderedQueue(from: normalizedQueue, keepingFirst: song)
+        queueRevision += 1
         currentIndex = queue.firstIndex(where: { $0.id == song.id }) ?? 0
         persistQueueContext()
-        playCurrent(startAt: resumablePosition(for: song), autoplay: true)
+        playCurrent(startAt: 0, autoplay: true)
     }
 
     func togglePlayPause() {
@@ -115,7 +131,7 @@ final class AudioPlayerService {
         case .systemPlayer:
             systemPlayer.play()
         case .none:
-            if let song = currentSong {
+            if currentSong != nil {
                 playCurrent(startAt: currentTime, autoplay: true)
                 return
             }
@@ -136,38 +152,37 @@ final class AudioPlayerService {
         }
         isPlaying = false
         playbackAnchorDate = nil
-        persistPosition(force: true)
+        markCurrentSongPlayed()
         updateNowPlaying()
     }
 
     func next() {
         guard !queue.isEmpty else { return }
-        guard let next = nextIndex() else {
+        guard let next = resolvedNextIndex() else {
             pause()
             return
         }
-        currentIndex = next
-        playCurrent(startAt: resumablePosition(for: queue[next]), autoplay: true)
+        playQueueIndex(next)
     }
 
-    func previous() {
-        if currentTime > 3 {
+    /// `restartCurrent` keeps the familiar behaviour of the lock screen
+    /// control (restart the song when it has been playing for a while). The
+    /// swipe preview passes `false` so the cover it shows is the song that
+    /// actually plays.
+    func previous(restartCurrent: Bool = true) {
+        if restartCurrent, currentTime > 3 {
             seek(to: 0)
             return
         }
-        guard !queue.isEmpty, let currentIndex else { return }
-        let previousIndex = (currentIndex - 1 + queue.count) % queue.count
-        self.currentIndex = previousIndex
-        playCurrent(startAt: 0, autoplay: true)
+        guard !queue.isEmpty, let previousIndex = resolvedPreviousIndex() else { return }
+        playQueueIndex(previousIndex)
     }
 
     func playQueueIndex(_ index: Int) {
         guard queue.indices.contains(index) else { return }
         currentIndex = index
-        let song = queue[index]
-        Task { @MainActor in
-            playCurrent(startAt: resumablePosition(for: song), autoplay: true)
-        }
+        queueRevision += 1
+        playCurrent(startAt: 0, autoplay: true)
     }
 
     func previewSeek(to time: TimeInterval) {
@@ -210,7 +225,6 @@ final class AudioPlayerService {
             break
         }
         updateLyricIndex()
-        persistPosition(force: true)
         updateNowPlaying()
     }
 
@@ -236,7 +250,7 @@ final class AudioPlayerService {
         repeatMode = all[(index + 1) % all.count]
     }
 
-    func restoreLastSessionImmediately(from songs: [Song], honorResumeSetting: Bool) {
+    func restoreLastSessionImmediately(from songs: [Song]) {
         guard currentSong == nil, !songs.isEmpty else { return }
 
         let lastSongID = UserDefaults.standard.string(forKey: Keys.lastSongID)
@@ -256,18 +270,15 @@ final class AudioPlayerService {
             sourceQueue = songs
             queue = orderedQueue(from: songs, keepingFirst: restoredSong)
         }
+        queueRevision += 1
         queueTitle = UserDefaults.standard.string(forKey: Keys.lastQueueTitle) ?? "播放列表"
         currentIndex = queue.firstIndex { $0.id == restoredSong.id } ?? 0
-        let position = honorResumeSetting ? restoredSong.lastPosition : 0
-        playCurrent(startAt: position, autoplay: false)
+        playCurrent(startAt: 0, autoplay: false)
         updateLyricIndex()
     }
 
-    func restoreLastSession(from songs: [Song], honorResumeSetting: Bool) async {
-        restoreLastSessionImmediately(
-            from: songs,
-            honorResumeSetting: honorResumeSetting
-        )
+    func restoreLastSession(from songs: [Song]) async {
+        restoreLastSessionImmediately(from: songs)
     }
 
     func refreshCurrentSong() {
@@ -295,7 +306,13 @@ final class AudioPlayerService {
         } else {
             playbackAnchorDate = nil
         }
-        updateNowPlaying()
+        // Coming back from the background must stay cheap: only rebuild the
+        // full now playing payload when the system dropped it.
+        if nowPlayingService.needsRefresh {
+            updateNowPlaying()
+        } else {
+            updateNowPlayingElapsed()
+        }
     }
 
     func toggleCurrentFavorite() {
@@ -305,7 +322,7 @@ final class AudioPlayerService {
     }
 
     func persistCurrentState() {
-        persistPosition(force: true)
+        markCurrentSongPlayed()
         if let song = currentSong {
             UserDefaults.standard.set(song.id.uuidString, forKey: Keys.lastSongID)
         }
@@ -317,6 +334,7 @@ final class AudioPlayerService {
 
         sourceQueue.removeAll { deletedIDs.contains($0.id) }
         queue.removeAll { deletedIDs.contains($0.id) }
+        queueRevision += 1
         persistQueueContext()
 
         if let song = currentSong, deletedIDs.contains(song.id) {
@@ -327,6 +345,7 @@ final class AudioPlayerService {
             duration = 0
             isPlaying = false
             lyricsDocument = .empty
+            lyricsState = .unavailable
             currentLyricIndex = nil
             nowPlayingService.clear()
             UserDefaults.standard.removeObject(forKey: Keys.lastSongID)
@@ -368,8 +387,8 @@ final class AudioPlayerService {
         duration = max(song.duration, 0)
         currentTime = min(max(0, startAt), max(duration - 0.1, 0))
         syncPlaybackAnchor()
-        lastPersistedSecond = Int(currentTime)
         lyricsDocument = .empty
+        lyricsState = .loading
         currentLyricIndex = nil
 
         if song.source == .imported, let url = song.localURL {
@@ -390,6 +409,8 @@ final class AudioPlayerService {
         }
 
         UserDefaults.standard.set(song.id.uuidString, forKey: Keys.lastSongID)
+        library.verifyTagsForPlayingSong(song)
+        library.preloadArtwork(for: song)
         updateLyricIndex()
         updateNowPlaying()
 
@@ -573,19 +594,18 @@ final class AudioPlayerService {
             duration = itemDuration
         }
         updateLyricIndex()
-        persistPosition()
         updateNowPlayingElapsed()
         checkPlaybackEnd(at: seconds)
     }
 
     private func startSystemTimer() {
         systemTimer?.invalidate()
-        systemTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        systemTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.handleSystemTimeUpdate()
             }
         }
-        systemTimer?.tolerance = 0.08
+        systemTimer?.tolerance = 0.15
     }
 
     private func handleSystemTimeUpdate() {
@@ -594,21 +614,21 @@ final class AudioPlayerService {
         if time.isFinite, time >= 0 {
             currentTime = time
         }
-        if let itemDuration = systemPlayer.nowPlayingItem?.playbackDuration,
-           itemDuration > 0 {
-            duration = itemDuration
-        }
         isPlaying = systemPlayer.playbackState == .playing
         syncPlaybackAnchor()
-        syncSystemNowPlayingItem()
+        if let item = systemPlayer.nowPlayingItem {
+            if item.playbackDuration > 0 {
+                duration = item.playbackDuration
+            }
+            syncSystemNowPlayingItem(item)
+        }
         updateLyricIndex()
-        persistPosition()
         updateNowPlayingElapsed()
     }
 
-    private func syncSystemNowPlayingItem() {
-        guard let id = systemPlayer.nowPlayingItem.map({ String($0.persistentID) }),
-              let index = queue.firstIndex(where: { $0.mediaLibraryID == id }),
+    private func syncSystemNowPlayingItem(_ item: MPMediaItem) {
+        let id = String(item.persistentID)
+        guard let index = queue.firstIndex(where: { $0.mediaLibraryID == id }),
               currentIndex != index else {
             return
         }
@@ -627,7 +647,7 @@ final class AudioPlayerService {
 
     private func handleTrackEnded() {
         guard let song = currentSong else { return }
-        library.updatePlaybackState(for: song, position: duration, completed: true)
+        library.updatePlaybackState(for: song, completed: true)
 
         if repeatMode == .one {
             seek(to: 0)
@@ -635,16 +655,44 @@ final class AudioPlayerService {
             return
         }
 
-        if let next = nextIndex() {
-            currentIndex = next
-            playCurrent(startAt: 0, autoplay: true)
-        } else {
+        guard let next = resolvedNextIndex(), queue.indices.contains(next) else {
             pause()
             seek(to: duration)
+            return
         }
+        playQueueIndex(next)
     }
 
-    private func nextIndex() -> Int? {
+    /// Index that the next button, swipe and automatic advance will use. In
+    /// random mode the choice is made once and remembered, so the song shown in
+    /// the mini player preview is always the song that plays.
+    private func resolvedNextIndex() -> Int? {
+        if let pending = pendingNext,
+           pending.revision == queueRevision,
+           pending.songID == currentSong?.id,
+           pending.index != currentIndex,
+           queue.indices.contains(pending.index) {
+            return pending.index
+        }
+        let index = computeNextIndex()
+        pendingNext = index.map { ($0, currentSong?.id, queueRevision) }
+        return index
+    }
+
+    private func resolvedPreviousIndex() -> Int? {
+        if let pending = pendingPrevious,
+           pending.revision == queueRevision,
+           pending.songID == currentSong?.id,
+           pending.index != currentIndex,
+           queue.indices.contains(pending.index) {
+            return pending.index
+        }
+        let index = computePreviousIndex()
+        pendingPrevious = index.map { ($0, currentSong?.id, queueRevision) }
+        return index
+    }
+
+    private func computeNextIndex() -> Int? {
         guard !queue.isEmpty, let currentIndex else { return nil }
         if queue.count == 1 {
             return repeatMode == .off ? nil : 0
@@ -653,16 +701,28 @@ final class AudioPlayerService {
         switch playbackMode {
         case .trueRandom:
             return randomIndex(excluding: currentIndex)
-        case .stableRandom:
+        case .stableRandom, .sequential:
             if currentIndex + 1 < queue.count {
                 return currentIndex + 1
             }
-            return repeatMode == .all ? 0 : nil
-        case .sequential:
-            if currentIndex + 1 < queue.count {
-                return currentIndex + 1
+            return repeatMode == .off ? nil : 0
+        }
+    }
+
+    private func computePreviousIndex() -> Int? {
+        guard !queue.isEmpty, let currentIndex else { return nil }
+        if queue.count == 1 {
+            return repeatMode == .off ? nil : 0
+        }
+
+        switch playbackMode {
+        case .trueRandom:
+            return randomIndex(excluding: currentIndex)
+        case .stableRandom, .sequential:
+            if currentIndex > 0 {
+                return currentIndex - 1
             }
-            return repeatMode == .all ? 0 : nil
+            return repeatMode == .off ? nil : queue.count - 1
         }
     }
 
@@ -687,6 +747,7 @@ final class AudioPlayerService {
     private func rebuildQueue(keepingCurrentSong: Bool) {
         guard let song = currentSong ?? sourceQueue.first else { return }
         queue = orderedQueue(from: sourceQueue, keepingFirst: song)
+        queueRevision += 1
         if keepingCurrentSong, let index = queue.firstIndex(where: { $0.id == song.id }) {
             currentIndex = index
         } else {
@@ -704,16 +765,11 @@ final class AudioPlayerService {
     private func restoredSongsFromDefaults(key: String) -> [Song] {
         guard let ids = UserDefaults.standard.stringArray(forKey: key) else { return [] }
         let allSongs = (try? library.fetchSongs()) ?? []
-        let lookup = Dictionary(uniqueKeysWithValues: allSongs.map { ($0.id, $0) })
-        return ids.compactMap { UUID(uuidString: $0) }.compactMap { lookup[$0] }
-    }
-
-    private func resumablePosition(for song: Song) -> TimeInterval {
-        guard song.lastPosition > 2 else { return 0 }
-        if song.duration > 0, song.lastPosition >= song.duration - 5 {
-            return 0
+        var lookup: [UUID: Song] = [:]
+        for song in allSongs {
+            lookup[song.id] = song
         }
-        return song.lastPosition
+        return ids.compactMap { UUID(uuidString: $0) }.compactMap { lookup[$0] }
     }
 
     private func updateLyricIndex() {
@@ -733,6 +789,7 @@ final class AudioPlayerService {
         guard currentSong?.id == song.id else { return }
         lyricsOffset = storedLyricsOffset(for: song.id)
         lyricsDocument = shiftedDocument(document, by: lyricsOffset)
+        lyricsState = document.lines.isEmpty ? .unavailable : .available
         updateLyricIndex()
         updateNowPlaying()
     }
@@ -767,12 +824,9 @@ final class AudioPlayerService {
         return LyricsDocument(metadata: document.metadata, lines: lines)
     }
 
-    private func persistPosition(force: Bool = false) {
+    private func markCurrentSongPlayed() {
         guard let song = currentSong else { return }
-        let second = Int(currentTime)
-        guard force || (second != lastPersistedSecond && second.isMultiple(of: 5)) else { return }
-        lastPersistedSecond = second
-        library.updatePlaybackState(for: song, position: currentTime)
+        library.markPlayed(song)
     }
 
     private func updateNowPlaying() {

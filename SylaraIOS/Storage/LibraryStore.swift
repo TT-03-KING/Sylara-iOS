@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import MediaPlayer
 import Observation
@@ -16,7 +17,9 @@ final class LibraryStore {
 
     init(container: ModelContainer) {
         self.container = container
-        context = ModelContext(container)
+        // Share the SwiftUI container context so the library UI and the store
+        // never disagree about inserted, updated or deleted songs.
+        context = container.mainContext
         context.autosaveEnabled = true
     }
 
@@ -52,11 +55,298 @@ final class LibraryStore {
                 }
                 song.isUnavailable = !FileManager.default.fileExists(atPath: url.path)
             }
+            let needsMigration = UserDefaults.standard.integer(forKey: Self.textMigrationKey)
+                < Self.textMigrationVersion
+            if needsMigration {
+                migrateStoredText(in: songs)
+                UserDefaults.standard.set(
+                    Self.textMigrationVersion,
+                    forKey: Self.textMigrationKey
+                )
+            }
             try save()
             AppLog.log("Library prepare finished, songs=\(songs.count)")
         } catch {
             AppLog.log("Library prepare failed: \(error.localizedDescription)")
             present(error, title: "资料库初始化失败")
+        }
+    }
+
+    private static let textMigrationKey = "sylara.ios.textMigrationVersion"
+    private static let textMigrationVersion = 1
+
+    // MARK: - Tag verification
+
+    /// Verifies one song's tags. Used when playback starts so a wrong name is
+    /// corrected the moment the user looks at it.
+    func verifyTagsForPlayingSong(_ song: Song) {
+        guard song.metadataCheckedAt == nil, Self.needsTagCheck(song) else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.verifyTags(of: song)
+            try? self.save()
+        }
+    }
+
+    /// Reads the tags of every song that has not been checked yet. It is awaited
+    /// from the import and sync, while their progress overlay is still on
+    /// screen, so browsing afterwards and every later launch have nothing left
+    /// to read. Tag reads are I/O bound, so several run at once.
+    private func verifyAllTags() async {
+        guard let songs = try? fetchSongs() else { return }
+        let pending = songs
+            .filter { $0.metadataCheckedAt == nil && Self.needsTagCheck($0) }
+            .sorted { lhs, rhs in
+                let lhsDate = lhs.lastPlayedAt ?? lhs.dateAdded
+                let rhsDate = rhs.lastPlayedAt ?? rhs.dateAdded
+                return lhsDate > rhsDate
+            }
+        guard !pending.isEmpty else { return }
+
+        let total = pending.count
+        AppLog.log("Tag sweep started, songs=\(total)")
+        var checked = 0
+        var repaired = 0
+
+        for chunk in pending.chunked(into: 4) {
+            var requests: [(song: Song, url: URL, current: (title: String, artist: String, album: String))] = []
+            for song in chunk {
+                guard let url = fileURL(for: song) else {
+                    // Nothing readable: mark it so it is not retried forever.
+                    song.metadataCheckedAt = Date()
+                    checked += 1
+                    continue
+                }
+                requests.append((song, url, (song.title, song.artist, song.album)))
+            }
+
+            let refinements = await withTaskGroup(
+                of: (Int, (title: String?, artist: String?, album: String?)?).self,
+                returning: [(Int, (title: String?, artist: String?, album: String?)?)].self
+            ) { group in
+                for (index, request) in requests.enumerated() {
+                    let url = request.url
+                    let current = request.current
+                    group.addTask {
+                        let refined = await FileImportService.refinedMetadata(
+                            for: AVURLAsset(url: url),
+                            current: current
+                        )
+                        return (index, refined)
+                    }
+                }
+                var results: [(Int, (title: String?, artist: String?, album: String?)?)] = []
+                for await result in group {
+                    results.append(result)
+                }
+                return results
+            }
+
+            for (index, refined) in refinements where requests.indices.contains(index) {
+                let song = requests[index].song
+                song.metadataCheckedAt = Date()
+                checked += 1
+                guard let refined = refined else { continue }
+                var changed = false
+                if let title = refined.title, title != song.title {
+                    song.title = title
+                    changed = true
+                }
+                if let artist = refined.artist, artist != song.artist {
+                    song.artist = artist
+                    changed = true
+                }
+                if let album = refined.album, album != song.album {
+                    song.album = album
+                    changed = true
+                }
+                if changed {
+                    song.modifiedAt = Date()
+                    repaired += 1
+                    AppLog.log("Repaired tags for \(song.title)")
+                }
+            }
+
+            try? save()
+            importProgress = ImportProgress(
+                title: "正在整理歌曲信息",
+                completed: checked,
+                total: total,
+                artworkData: importProgress?.artworkData
+            )
+        }
+        AppLog.log("Tag verification finished, checked=\(checked), repaired=\(repaired)")
+    }
+
+    @discardableResult
+    private func verifyTags(of song: Song) async -> Bool {
+        // Mark first: a song that cannot be read is not retried on every launch.
+        song.metadataCheckedAt = Date()
+        guard let url = fileURL(for: song) else { return false }
+        let asset = AVURLAsset(url: url)
+        guard let refined = await FileImportService.refinedMetadata(
+            for: asset,
+            current: (title: song.title, artist: song.artist, album: song.album)
+        ) else {
+            return false
+        }
+
+        var changed = false
+        if let title = refined.title, title != song.title {
+            song.title = title
+            changed = true
+        }
+        if let artist = refined.artist, artist != song.artist {
+            song.artist = artist
+            changed = true
+        }
+        if let album = refined.album, album != song.album {
+            song.album = album
+            changed = true
+        }
+        if changed {
+            song.modifiedAt = Date()
+            AppLog.log("Repaired tags for \(song.title)")
+        }
+        song.metadataCheckedAt = Date()
+        return changed
+    }
+
+    /// Only songs with non ASCII text can have been decoded with the wrong
+    /// charset, so pure ASCII titles are skipped entirely.
+    private static func needsTagCheck(_ song: Song) -> Bool {
+        let text = song.title + song.artist + song.album
+        return !text.unicodeScalars.allSatisfy(\.isASCII)
+    }
+
+    private func fileURL(for song: Song) -> URL? {
+        if let url = song.localURL {
+            return url
+        }
+        guard let id = song.mediaLibraryID else { return nil }
+        return MediaLibraryService.mediaItem(withPersistentID: id)?.assetURL
+    }
+
+    // MARK: - Artwork preload
+
+    /// Fills in missing cover art and verifies tags while the import or sync
+    /// overlay is still visible, so nothing is left to load afterwards.
+    func runPostImportMaintenance() async {
+        await backfillMissingArtwork()
+        await fillMissingArtwork()
+        await verifyAllTags()
+    }
+
+    /// Re-reads the artwork of local songs that have none, for example because
+    /// an earlier version only looked for two artwork identifiers and so missed
+    /// the ID3 APIC frame of MP3 files. Runs once per song.
+    private func backfillMissingArtwork() async {
+        guard let songs = try? fetchSongs() else { return }
+        let pending = songs.filter { $0.artworkData == nil && $0.source == .imported }
+        guard !pending.isEmpty else { return }
+
+        var filled = 0
+        for song in pending {
+            guard let url = song.localURL,
+                  FileManager.default.fileExists(atPath: url.path) else {
+                continue
+            }
+            let asset = AVURLAsset(url: url)
+            guard let items = try? await asset.load(.commonMetadata) else { continue }
+            let formats = (try? await asset.load(.availableMetadataFormats)) ?? []
+            var allItems = items
+            for format in formats {
+                if let extra = try? await asset.loadMetadata(for: format) {
+                    allItems.append(contentsOf: extra)
+                }
+            }
+            guard let raw = await FileImportService.artworkPayload(in: allItems),
+                  let compressed = FileImportService.compressArtworkForBackfill(raw) else {
+                continue
+            }
+            ArtworkImageCache.shared.remove(songID: song.id)
+            song.artworkData = compressed
+            song.modifiedAt = Date()
+            filled += 1
+            if filled.isMultiple(of: 8) {
+                try? save()
+            }
+        }
+        try? save()
+        if filled > 0 {
+            AppLog.log("Artwork backfill finished, filled=\(filled), pending=\(pending.count)")
+        }
+    }
+
+    /// Loads the cover of one song right away, used when it starts playing.
+    func preloadArtwork(for song: Song) {
+        guard song.artworkData == nil, let mediaID = song.mediaLibraryID else { return }
+        Task { @MainActor [weak self] in
+            guard let data = MediaLibraryService.artworkData(forPersistentID: mediaID) else {
+                return
+            }
+            ArtworkImageCache.shared.remove(songID: song.id)
+            song.artworkData = data
+            try? self?.save()
+        }
+    }
+
+    private func fillMissingArtwork() async {
+        guard let songs = try? fetchSongs() else { return }
+        let pending = songs.filter { $0.artworkData == nil && $0.mediaLibraryID != nil }
+        guard !pending.isEmpty else { return }
+
+        var filled = 0
+        for (index, song) in pending.enumerated() {
+            guard let mediaID = song.mediaLibraryID,
+                  let data = MediaLibraryService.artworkData(forPersistentID: mediaID) else {
+                continue
+            }
+            ArtworkImageCache.shared.remove(songID: song.id)
+            song.artworkData = data
+            filled += 1
+            if index.isMultiple(of: 8) {
+                try? save()
+            }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        try? save()
+        AppLog.log("Artwork fill finished, filled=\(filled), pending=\(pending.count)")
+    }
+
+    /// Repairs text that older versions stored with the wrong encoding and
+    /// clears playback positions, which are no longer remembered.
+    private func migrateStoredText(in songs: [Song]) {
+        var repairedCount = 0
+        for song in songs {
+            let title = TextDecoding.repaired(song.title)
+            if title != song.title {
+                song.title = title
+                repairedCount += 1
+            }
+            let artist = TextDecoding.repaired(song.artist)
+            if artist != song.artist {
+                song.artist = artist
+                repairedCount += 1
+            }
+            let album = TextDecoding.repaired(song.album)
+            if album != song.album {
+                song.album = album
+                repairedCount += 1
+            }
+            if let lyrics = song.embeddedLyrics {
+                let repaired = TextDecoding.repaired(lyrics)
+                if repaired != lyrics {
+                    song.embeddedLyrics = repaired
+                    repairedCount += 1
+                }
+            }
+            if song.lastPosition != 0 {
+                song.lastPosition = 0
+            }
+        }
+        if repairedCount > 0 {
+            AppLog.log("Repaired mis-encoded library text, fields=\(repairedCount)")
         }
     }
 
@@ -81,7 +371,12 @@ final class LibraryStore {
     ) async -> [Song] {
         guard !urls.isEmpty else { return [] }
         AppLog.log("Local import started, files=\(urls.count)")
-        importProgress = ImportProgress(title: "正在导入歌曲", completed: 0, total: urls.count)
+        importProgress = ImportProgress(
+            title: "正在导入歌曲",
+            completed: 0,
+            total: urls.count,
+            artworkData: nil
+        )
         defer { importProgress = nil }
         var importedSongs: [Song] = []
 
@@ -91,12 +386,14 @@ final class LibraryStore {
             var existingKeys = Set(existingSongs.map(\.matchKey))
             var importedCount = 0
             var failedCount = 0
+            var lastArtwork: Data?
 
             for (index, url) in urls.enumerated() {
                 importProgress = ImportProgress(
                     title: "正在导入 \(url.deletingPathExtension().lastPathComponent)",
                     completed: index,
-                    total: urls.count
+                    total: urls.count,
+                    artworkData: lastArtwork
                 )
 
                 let candidates: [ImportedSongCandidate]
@@ -108,6 +405,7 @@ final class LibraryStore {
                     continue
                 }
                 for candidate in candidates {
+                    lastArtwork = candidate.artworkData ?? lastArtwork
                     guard let song = makeSong(
                         from: candidate,
                         existingMediaIDs: &existingMediaIDs,
@@ -131,7 +429,6 @@ final class LibraryStore {
                     ? "已导入 \(importedCount) 首歌曲"
                     : "所选歌曲都已在资料库中"
             }
-            prewarmAnimatedArtwork(for: importedSongs)
             return importedSongs
         } catch {
             AppLog.log("Local import aborted: \(error.localizedDescription)")
@@ -157,41 +454,58 @@ final class LibraryStore {
 
         let candidates = await MediaLibraryService.fetchSongs()
         AppLog.log("System media library scan returned \(candidates.count) songs")
-        importProgress = ImportProgress(title: "正在整理歌曲", completed: 0, total: candidates.count)
+        importProgress = ImportProgress(
+            title: "正在整理歌曲",
+            completed: 0,
+            total: candidates.count,
+            artworkData: nil
+        )
 
         do {
             let existingSongs = try fetchSongs()
             var existingMediaIDs = Set(existingSongs.compactMap(\.mediaLibraryID))
             var existingKeys = Set(existingSongs.map(\.matchKey))
             var importedCount = 0
-            var importedSongs: [Song] = []
+            var artworkFetched = 0
 
             for (index, candidate) in candidates.enumerated() {
+                var candidate = candidate
+                if candidate.artworkData == nil,
+                   let mediaID = candidate.mediaLibraryID {
+                    candidate.artworkData = MediaLibraryService.artworkData(
+                        forPersistentID: mediaID
+                    )
+                }
+                importProgress = ImportProgress(
+                    title: "正在读取 \(candidate.title)",
+                    completed: index,
+                    total: candidates.count,
+                    artworkData: candidate.artworkData
+                )
                 if let song = makeSong(
                     from: candidate,
                     existingMediaIDs: &existingMediaIDs,
                     existingKeys: &existingKeys
                 ) {
                     context.insert(song)
-                    importedSongs.append(song)
                     importedCount += 1
+                    if song.artworkData != nil {
+                        artworkFetched += 1
+                    }
                 }
-                if index.isMultiple(of: 40) {
-                    importProgress = ImportProgress(
-                        title: "正在读取媒体库",
-                        completed: index,
-                        total: candidates.count
-                    )
+                if index.isMultiple(of: 20) {
+                    try save()
                     await Task.yield()
                 }
             }
 
             try save()
-            prewarmAnimatedArtwork(for: importedSongs)
             noticeMessage = importedCount > 0
                 ? "已从系统媒体库导入 \(importedCount) 首歌曲"
                 : "媒体库中的歌曲已经全部导入"
             AppLog.log("System media library import completed, imported=\(importedCount)")
+            AppLog.log("Media library import artwork: \(artworkFetched)/\(importedCount)")
+            await runPostImportMaintenance()
         } catch {
             AppLog.log("System media library import failed: \(error.localizedDescription)")
             present(error, title: "媒体库导入失败")
@@ -298,35 +612,53 @@ final class LibraryStore {
             let duplicateSongs = canonicalMediaSongs.duplicates
             var existingMediaIDs = Set(existingSongs.compactMap(\.mediaLibraryID))
             var existingKeys = Set(existingSongs.map(\.matchKey))
-            var changedSongs: [Song] = []
             var importedCount = 0
             var updatedCount = 0
 
             for (index, candidate) in candidates.enumerated() {
                 if let mediaID = candidate.mediaLibraryID,
                    let existing = existingByMediaID[mediaID] {
+                    importProgress = ImportProgress(
+                        title: "正在同步 \(candidate.title)",
+                        completed: index,
+                        total: candidates.count,
+                        artworkData: existing.artworkData
+                    )
                     if update(existing, from: candidate) {
-                        changedSongs.append(existing)
                         updatedCount += 1
                     }
+                    if existing.artworkData == nil {
+                        attachArtwork(to: existing, mediaID: mediaID)
+                    }
                 } else {
+                    var candidate = candidate
+                    if candidate.artworkData == nil,
+                       let mediaID = candidate.mediaLibraryID {
+                        candidate.artworkData = MediaLibraryService.artworkData(
+                            forPersistentID: mediaID
+                        )
+                    }
+                    importProgress = ImportProgress(
+                        title: "正在同步 \(candidate.title)",
+                        completed: index,
+                        total: candidates.count,
+                        artworkData: candidate.artworkData
+                    )
                     let candidateSong = makeSong(
                         from: candidate,
                         existingMediaIDs: &existingMediaIDs,
                         existingKeys: &existingKeys
                     )
                     if let song = candidateSong {
+                        if let mediaID = candidate.mediaLibraryID {
+                            attachArtwork(to: song, mediaID: mediaID)
+                        }
                         context.insert(song)
-                        changedSongs.append(song)
                         importedCount += 1
                     }
                 }
-                if index.isMultiple(of: 40) {
-                    importProgress = ImportProgress(
-                        title: "正在同步媒体库",
-                        completed: index,
-                        total: candidates.count
-                    )
+                if index.isMultiple(of: 20) {
+                    try save()
                     await Task.yield()
                 }
             }
@@ -344,13 +676,27 @@ final class LibraryStore {
                 }
             }
             try save()
-            prewarmAnimatedArtwork(for: changedSongs)
             noticeMessage = removedSongs.isEmpty
                 ? "新增 \(importedCount) 首，更新 \(updatedCount) 首"
                 : "新增 \(importedCount) 首，更新 \(updatedCount) 首，移除 \(removedSongs.count) 首"
+            AppLog.log("Media library sync finished, new=\(importedCount), updated=\(updatedCount)")
+            await runPostImportMaintenance()
         } catch {
             present(error, title: "同步媒体库失败")
         }
+    }
+
+    private func attachArtwork(to song: Song, mediaID: String) {
+        guard let data = MediaLibraryService.artworkData(forPersistentID: mediaID) else { return }
+        ArtworkImageCache.shared.remove(songID: song.id)
+        song.artworkData = data
+        song.modifiedAt = Date()
+    }
+
+    /// Marks a song as recently changed, for example after lyrics were imported.
+    func touch(_ song: Song) {
+        song.modifiedAt = Date()
+        try? save()
     }
 
     private func canonicalMediaLibrarySongs(
@@ -433,23 +779,28 @@ final class LibraryStore {
 
     private func update(_ song: Song, from candidate: ImportedSongCandidate) -> Bool {
         var changed = false
-        if song.title != candidate.title {
-            song.title = candidate.title
-            changed = true
-        }
-        if song.artist != candidate.artist {
-            song.artist = candidate.artist
-            changed = true
-        }
-        if song.album != candidate.album {
-            song.album = candidate.album
-            changed = true
+        // Verified tags were read from the file itself; the system's version of
+        // them may be decoded with the wrong charset, so keep ours.
+        if song.metadataCheckedAt == nil {
+            if song.title != candidate.title {
+                song.title = candidate.title
+                changed = true
+            }
+            if song.artist != candidate.artist {
+                song.artist = candidate.artist
+                changed = true
+            }
+            if song.album != candidate.album {
+                song.album = candidate.album
+                changed = true
+            }
         }
         if abs(song.duration - candidate.duration) > 0.5 {
             song.duration = candidate.duration
             changed = true
         }
         if let artwork = candidate.artworkData, song.artworkData != artwork {
+            ArtworkImageCache.shared.remove(songID: song.id)
             song.artworkData = artwork
             changed = true
         }
@@ -461,61 +812,10 @@ final class LibraryStore {
             song.isUnavailable = candidate.isUnavailable
             changed = true
         }
+        if changed {
+            song.modifiedAt = Date()
+        }
         return changed
-    }
-
-    private func prewarmAnimatedArtwork(for songs: [Song]) {
-        let uniqueSongs = Song.uniqueList(songs)
-        let aspects = supportedAnimatedArtworkAspects
-        guard !uniqueSongs.isEmpty, !aspects.isEmpty else { return }
-        Task { @MainActor in
-            for song in uniqueSongs {
-                guard let image = ArtworkImageCache.shared.image(for: song),
-                      let cgImage = image.cgImage else {
-                    continue
-                }
-                let artworkKey = song.artworkCacheKey
-                if aspects.contains(.square), aspects.contains(.tall) {
-                    async let squareURL = AnimatedArtworkService.shared.videoURL(
-                        for: song.id,
-                        artworkKey: artworkKey,
-                        image: cgImage,
-                        aspect: .square
-                    )
-                    async let tallURL = AnimatedArtworkService.shared.videoURL(
-                        for: song.id,
-                        artworkKey: artworkKey,
-                        image: cgImage,
-                        aspect: .tall
-                    )
-                    _ = await (squareURL, tallURL)
-                } else if let aspect = aspects.first {
-                    _ = await AnimatedArtworkService.shared.videoURL(
-                        for: song.id,
-                        artworkKey: artworkKey,
-                        image: cgImage,
-                        aspect: aspect
-                    )
-                }
-                await Task.yield()
-            }
-        }
-    }
-
-    private var supportedAnimatedArtworkAspects: [AnimatedArtworkAspect] {
-        guard #available(iOS 26.0, *) else { return [] }
-        let keys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
-        var aspects: [AnimatedArtworkAspect] = []
-        if keys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork) {
-            aspects.append(.square)
-        }
-        if keys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork) {
-            aspects.append(.tall)
-        }
-        if aspects.isEmpty {
-            aspects.append(.tall)
-        }
-        return aspects
     }
 
     func removeSongs(_ songs: [Song], from playlist: Playlist) {
@@ -565,12 +865,22 @@ final class LibraryStore {
         try? save()
     }
 
-    func updatePlaybackState(for song: Song, position: Double, completed: Bool = false) {
-        song.lastPosition = max(0, position)
+    /// Playback progress is intentionally not stored anymore: every playback
+    /// starts from the beginning of the song.
+    func updatePlaybackState(for song: Song, completed: Bool = false) {
+        song.lastPosition = 0
         song.lastPlayedAt = Date()
         if completed {
             song.playCount += 1
         }
+        try? save()
+    }
+
+    /// Records that the song has been listened to without writing on every
+    /// playback tick.
+    func markPlayed(_ song: Song) {
+        song.lastPosition = 0
+        song.lastPlayedAt = Date()
         try? save()
     }
 
@@ -715,6 +1025,7 @@ final class LibraryStore {
             embeddedLyrics: candidate.embeddedLyrics,
             isUnavailable: candidate.isUnavailable
         )
+        song.modifiedAt = candidate.modifiedAt ?? song.dateAdded
 
         if existingKeys.contains(song.matchKey) {
             if let localPath = candidate.localPath.nilIfEmpty {
@@ -810,5 +1121,14 @@ final class LibraryStore {
 private extension String {
     var nilIfEmpty: String? {
         isEmpty ? nil : self
+    }
+}
+
+private extension Array {
+    func chunked(into size: Int) -> [[Element]] {
+        guard size > 0, count > size else { return [self] }
+        return stride(from: 0, to: count, by: size).map {
+            Array(self[$0..<Swift.min($0 + size, count)])
+        }
     }
 }

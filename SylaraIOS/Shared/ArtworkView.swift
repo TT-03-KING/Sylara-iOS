@@ -2,6 +2,19 @@ import SwiftUI
 import UIKit
 import CoreImage
 
+/// Wrapper that lets a decoded image travel between actors explicitly.
+private struct SendableImage: @unchecked Sendable {
+    let image: UIImage
+}
+
+private struct ArtworkRequest: Sendable {
+    var artworkData: Data?
+    var mediaLibraryID: String?
+    var maxSide: CGFloat
+}
+
+private let artworkBlurContext = CIContext(options: [.useSoftwareRenderer: false])
+
 @MainActor
 final class ArtworkImageCache {
     static let shared = ArtworkImageCache()
@@ -11,6 +24,8 @@ final class ArtworkImageCache {
     private let imageContext = CIContext(options: [.useSoftwareRenderer: false])
     private var artworkVersions: [UUID: String] = [:]
 
+    /// Synchronous accessor kept for one-off callers such as the now playing
+    /// widget payload. Views should use the async variant below.
     func image(for song: Song) -> UIImage? {
         let key = cacheKey(for: song, prefix: "image")
         if let cached = images.object(forKey: key) {
@@ -27,6 +42,151 @@ final class ArtworkImageCache {
             return image
         }
         return nil
+    }
+
+    /// Decodes, downscales and caches cover art away from the main thread.
+    func imageAsync(for song: Song, maxSide: CGFloat) async -> UIImage? {
+        let key = imageKey(for: song, maxSide: maxSide)
+        if let cached = images.object(forKey: key) {
+            return cached
+        }
+        let request = ArtworkRequest(
+            artworkData: song.artworkData,
+            mediaLibraryID: song.mediaLibraryID,
+            maxSide: maxSide
+        )
+        guard let image = await Self.renderImage(request) else { return nil }
+        images.setObject(image, forKey: key)
+        return image
+    }
+
+    /// Cache hit without any decoding work, for views that render immediately.
+    func cachedImage(for song: Song, maxSide: CGFloat) -> UIImage? {
+        images.object(forKey: imageKey(for: song, maxSide: maxSide))
+    }
+
+    private func imageKey(for song: Song, maxSide: CGFloat) -> NSString {
+        "image-\(song.id.uuidString)-\(song.artworkCacheKey)-\(Int(maxSide))" as NSString
+    }
+
+    func colorAsync(for song: Song) async -> UIColor? {
+        let key = "color-\(song.id.uuidString)-\(song.artworkCacheKey)" as NSString
+        if let cached = colors.object(forKey: key) {
+            return cached
+        }
+        guard let image = await imageAsync(for: song, maxSide: 320),
+              let color = Self.vividColor(from: image) else {
+            return nil
+        }
+        colors.setObject(color, forKey: key)
+        return color
+    }
+
+    func blurredImageAsync(for song: Song, maxSide: CGFloat = 480) async -> UIImage? {
+        let key = "blur-\(song.id.uuidString)-\(song.artworkCacheKey)-\(Int(maxSide))" as NSString
+        if let cached = blurredImages.object(forKey: key) {
+            return cached
+        }
+        guard let image = await imageAsync(for: song, maxSide: maxSide) else { return nil }
+        let boxed = SendableImage(image: image)
+        let blurred = await Task.detached(priority: .userInitiated) { () -> SendableImage? in
+            guard let input = CIImage(image: boxed.image) else { return nil }
+            let extent = input.extent
+            let output = input
+                .clampedToExtent()
+                .applyingGaussianBlur(sigma: 26)
+                .cropped(to: extent)
+            guard let cgImage = artworkBlurContext.createCGImage(
+                output,
+                from: extent
+            ) else {
+                return nil
+            }
+            return SendableImage(image: UIImage(cgImage: cgImage))
+        }.value
+        guard let result = blurred?.image else { return nil }
+        blurredImages.setObject(result, forKey: key)
+        return result
+    }
+
+    private nonisolated static func renderImage(_ request: ArtworkRequest) async -> UIImage? {
+        if let data = request.artworkData {
+            return autoreleasepool { () -> UIImage? in
+                guard let image = UIImage(data: data) else { return nil }
+                return downscaled(image, maxSide: request.maxSide)
+            }
+        }
+        guard let mediaLibraryID = request.mediaLibraryID else { return nil }
+        let boxed = await MainActor.run { () -> SendableImage? in
+            guard let item = MediaLibraryService.mediaItem(withPersistentID: mediaLibraryID),
+                  let image = item.artwork?.image(at: CGSize(width: 900, height: 900)) else {
+                return nil
+            }
+            return SendableImage(image: image)
+        }
+        guard let image = boxed?.image else { return nil }
+        return downscaled(image, maxSide: request.maxSide)
+    }
+
+    private nonisolated static func downscaled(_ image: UIImage, maxSide: CGFloat) -> UIImage {
+        let side = max(image.size.width, image.size.height)
+        guard side > maxSide, side > 1, maxSide > 1 else { return image }
+        let scale = maxSide / side
+        let target = CGSize(
+            width: max(1, (image.size.width * scale).rounded()),
+            height: max(1, (image.size.height * scale).rounded())
+        )
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+    }
+
+    private static func vividColor(from image: UIImage) -> UIColor? {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format)
+        let averageImage = renderer.image { _ in
+            image.draw(in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        guard let cgImage = averageImage.cgImage else { return nil }
+
+        let width = cgImage.width
+        let height = cgImage.height
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let data = context.data else { return nil }
+        let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        let red = CGFloat(pixels[0]) / 255
+        let green = CGFloat(pixels[1]) / 255
+        let blue = CGFloat(pixels[2]) / 255
+        let average = UIColor(red: red, green: green, blue: blue, alpha: 1)
+
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        var brightness: CGFloat = 0
+        var alpha: CGFloat = 0
+        average.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+
+        return UIColor(
+            hue: hue,
+            saturation: min(1, max(0.52, saturation * 1.7)),
+            brightness: min(0.72, max(0.34, brightness * 0.92)),
+            alpha: 1
+        )
     }
 
     func color(for song: Song) -> UIColor? {
@@ -130,14 +290,17 @@ struct ArtworkView: View {
     let song: Song?
     var cornerRadius: CGFloat = 14
     var symbolScale: CGFloat = 0.28
+    var maxSide: CGFloat = 420
+
+    @State private var artwork: UIImage?
+    @State private var artworkKey: String?
 
     var body: some View {
         GeometryReader { geometry in
             ZStack {
                 placeholder
-                if let song,
-                   let image = ArtworkImageCache.shared.image(for: song) {
-                    Image(uiImage: image)
+                if let displayed {
+                    Image(uiImage: displayed)
                         .resizable()
                         .scaledToFill()
                 } else {
@@ -151,6 +314,46 @@ struct ArtworkView: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .task(id: loadKey) {
+            await loadArtwork()
+        }
+    }
+
+    /// Never draws a cover that belongs to another song, and prefers the cached
+    /// image of the current one so switching songs shows it immediately instead
+    /// of flashing the previous cover for a frame.
+    private var displayed: UIImage? {
+        if let artwork, artworkKey == loadKey {
+            return artwork
+        }
+        guard let song else { return nil }
+        return ArtworkImageCache.shared.cachedImage(for: song, maxSide: maxSide)
+    }
+
+    private var loadKey: String {
+        guard let song else { return "none" }
+        return "\(song.id.uuidString)-\(song.artworkCacheKey)-\(Int(maxSide))"
+    }
+
+    private func loadArtwork() async {
+        guard let song else {
+            artwork = nil
+            artworkKey = nil
+            return
+        }
+        if artworkKey != loadKey {
+            // Never show the previous song's cover while the new one loads.
+            artwork = nil
+        }
+        if let cached = ArtworkImageCache.shared.cachedImage(for: song, maxSide: maxSide) {
+            artwork = cached
+            artworkKey = loadKey
+            return
+        }
+        let image = await ArtworkImageCache.shared.imageAsync(for: song, maxSide: maxSide)
+        guard !Task.isCancelled else { return }
+        artwork = image
+        artworkKey = loadKey
     }
 
     private var placeholder: some View {

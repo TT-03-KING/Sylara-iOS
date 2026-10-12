@@ -14,6 +14,7 @@ struct ImportedSongCandidate {
     var source: SongSource
     var mediaLibraryID: String?
     var isUnavailable: Bool
+    var modifiedAt: Date?
 }
 
 enum FileImportService {
@@ -72,8 +73,10 @@ enum FileImportService {
         let assetDuration = try? await asset.load(.duration)
         let duration = assetDuration?.seconds ?? 0
         let fallbackTitle = sourceURL.deletingPathExtension().lastPathComponent
-        let artworkData = metadata.artworkData.flatMap(compressArtwork)
+        let artworkData = metadata.artworkData.flatMap { compressArtwork($0, fileName: fileName) }
         let sidecarLyrics = sidecarLyrics(for: sourceURL)
+        let modifiedAt = fileModificationDate(of: sourceURL)
+            ?? fileModificationDate(of: destinationURL)
 
         let candidate = ImportedSongCandidate(
             title: metadata.title?.nonEmpty ?? fallbackTitle,
@@ -85,7 +88,8 @@ enum FileImportService {
             embeddedLyrics: metadata.lyrics ?? sidecarLyrics,
             source: .imported,
             mediaLibraryID: nil,
-            isUnavailable: false
+            isUnavailable: false,
+            modifiedAt: modifiedAt
         )
         keepImportedFile = true
         return candidate
@@ -123,12 +127,21 @@ enum FileImportService {
         async let artist = firstString(in: items, matching: artistIDs)
         async let album = firstString(in: items, matching: albumIDs)
         async let lyrics = embeddedLyrics(in: items)
-        async let artworkData = firstData(
-            in: items,
-            matching: [.commonIdentifierArtwork, .iTunesMetadataCoverArt]
-        )
+        async let artworkData = artworkPayload(in: items)
 
-        return await (title, artist, album, lyrics, artworkData)
+        let titleValue = await title
+        let artistValue = await artist
+        let albumValue = await album
+        let lyricsValue = await lyrics
+        let artworkValue = await artworkData
+
+        return (
+            titleValue.map(TextDecoding.repaired),
+            artistValue.map(TextDecoding.repaired),
+            albumValue.map(TextDecoding.repaired),
+            lyricsValue,
+            artworkValue
+        )
     }
 
     static func embeddedLyrics(for asset: AVAsset) async -> String? {
@@ -187,49 +200,16 @@ enum FileImportService {
     }
 
     private static func stringValue(for item: AVMetadataItem) async -> String? {
-        if let value = try? await item.load(.stringValue),
-           !value.isEmpty,
-           !value.contains("\u{FFFD}") {
-            return value
-        }
-        guard let data = try? await item.load(.dataValue), !data.isEmpty else {
-            return nil
-        }
-        return decodeTextData(data)
+        let stringValue = try? await item.load(.stringValue)
+        let dataValue = try? await item.load(.dataValue)
+        return TextDecoding.bestField(
+            stringValue: stringValue,
+            data: dataValue
+        )?.text
     }
 
     private static func decodeTextData(_ data: Data) -> String? {
-        var payload = data
-        if let first = payload.first, first <= 3 {
-            payload.removeFirst()
-        }
-        let gb18030 = String.Encoding(
-            rawValue: CFStringConvertEncodingToNSStringEncoding(
-                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
-            )
-        )
-        let big5 = String.Encoding(
-            rawValue: CFStringConvertEncodingToNSStringEncoding(
-                CFStringEncoding(CFStringEncodings.big5.rawValue)
-            )
-        )
-        let encodings: [String.Encoding] = [
-            .utf8,
-            .utf16,
-            .utf16LittleEndian,
-            .utf16BigEndian,
-            gb18030,
-            big5,
-            .isoLatin1
-        ]
-        for encoding in encodings {
-            if let value = String(data: payload, encoding: encoding),
-               !value.isEmpty,
-               !value.contains("\u{FFFD}") {
-                return value
-            }
-        }
-        return nil
+        TextDecoding.decode(data)
     }
 
     private static func looksLikeLyrics(_ value: String) -> Bool {
@@ -272,36 +252,145 @@ enum FileImportService {
         in items: [AVMetadataItem],
         matching identifiers: Set<AVMetadataIdentifier>
     ) async -> String? {
+        var best: String?
+        var bestQuality = -Double.infinity
+
         for item in items {
             guard let identifier = item.identifier,
                   identifiers.contains(identifier) else {
                 continue
             }
-            if let value = try? await item.load(.stringValue), !value.isEmpty {
-                return value
+            let stringValue = try? await item.load(.stringValue)
+            let dataValue = try? await item.load(.dataValue)
+            guard let reading = TextDecoding.bestField(
+                stringValue: stringValue,
+                data: dataValue
+            ) else {
+                continue
+            }
+            if reading.quality > bestQuality + 0.02 {
+                best = reading.text
+                bestQuality = reading.quality
             }
         }
-        return nil
+        return best
     }
 
-    private static func firstData(
+    /// Raw tag payloads for the text fields, used to re-read tags that the
+    /// system decoded with the wrong charset.
+    static func refinedMetadata(
+        for asset: AVAsset,
+        current: (title: String, artist: String, album: String)
+    ) async -> (title: String?, artist: String?, album: String?)? {
+        guard let items = try? await metadataItems(for: asset), !items.isEmpty else {
+            return nil
+        }
+        let title = await refinedValue(
+            in: items,
+            matching: [
+                .commonIdentifierTitle,
+                .id3MetadataTitleDescription,
+                .iTunesMetadataSongName
+            ],
+            current: current.title
+        )
+        let artist = await refinedValue(
+            in: items,
+            matching: [
+                .commonIdentifierArtist,
+                .id3MetadataLeadPerformer,
+                .iTunesMetadataArtist
+            ],
+            current: current.artist
+        )
+        let album = await refinedValue(
+            in: items,
+            matching: [
+                .commonIdentifierAlbumName,
+                .id3MetadataAlbumTitle,
+                .iTunesMetadataAlbum
+            ],
+            current: current.album
+        )
+        guard title != nil || artist != nil || album != nil else { return nil }
+        return (title, artist, album)
+    }
+
+    private static func refinedValue(
         in items: [AVMetadataItem],
-        matching identifiers: Set<AVMetadataIdentifier>
-    ) async -> Data? {
+        matching identifiers: Set<AVMetadataIdentifier>,
+        current: String
+    ) async -> String? {
         for item in items {
             guard let identifier = item.identifier,
-                  identifiers.contains(identifier) else {
+                  identifiers.contains(identifier),
+                  let data = try? await item.load(.dataValue),
+                  !data.isEmpty else {
                 continue
             }
-            if let value = try? await item.load(.dataValue), !value.isEmpty {
-                return value
+            guard let value = TextDecoding.refined(data, current: current),
+                  value != current else {
+                continue
             }
+            return value
         }
         return nil
     }
 
-    private static func compressArtwork(_ data: Data) -> Data? {
-        guard let image = UIImage(data: data) else { return data }
+    /// Cover art, read across every metadata format.
+    ///
+    /// MP3 files carry the artwork in the ID3 APIC frame, whose identifier is
+    /// `AVMetadataID3MetadataAttachedPicture` (`id3/APIC`); FLAC keeps it in a
+    /// `METADATA_BLOCK_PICTURE` comment. AVFoundation does not always map those
+    /// onto `commonIdentifierArtwork`, so a fixed identifier list silently
+    /// dropped the frame and imported songs ended up without a cover. The
+    /// identifier is now matched by keyword as well, and each payload has to
+    /// decode as an image before it is accepted.
+    static func artworkPayload(in items: [AVMetadataItem]) async -> Data? {
+        let exactIdentifiers: Set<AVMetadataIdentifier> = [
+            .commonIdentifierArtwork,
+            .iTunesMetadataCoverArt,
+            .id3MetadataAttachedPicture,
+            .quickTimeMetadataCoverArt,
+            .isoMetadataCoverArt
+        ]
+        let keywords = [
+            "apic", "covr", "coverart", "cover", "artwork", "picture", "image", "thumbnail"
+        ]
+
+        var fallback: Data?
+        for item in items {
+            guard let identifier = item.identifier else { continue }
+            let raw = identifier.rawValue.lowercased()
+            let isExact = exactIdentifiers.contains(identifier)
+            let isKeywordMatch = keywords.contains { raw.contains($0) }
+            guard isExact || isKeywordMatch else { continue }
+            guard let value = try? await item.load(.dataValue), !value.isEmpty else { continue }
+            guard UIImage(data: value) != nil else { continue }
+
+            if isExact {
+                return value
+            }
+            if fallback == nil {
+                fallback = value
+            }
+        }
+        return fallback
+    }
+
+    static func compressArtworkForBackfill(_ data: Data) -> Data? {
+        compressArtwork(data, fileName: "backfill")
+    }
+
+    private static func compressArtwork(_ data: Data, fileName: String) -> Data? {
+        guard let image = UIImage(data: data) else {
+            AppLog.log("Artwork decode failed for \(fileName), bytes=\(data.count)")
+            return nil
+        }
+        guard image.size.width > 0, image.size.height > 0 else {
+            AppLog.log("Artwork has no size for \(fileName)")
+            return nil
+        }
         let maxSide: CGFloat = 900
         let scale = min(1, maxSide / max(image.size.width, image.size.height))
         let targetSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
@@ -309,8 +398,20 @@ enum FileImportService {
         let resized = renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
-        return resized.jpegData(compressionQuality: 0.82)
+        guard let compressed = resized.jpegData(compressionQuality: 0.82) else {
+            AppLog.log("Artwork compression failed for \(fileName)")
+            return nil
+        }
+        return compressed
     }
+
+    private static func fileModificationDate(of url: URL) -> Date? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return nil
+        }
+        return attributes[.modificationDate] as? Date
+    }
+
 }
 
 private extension String {

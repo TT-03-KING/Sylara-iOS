@@ -9,7 +9,7 @@ struct FavoritesView: View {
     @Query private var songs: [Song]
 
     @State private var searchText = ""
-    @State private var viewStyle: FavoritesViewStyle = .grid
+    @AppStorage("sylara.ios.favoritesViewStyle") private var viewStyle: FavoritesViewStyle = .grid
     @State private var isSelecting = false
     @State private var selectedIDs = Set<UUID>()
     @State private var playlistPickerSongs: [Song] = []
@@ -21,6 +21,7 @@ struct FavoritesView: View {
     @State private var transferError: String?
     @State private var lyricsTarget: Song?
     @State private var showsLyricsImporter = false
+    @State private var showsBatchPicker = false
 
     private var favorites: [Song] {
         songs.filter(\.isFavorite)
@@ -94,6 +95,11 @@ struct FavoritesView: View {
                     } label: {
                         Label("导入本地歌曲", systemImage: "folder.badge.plus")
                     }
+                    Button {
+                        showsBatchPicker = true
+                    } label: {
+                        Label("从资料库批量添加", systemImage: "text.badge.plus")
+                    }
                     Divider()
                     Button {
                         exportFavorites()
@@ -113,6 +119,7 @@ struct FavoritesView: View {
             }
         }
         .searchable(text: $searchText, prompt: "在喜爱中搜索")
+        .dismissesKeyboardOnInteraction()
         .safeAreaInset(edge: .bottom) {
             if isSelecting, !selectedIDs.isEmpty {
                 MultiSelectionBar(
@@ -130,6 +137,9 @@ struct FavoritesView: View {
         }
         .sheet(isPresented: $showsPlaylistPicker) {
             PlaylistPickerSheet(songs: playlistPickerSongs)
+        }
+        .sheet(isPresented: $showsBatchPicker) {
+            AddFavoritesSheet()
         }
         .lyricsImporter(target: $lyricsTarget, isPresented: $showsLyricsImporter)
         .fileExporter(
@@ -149,14 +159,23 @@ struct FavoritesView: View {
         ) { result in
             importFavorites(result)
         }
-        .fileImporter(
-            isPresented: $showsAudioImporter,
-            allowedContentTypes: [.audio],
-            allowsMultipleSelection: true
-        ) { result in
-            guard case let .success(urls) = result else { return }
-            Task {
-                await library.importPickedFiles(urls, markFavorite: true)
+        .sheet(isPresented: $showsAudioImporter) {
+            AudioDocumentPicker(
+                onSelect: { urls in
+                    showsAudioImporter = false
+                    Task {
+                        await library.importPickedFiles(urls, markFavorite: true)
+                    }
+                },
+                onCancel: {
+                    showsAudioImporter = false
+                }
+            )
+            .ignoresSafeArea()
+        }
+        .overlay {
+            if let progress = library.importProgress {
+                ImportProgressOverlay(progress: progress)
             }
         }
         .alert("文件操作失败", isPresented: errorBinding) {
@@ -302,7 +321,82 @@ struct FavoritesView: View {
     }
 }
 
-private enum FavoritesViewStyle {
+private enum FavoritesViewStyle: String {
     case grid
     case list
+}
+
+/// Picks songs from the library and marks them all as favorites at once, like
+/// the playlist "add songs" sheet.
+private struct AddFavoritesSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(LibraryStore.self) private var library
+    @Query private var songs: [Song]
+
+    @State private var searchText = ""
+    @State private var selectedIDs = Set<UUID>()
+
+    private var filteredSongs: [Song] {
+        let source = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? songs
+            : songs.filter {
+                $0.title.localizedCaseInsensitiveContains(searchText)
+                    || $0.artist.localizedCaseInsensitiveContains(searchText)
+                    || $0.album.localizedCaseInsensitiveContains(searchText)
+            }
+        return source.sorted {
+            $0.title.localizedStandardCompare($1.title) == .orderedAscending
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(filteredSongs) { song in
+                Button {
+                    if selectedIDs.contains(song.id) {
+                        selectedIDs.remove(song.id)
+                    } else {
+                        selectedIDs.insert(song.id)
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        ArtworkView(song: song, cornerRadius: 9, maxSide: 220)
+                            .frame(width: 46, height: 46)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(song.title)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text(song.displayArtist)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if song.isFavorite {
+                            Image(systemName: "heart.fill")
+                                .foregroundStyle(.pink)
+                        }
+                        SelectionCheckmark(isSelected: selectedIDs.contains(song.id))
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .navigationTitle("从资料库添加")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, prompt: "搜索资料库")
+            .dismissesKeyboardOnInteraction()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("收藏 \(selectedIDs.count) 首") {
+                        let selected = songs.filter { selectedIDs.contains($0.id) }
+                        library.setFavorite(selected, favorite: true)
+                        dismiss()
+                    }
+                    .disabled(selectedIDs.isEmpty)
+                }
+            }
+        }
+    }
 }

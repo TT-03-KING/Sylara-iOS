@@ -33,9 +33,6 @@ final class AppSettings {
     var showTranslation: Bool {
         didSet { defaults.set(showTranslation, forKey: Keys.showTranslation) }
     }
-    var resumePlayback: Bool {
-        didSet { defaults.set(resumePlayback, forKey: Keys.resumePlayback) }
-    }
     var artworkCornerRadius: Double {
         didSet { defaults.set(artworkCornerRadius, forKey: Keys.artworkCornerRadius) }
     }
@@ -97,10 +94,9 @@ final class AppSettings {
         translationFontSize = defaults.object(forKey: Keys.translationFontSize) as? Double ?? 16
         translationFontWeight = defaults.object(forKey: Keys.translationFontWeight) as? Int ?? 600
         showTranslation = defaults.object(forKey: Keys.showTranslation) as? Bool ?? true
-        resumePlayback = defaults.object(forKey: Keys.resumePlayback) as? Bool ?? true
         artworkCornerRadius = defaults.object(forKey: Keys.artworkCornerRadius) as? Double ?? 10
         gridDensity = GridDensity(rawValue: defaults.string(forKey: Keys.gridDensity) ?? "") ?? .compact
-        librarySort = LibrarySort(rawValue: defaults.string(forKey: Keys.librarySort) ?? "") ?? .recent
+        librarySort = Self.storedLibrarySort(defaults.string(forKey: Keys.librarySort))
         playerControlSize = defaults.object(forKey: Keys.playerControlSize) as? Double ?? 75
         playerActionSpacing = defaults.object(forKey: Keys.playerActionSpacing) as? Double ?? 28
         playerBottomSpacing = defaults.object(forKey: Keys.playerBottomSpacing) as? Double ?? 26
@@ -124,7 +120,6 @@ final class AppSettings {
             translationFontSize: translationFontSize,
             translationFontWeight: translationFontWeight,
             showTranslation: showTranslation,
-            resumePlayback: resumePlayback,
             artworkCornerRadius: artworkCornerRadius,
             gridDensity: gridDensity.rawValue,
             librarySort: librarySort.rawValue,
@@ -151,7 +146,6 @@ final class AppSettings {
         translationFontSize = min(30, max(12, snapshot.translationFontSize))
         translationFontWeight = min(1000, max(300, snapshot.translationFontWeight))
         showTranslation = snapshot.showTranslation
-        resumePlayback = snapshot.resumePlayback
         artworkCornerRadius = min(28, max(0, snapshot.artworkCornerRadius))
         gridDensity = GridDensity(rawValue: snapshot.gridDensity) ?? gridDensity
         librarySort = LibrarySort(rawValue: snapshot.librarySort) ?? librarySort
@@ -169,6 +163,15 @@ final class AppSettings {
 
     func setPlayerTextColor(_ color: Color) {
         playerTextColorHex = Self.hexString(from: color)
+    }
+
+    /// Older builds offered a "duration" sort which no longer exists, so unknown
+    /// values fall back to the default instead of losing the preference.
+    private static func storedLibrarySort(_ raw: String?) -> LibrarySort {
+        guard let raw, !raw.isEmpty, let sort = LibrarySort(rawValue: raw) else {
+            return .recent
+        }
+        return sort
     }
 
     private static func color(fromHex hex: String) -> Color? {
@@ -258,7 +261,7 @@ enum LibrarySort: String, Codable, CaseIterable, Identifiable {
     case title
     case artist
     case album
-    case duration
+    case modified
     case playCount
 
     var id: String { rawValue }
@@ -269,7 +272,7 @@ enum LibrarySort: String, Codable, CaseIterable, Identifiable {
         case .title: return "歌曲名称"
         case .artist: return "歌手"
         case .album: return "专辑"
-        case .duration: return "时长"
+        case .modified: return "最近修改"
         case .playCount: return "播放次数"
         }
     }
@@ -285,7 +288,6 @@ private enum Keys {
     static let translationFontSize = "sylara.ios.translationFontSize"
     static let translationFontWeight = "sylara.ios.translationFontWeight"
     static let showTranslation = "sylara.ios.showTranslation"
-    static let resumePlayback = "sylara.ios.resumePlayback"
     static let artworkCornerRadius = "sylara.ios.artworkCornerRadius"
     static let gridDensity = "sylara.ios.gridDensity"
     static let librarySort = "sylara.ios.librarySort"

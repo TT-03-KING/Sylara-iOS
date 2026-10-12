@@ -31,13 +31,17 @@ private struct LyricsImportModifier: ViewModifier {
         }
 
         do {
-            var encoding: String.Encoding = .utf8
-            let source = try String(contentsOf: url, usedEncoding: &encoding)
-            try lyricsService.attachExternalLyrics(source, to: target)
+            let data = try Data(contentsOf: url)
+            guard let decoded = TextDecoding.decode(data) else {
+                throw CocoaError(.fileReadInapplicableStringEncoding)
+            }
+            // Imported lyrics always replace whatever the audio file carries.
+            try lyricsService.attachExternalLyrics(decoded, to: target)
+            library.touch(target)
             if player.currentSong?.id == target.id {
                 player.refreshCurrentSong()
             }
-            library.noticeMessage = "歌词已绑定到《\(target.title)》"
+            library.noticeMessage = "歌词已绑定到《\(target.title)》，将优先于文件内嵌歌词"
         } catch {
             library.errorPresentation = AppErrorPresentation(
                 title: "导入歌词失败",

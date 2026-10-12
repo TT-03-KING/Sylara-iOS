@@ -38,7 +38,6 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var translationFontSize: Double
     var translationFontWeight: Int
     var showTranslation: Bool
-    var resumePlayback: Bool
     var artworkCornerRadius: Double
     var gridDensity: String
     var librarySort: String

@@ -1,26 +1,35 @@
 import SwiftUI
+import UIKit
 
 struct ImportProgressOverlay: View {
     let progress: ImportProgress
 
     var body: some View {
-        VStack(spacing: 14) {
-            if progress.total > 1 {
-                ProgressView(value: progress.fraction)
-                    .progressViewStyle(.linear)
-                    .tint(.primary)
+        VStack(spacing: 16) {
+            if let image = artworkImage {
+                ImportingArtworkView(image: image)
             } else {
                 ProgressView()
                     .controlSize(.large)
                     .tint(.primary)
+                    .frame(width: 96, height: 96)
             }
-            Text(progress.title)
-                .font(.system(size: 14, weight: .semibold))
-                .lineLimit(1)
-            if progress.total > 1 {
-                Text("\(progress.completed) / \(progress.total)")
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
+
+            VStack(spacing: 9) {
+                Text(progress.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+
+                if progress.total > 1 {
+                    ProgressView(value: progress.fraction)
+                        .progressViewStyle(.linear)
+                        .tint(.primary)
+
+                    Text("\(progress.completed) / \(progress.total)")
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .padding(20)
@@ -31,6 +40,41 @@ struct ImportProgressOverlay: View {
                 .stroke(.white.opacity(0.14), lineWidth: 0.5)
         }
         .shadow(color: .black.opacity(0.22), radius: 30, y: 16)
+    }
+
+    private var artworkImage: UIImage? {
+        guard let data = progress.artworkData else { return nil }
+        return UIImage(data: data)
+    }
+}
+
+/// Cover of the song being imported. It simply fades and scales in, without any
+/// animated highlight over the image itself.
+private struct ImportingArtworkView: View {
+    let image: UIImage
+
+    @State private var appeared = false
+
+    private let side: CGFloat = 96
+
+    var body: some View {
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFill()
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(.white.opacity(0.18), lineWidth: 0.6)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+        .scaleEffect(appeared ? 1 : 0.9)
+        .opacity(appeared ? 1 : 0)
+        .onAppear {
+            withAnimation(.easeOut(duration: 0.22)) {
+                appeared = true
+            }
+        }
     }
 }
 

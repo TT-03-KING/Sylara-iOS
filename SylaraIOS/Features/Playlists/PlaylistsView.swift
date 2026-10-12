@@ -16,7 +16,7 @@ struct PlaylistsView: View {
     @State private var showsExporter = false
     @State private var showsImporter = false
     @State private var transferError: String?
-    @State private var viewStyle: PlaylistViewStyle = .list
+    @AppStorage("sylara.ios.playlistsViewStyle") private var viewStyle: PlaylistViewStyle = .list
 
     var body: some View {
         Group {
@@ -307,7 +307,7 @@ private struct PlaylistGridCell: View {
     }
 }
 
-private enum PlaylistViewStyle {
+private enum PlaylistViewStyle: String {
     case list
     case grid
 }

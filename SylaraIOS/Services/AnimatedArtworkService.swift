@@ -8,7 +8,7 @@ enum AnimatedArtworkAspect: String {
     case square = "1x1"
     case tall = "3x4"
 
-    static let rendererVersion = "v7"
+    static let rendererVersion = "v8"
 
     var videoSize: CGSize {
         switch self {
@@ -80,8 +80,11 @@ actor AnimatedArtworkService {
         destination: URL,
         size: CGSize
     ) async -> URL? {
-        let frameRate: Int32 = 30
-        let frameCount = 180
+        // The video is a still frame, so a short loop is enough. Encoding 180
+        // frames per song cost about a second of CPU and made scrolling stutter
+        // while a new song started.
+        let frameRate: Int32 = 15
+        let frameCount = 45
 
         do {
             AppLog.log("Animated artwork generation started: \(destination.lastPathComponent)")
@@ -209,18 +212,18 @@ actor AnimatedArtworkService {
         let topHeight = max(0, coverRect.minY)
         let bottomHeight = max(0, size.height - coverRect.maxY)
         let topMaskHeight = topHeight > 0
-            ? coverRect.height * 0.10
+            ? coverRect.height * 0.15
             : 0
         let bottomMaskHeight = bottomHeight > 0
-            ? coverRect.height * 0.12
+            ? coverRect.height * 0.17
             : 0
         let topMaskColor = darkened(
             edgeColor(from: image, topPortion: true),
-            factor: 0.52
+            factor: 0.34
         )
         let bottomMaskColor = darkened(
             edgeColor(from: image, topPortion: false),
-            factor: 0.42
+            factor: 0.26
         )
 
         let format = UIGraphicsImageRendererFormat.default()
@@ -306,7 +309,8 @@ actor AnimatedArtworkService {
         let input = CIImage(cgImage: stripCGImage)
         let blurred = input
             .clampedToExtent()
-            .applyingGaussianBlur(sigma: 42)
+            // A deep blur keeps the stretched strips from reading as a picture.
+            .applyingGaussianBlur(sigma: 68)
             .cropped(to: input.extent)
         let outputColorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
         let blurredBackground: UIImage
@@ -332,10 +336,10 @@ actor AnimatedArtworkService {
                 1
             ]
             let colors = [
-                topMaskColor.withAlphaComponent(0.64).cgColor,
+                topMaskColor.withAlphaComponent(0.82).cgColor,
                 topMaskColor.withAlphaComponent(0).cgColor,
                 bottomMaskColor.withAlphaComponent(0).cgColor,
-                bottomMaskColor.withAlphaComponent(0.74).cgColor
+                bottomMaskColor.withAlphaComponent(0.90).cgColor
             ]
             if let gradient = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
@@ -371,24 +375,34 @@ actor AnimatedArtworkService {
             let coverBottom = min(size.height, max(coverTop, coverRect.maxY))
             let topEnd = min(size.height, coverTop + topMaskHeight)
             let bottomStart = max(topEnd, coverBottom - bottomMaskHeight)
+            // Long, evenly stepped ramps so the cover dissolves into the blur
+            // instead of ending at a visible edge.
             let locations = [
                 coverTop / size.height,
-                (coverTop + topMaskHeight * 0.35) / size.height,
-                (coverTop + topMaskHeight * 0.72) / size.height,
+                (coverTop + topMaskHeight * 0.18) / size.height,
+                (coverTop + topMaskHeight * 0.40) / size.height,
+                (coverTop + topMaskHeight * 0.66) / size.height,
+                (coverTop + topMaskHeight * 0.88) / size.height,
                 topEnd / size.height,
                 bottomStart / size.height,
-                (bottomStart + bottomMaskHeight * 0.28) / size.height,
-                (bottomStart + bottomMaskHeight * 0.65) / size.height,
+                (bottomStart + bottomMaskHeight * 0.12) / size.height,
+                (bottomStart + bottomMaskHeight * 0.34) / size.height,
+                (bottomStart + bottomMaskHeight * 0.60) / size.height,
+                (bottomStart + bottomMaskHeight * 0.82) / size.height,
                 coverBottom / size.height
             ]
             let colors = [
                 UIColor.white.withAlphaComponent(0).cgColor,
-                UIColor.white.withAlphaComponent(0.18).cgColor,
-                UIColor.white.withAlphaComponent(0.62).cgColor,
+                UIColor.white.withAlphaComponent(0.08).cgColor,
+                UIColor.white.withAlphaComponent(0.26).cgColor,
+                UIColor.white.withAlphaComponent(0.54).cgColor,
+                UIColor.white.withAlphaComponent(0.80).cgColor,
                 UIColor.white.cgColor,
                 UIColor.white.cgColor,
-                UIColor.white.withAlphaComponent(0.62).cgColor,
-                UIColor.white.withAlphaComponent(0.18).cgColor,
+                UIColor.white.withAlphaComponent(0.80).cgColor,
+                UIColor.white.withAlphaComponent(0.54).cgColor,
+                UIColor.white.withAlphaComponent(0.26).cgColor,
+                UIColor.white.withAlphaComponent(0.08).cgColor,
                 UIColor.white.withAlphaComponent(0).cgColor
             ]
             if let gradient = CGGradient(
@@ -424,7 +438,7 @@ actor AnimatedArtworkService {
     ) -> UIColor {
         let input = CIImage(cgImage: image)
         let extent = input.extent
-        let sampleHeight = max(1, extent.height * 0.12)
+        let sampleHeight = max(1, extent.height * 0.16)
         let sampleY = topPortion
             ? extent.maxY - sampleHeight
             : extent.minY

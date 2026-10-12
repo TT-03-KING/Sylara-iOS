@@ -17,6 +17,12 @@ enum MediaLibraryError: LocalizedError {
 }
 
 enum MediaLibraryService {
+    /// Keeps the system media library query cache fresh while the app runs, so
+    /// songs added or removed outside the app are picked up by the next sync.
+    static func startObservingLibraryChanges() {
+        MPMediaLibrary.default().beginGeneratingLibraryChangeNotifications()
+    }
+
     static func requestAuthorization() async throws {
         let status = await withCheckedContinuation { continuation in
             MPMediaLibrary.requestAuthorization { status in
@@ -38,6 +44,9 @@ enum MediaLibraryService {
         }
     }
 
+    /// Fetches lightweight candidates. Artwork is intentionally not read here:
+    /// decoding cover art for a whole library up front is very expensive and
+    /// can exhaust memory on large libraries.
     static func fetchSongs() async -> [ImportedSongCandidate] {
         let query = MPMediaQuery.songs()
         let items = query.items ?? []
@@ -46,11 +55,11 @@ enum MediaLibraryService {
 
         for (index, item) in items.enumerated() {
             guard item.mediaType.contains(.music) else { continue }
-            let title = item.title?.nonEmpty ?? "未知歌曲"
-            let artist = item.artist?.nonEmpty ?? item.albumArtist?.nonEmpty ?? "未知歌手"
-            let album = item.albumTitle?.nonEmpty ?? "未知专辑"
+            let title = (item.title?.nonEmpty).map(TextDecoding.repaired) ?? "未知歌曲"
+            let artist = (item.artist?.nonEmpty ?? item.albumArtist?.nonEmpty)
+                .map(TextDecoding.repaired) ?? "未知歌手"
+            let album = (item.albumTitle?.nonEmpty).map(TextDecoding.repaired) ?? "未知专辑"
             let duration = max(0, item.playbackDuration)
-            let artwork = artworkData(from: item, targetSize: CGSize(width: 900, height: 900))
 
             candidates.append(
                 ImportedSongCandidate(
@@ -59,11 +68,12 @@ enum MediaLibraryService {
                     album: album,
                     duration: duration,
                     localPath: "",
-                    artworkData: artwork,
-                    embeddedLyrics: item.lyrics?.nonEmpty,
+                    artworkData: nil,
+                    embeddedLyrics: (item.lyrics?.nonEmpty).map(TextDecoding.repaired),
                     source: .mediaLibrary,
                     mediaLibraryID: String(item.persistentID),
-                    isUnavailable: item.assetURL == nil
+                    isUnavailable: item.assetURL == nil,
+                    modifiedAt: nil
                 )
             )
 
@@ -72,6 +82,11 @@ enum MediaLibraryService {
             }
         }
         return candidates
+    }
+
+    static func artworkData(forPersistentID id: String) -> Data? {
+        guard let item = mediaItem(withPersistentID: id) else { return nil }
+        return artworkData(from: item, targetSize: CGSize(width: 900, height: 900))
     }
 
     static func mediaItem(withPersistentID id: String) -> MPMediaItem? {
