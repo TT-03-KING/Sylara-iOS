@@ -45,10 +45,11 @@ enum AppDirectories {
         // reproducible or user-imported media. Backing them up to iCloud would
         // fill the user's quota for no reason, so all three are excluded.
         for directory in [musicDirectory, animatedArtworkDirectory, logsDirectory] {
+            var target = directory
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             do {
-                try directory.setResourceValues(values)
+                try target.setResourceValues(values)
             } catch {
                 // Silent failure is invisible until the user's iCloud quota is
                 // gone. Logged directly rather than through `AppLog`, which

@@ -197,10 +197,10 @@ final class LibraryStore {
         var adjusted = 0
         for song in ordered {
             let current = SongSorting.addedDate(of: song)
-            if let previous, current >= previous {
+            if let previousDate = previous, current >= previousDate {
                 // Pull this row just below the one before it so the sequence
                 // stays strictly descending.
-                let shifted = previous.addingTimeInterval(-0.001)
+                let shifted = previousDate.addingTimeInterval(-0.001)
                 song.modifiedAt = shifted
                 song.dateAdded = min(song.dateAdded, shifted)
                 previous = shifted

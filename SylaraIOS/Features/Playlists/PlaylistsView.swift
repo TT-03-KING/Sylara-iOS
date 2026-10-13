@@ -146,7 +146,9 @@ struct PlaylistsView: View {
                 // which left this list without the separators every other list
                 // has.
                 .listRowSeparator(.visible)
-                .listRowSeparatorTint(.separator)
+                // `.separator` is a `HierarchicalShapeStyle`, not a `Color`, so
+                // it has to be resolved before it can be used as a tint.
+                .listRowSeparatorTint(Color(uiColor: .separator))
                 .contextMenu {
                     playlistMenu(playlist)
                 }

@@ -49,7 +49,7 @@ enum AppLog {
             try AppDirectories.prepare()
             didPrepareDirectories = true
         }
-        if let handle {
+        if handle != nil {
             return
         }
         let url = AppDirectories.logFileURL
