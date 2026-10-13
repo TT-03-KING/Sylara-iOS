@@ -376,13 +376,23 @@ struct NowPlayingView: View {
         }
     }
 
+    /// Thickness of the progress track.
+    ///
+    /// One thickness at all times: growing the bar on touch-down slid the time
+    /// readout below it down and made the whole group jump while scrubbing.
+    private static let trackHeight: CGFloat = 12
+
     /// Height of the progress bar's drag target.
     ///
-    /// The bar draws 7pt tall, which is fiddly to drag, so the gesture lives on
+    /// The bar draws 12pt tall, which is fiddly to drag, so the gesture lives on
     /// a taller container. That container is centred on the bar, so the slack is
     /// split evenly above and below it instead of all of it landing between the
     /// bar and the time readout.
     private static let scrubTargetHeight: CGFloat = 30
+
+    /// Size of the elapsed / remaining readout. Steady at the larger size instead
+    /// of growing on touch-down, so the row never changes height while scrubbing.
+    private static let timeReadoutSize: CGFloat = 17
 
     private var progressPanel: some View {
         // Tight spacing between the bar and the readout: Apple Music keeps these
@@ -390,7 +400,6 @@ struct NowPlayingView: View {
         VStack(spacing: 2) {
             GeometryReader { geometry in
                 let progress = isScrubbing ? scrubProgress : player.progress
-                let trackHeight: CGFloat = isScrubbing ? 12 : 7
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
 
@@ -401,13 +410,12 @@ struct NowPlayingView: View {
                             .fill(settings.playerTextColor.opacity(0.92))
                             .frame(width: geometry.size.width * progress)
                     }
-                    .frame(height: trackHeight)
+                    .frame(height: Self.trackHeight)
 
                     Spacer(minLength: 0)
                 }
-                .animation(.easeOut(duration: 0.18), value: isScrubbing)
                 // The gesture is attached to this container rather than to the
-                // bar itself: dragging a 7pt target is fiddly, and the bar sits
+                // bar itself: dragging a thin target is fiddly, and the bar sits
                 // directly under a vertical scroll view.
                 .contentShape(Rectangle())
                 .gesture(
@@ -427,13 +435,13 @@ struct NowPlayingView: View {
 
             HStack {
                 Text(timeText(isScrubbing ? scrubProgress * player.duration : player.currentTime))
-                    .font(.system(size: isScrubbing ? 17 : 14, weight: .semibold).monospacedDigit())
+                    .font(.system(size: Self.timeReadoutSize, weight: .semibold).monospacedDigit())
                 Spacer()
                 Text(remainingTimeText(
                     isScrubbing ? scrubProgress * player.duration : player.currentTime,
                     duration: player.duration
                 ))
-                .font(.system(size: isScrubbing ? 17 : 14, weight: .semibold).monospacedDigit())
+                .font(.system(size: Self.timeReadoutSize, weight: .semibold).monospacedDigit())
             }
             .foregroundStyle(settings.playerTextColor.opacity(0.72))
         }
