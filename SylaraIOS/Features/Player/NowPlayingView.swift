@@ -82,7 +82,6 @@ struct NowPlayingView: View {
     }
 
     private var compactHeader: some View {
-    private var compactHeader: some View {
         HStack(spacing: Sp.m) {
             compactArtwork
             compactSongDetails
