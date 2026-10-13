@@ -41,10 +41,9 @@ struct PlaybackQueueContent: View {
                 queueSection
             }
             .padding(.horizontal, Sp.playerGutter)
-            // Matches the player's own top inset: the panel is presented as an
-            // overlay under the compact header, so without this the first rows
-            // sit behind it.
-            .padding(.top, NowPlayingView.compactHeaderHeight + Sp.m)
+            // No top inset of its own: inside the player the surrounding panel
+            // already clears the floating header, and adding a second one here
+            // doubled that gap.
             .padding(.bottom, Sp.xxxl)
         }
         .scrollIndicators(.hidden)

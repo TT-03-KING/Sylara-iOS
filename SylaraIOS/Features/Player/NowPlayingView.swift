@@ -75,7 +75,7 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 15, weight: .bold))
-                    .frame(width: 38, height: 38)
+                    .frame(width: Self.headerControlSide, height: Self.headerControlSide)
                     .background(.ultraThinMaterial, in: Circle())
             }
             .buttonStyle(.plain)
@@ -84,7 +84,7 @@ struct NowPlayingView: View {
             Spacer()
         }
         .padding(.horizontal, Sp.playerGutter)
-        .padding(.top, Sp.s + CGFloat(settings.playerHeaderYOffset))
+        .padding(.top, Self.headerTopPadding)
     }
 
     private var compactHeader: some View {
@@ -94,10 +94,23 @@ struct NowPlayingView: View {
 
             Spacer(minLength: Sp.xs)
 
-            // Stacked so the two controls share one column instead of the
-            // offset editor drifting over the dismiss button. Both are the same
-            // size and aligned on their trailing edge.
-            VStack(spacing: Sp.xs) {
+            // One row, sharing the trailing edge, so the offset editor cannot
+            // drift over the dismiss button the way a floating overlay did.
+            // Stacking them vertically cost 38pt of the lyric viewport, which the
+            // panel inset below then had to account for.
+            HStack(spacing: Sp.xs) {
+                Button {
+                    showsOffsetEditor = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(width: 34, height: 34)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .minimumHitTarget()
+                .accessibilityLabel("调整歌词时间轴")
+
                 Button {
                     withAnimation(Motion.panel) {
                         activePanel = .none
@@ -111,61 +124,78 @@ struct NowPlayingView: View {
                 .buttonStyle(.plain)
                 .minimumHitTarget()
                 .accessibilityLabel("收起当前面板")
-
-                Button {
-                    showsOffsetEditor = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 34, height: 34)
-                        .background(.ultraThinMaterial, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .minimumHitTarget()
-                .accessibilityLabel("调整歌词时间轴")
             }
         }
         .padding(.horizontal, Sp.playerGutter)
         // Sits below the safe area with room to spare: the lyric list starts
         // under this row, so pushing it down would push the first line out of
         // view, and pulling it up would collide with the status bar.
-        .padding(.top, Sp.l + CGFloat(settings.playerHeaderYOffset))
+        .padding(.top, Self.compactHeaderTopPadding)
         .padding(.bottom, Sp.m)
     }
 
     private var standardContent: some View {
-        ScrollView {
-            VStack(spacing: Sp.xl) {
-                largeArtwork
-
-                // "正在播放" and the queue name read as a caption under the
-                // artwork, so the cover keeps the vertical space.
-                VStack(spacing: 2) {
-                    Text("正在播放")
-                        .font(.footnote)
-                        .foregroundStyle(settings.playerTextColor.opacity(0.62))
-                    Text(player.queueTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(settings.playerTextColor)
-                        .lineLimit(1)
+        // The cover is measured against the space the bottom chrome leaves over,
+        // not against a fixed width. A 380pt cover used to push the song details
+        // underneath the bottom chrome on every phone narrower than a Max, which
+        // read as a layout that had come apart.
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: Sp.l) {
+                    largeArtwork(side: coverSide(in: geometry.size))
+                    nowPlayingCaption
+                    largeSongDetails
                 }
                 .frame(maxWidth: .infinity)
-
-                largeSongDetails
+                // Clears the floating dismiss control, then centres the block in
+                // whatever room is left so a large screen does not stretch the
+                // gaps around the cover.
+                .padding(.top, Self.coverTopInset)
+                .padding(.horizontal, Sp.playerGutter)
+                .frame(minHeight: geometry.size.height, alignment: .center)
             }
-            .padding(.horizontal, Sp.playerGutter)
-            // Clears the floating dismiss control so the cover's top-left corner
-            // does not sit underneath it.
-            .padding(.top, Self.coverTopInset)
-            .padding(.bottom, Sp.xxl)
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollIndicators(.hidden)
     }
+
+    /// "正在播放" and the queue name read as a caption under the artwork, so the
+    /// cover keeps the vertical space.
+    private var nowPlayingCaption: some View {
+        VStack(spacing: 2) {
+            Text("正在播放")
+                .font(.footnote)
+                .foregroundStyle(settings.playerTextColor.opacity(0.62))
+            Text(player.queueTitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(settings.playerTextColor)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// Side of the square cover: the largest value that still leaves room for the
+    /// floating dismiss control above it and the caption plus song details below
+    /// it.
+    private func coverSide(in size: CGSize) -> CGFloat {
+        let widthLimit = size.width - Sp.playerGutter * 2
+        let heightLimit = size.height - Self.coverTopInset - Self.textBlockHeight
+        return max(Self.minCoverSide, min(Self.maxCoverSide, min(widthLimit, heightLimit)))
+    }
+
+    private static let maxCoverSide: CGFloat = 380
+    private static let minCoverSide: CGFloat = 150
+    /// What the caption, the song details and the gaps around them need. Holding
+    /// this back keeps the cover from taking their space; the player only scrolls
+    /// when the text itself grows past it.
+    private static let textBlockHeight: CGFloat = 150
 
     /// Room above the cover for the floating dismiss control, plus breathing
     /// space. The control is an overlay, so without this the cover starts at the
     /// very top of the safe area and its corner collides with the button.
-    private static let coverTopInset: CGFloat = 66
+    private static let headerControlSide: CGFloat = 38
+    private static let headerTopPadding: CGFloat = Sp.s
+    private static let coverTopInset: CGFloat = headerTopPadding + headerControlSide + Sp.xl
 
     private var expandedPanel: some View {
         Group {
@@ -181,13 +211,21 @@ struct NowPlayingView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // The panel starts under the floating compact header rather than behind
         // it, so the first lyric line is never hidden.
-        .padding(.top, Self.compactHeaderHeight + Sp.m)
+        .padding(.top, Self.compactHeaderTotalHeight)
     }
 
-    /// Height of the compact header row, used to inset the panels below it.
-    /// Shared with `PlaybackQueueContent` so both panels clear the header by the
-    /// same amount.
-    static let compactHeaderHeight: CGFloat = 54
+    private static let compactHeaderTopPadding: CGFloat = Sp.l
+
+    /// Height of the compact header's own row: the artwork and its two lines.
+    static let compactHeaderRowHeight: CGFloat = 54
+
+    /// Everything the floating compact header occupies from the top of the safe
+    /// area. Panels inset by exactly this much. The row and the inset used to be
+    /// two independently written numbers that disagreed, which let the header sit
+    /// on top of the first lyric line.
+    static var compactHeaderTotalHeight: CGFloat {
+        compactHeaderTopPadding + compactHeaderRowHeight + Sp.m
+    }
     private var bottomChrome: some View {
         VStack(spacing: CGFloat(settings.playerBottomSpacing)) {
             progressPanel
@@ -254,18 +292,17 @@ struct NowPlayingView: View {
         backgroundImage = image
     }
 
-    private var largeArtwork: some View {
+    private func largeArtwork(side: CGFloat) -> some View {
         ArtworkView(
             song: player.currentSong,
             cornerRadius: Rd.artworkLarge,
             symbolScale: 0.20,
             maxSide: 900
         )
-        // Sizing the cover off the available width rather than a fixed 380pt
-        // keeps the song details below it from being squeezed out on a smaller
-        // screen.
-        .frame(maxWidth: 380)
-        .aspectRatio(1, contentMode: .fit)
+        // An explicit square: the artwork already keeps its own 1:1 ratio, and a
+        // second ratio modifier on top of it left the height up to the layout
+        // instead of the player.
+        .frame(width: side, height: side)
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: Rd.artworkLarge, style: .continuous))
         .shadow(color: .black.opacity(0.42), radius: 32, y: 16)

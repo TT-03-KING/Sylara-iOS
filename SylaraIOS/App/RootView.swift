@@ -7,21 +7,13 @@ struct RootView: View {
     @Environment(AudioPlayerService.self) private var player
     @AppStorage("sylara.ios.selectedTab") private var selectedTab: AppTab = .library
     @State private var showsNowPlaying = false
-    @State private var artworkBackground: UIImage?
-    /// Sampled cover colour, used as the backdrop's base so the background still
-    /// reads as "this song" when the blurred image has not loaded yet.
-    @State private var backdropTint: Color?
 
     var body: some View {
         ZStack {
-            if settings.appearance == .followArtwork {
-                artworkBackdrop
-                    .ignoresSafeArea()
-            }
-
             TabView(selection: $selectedTab) {
                 NavigationStack {
                     LibraryView()
+                        .artworkBackdrop()
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
@@ -33,6 +25,7 @@ struct RootView: View {
 
                 NavigationStack {
                     FavoritesView()
+                        .artworkBackdrop()
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
@@ -103,89 +96,6 @@ struct RootView: View {
                 player.refreshPlaybackState()
             }
         }
-        .task(id: followArtworkKey) {
-            await loadArtworkBackdrop()
-        }
-    }
-
-    /// The song whose cover drives the backdrop, or nil when the setting is off.
-    private var followArtworkKey: String? {
-        guard settings.appearance == .followArtwork,
-              let song = player.currentSong else {
-            return nil
-        }
-        return song.id.uuidString
-    }
-
-    /// The playing song's cover, as the app background.
-    ///
-    /// Two layers, because they solve different problems. The sampled colour is
-    /// resolution independent, so it fills the screen correctly on any device;
-    /// the blurred cover sits on top of it and is stretched rather than scaled,
-    /// since a square cover scaled to fill a portrait screen keeps its aspect
-    /// ratio and blows up far past the edges.
-    @ViewBuilder
-    private var artworkBackdrop: some View {
-        ZStack {
-            if let backdropTint {
-                LinearGradient(
-                    colors: [
-                        backdropTint.opacity(0.95),
-                        backdropTint.opacity(0.72),
-                        Color.black.opacity(0.86)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            } else {
-                Color.black
-            }
-
-            if let artworkBackground {
-                Image(uiImage: artworkBackground)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(
-                        width: UIScreen.main.bounds.width,
-                        height: UIScreen.main.bounds.height
-                    )
-                    .clipped()
-            }
-
-            // Keeps text legible over an arbitrary cover without flattening the
-            // whole thing into one dark slab.
-            LinearGradient(
-                colors: [
-                    .black.opacity(0.30),
-                    .black.opacity(0.52),
-                    .black.opacity(0.36)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-    }
-
-    private func loadArtworkBackdrop() async {
-        guard settings.appearance == .followArtwork else {
-            artworkBackground = nil
-            backdropTint = nil
-            return
-        }
-        guard let song = player.currentSong else {
-            artworkBackground = nil
-            backdropTint = nil
-            return
-        }
-        // Colour first: it is cheap and resolution independent, so the backdrop
-        // has the right hue immediately instead of flashing black.
-        let tint = await ArtworkImageCache.shared.colorAsync(for: song)
-        guard !Task.isCancelled, followArtworkKey == song.id.uuidString else { return }
-        backdropTint = tint.map(Color.init(uiColor:))
-
-        let image = await ArtworkImageCache.shared.blurredImageAsync(for: song, maxSide: 480)
-        guard !Task.isCancelled, followArtworkKey == song.id.uuidString else { return }
-        artworkBackground = image
     }
 
     private var errorBinding: Binding<AppErrorPresentation?> {

@@ -59,8 +59,10 @@ final class AppSettings {
     var playerTextWeight: Int {
         didSet { defaults.set(playerTextWeight, forKey: Keys.playerTextWeight) }
     }
-    /// Vertical inset under the dismiss control. Kept adjustable because the
-    /// top of the player sits right under the status bar on some devices.
+    /// Legacy value from the old "player layout" sliders. It is still imported and
+    /// exported so an older settings file round-trips, but the player no longer
+    /// applies it: a stale offset (33pt in the field) pushed the floating dismiss
+    /// control down onto the cover.
     var playerHeaderYOffset: Double {
         didSet { defaults.set(playerHeaderYOffset, forKey: Keys.playerHeaderYOffset) }
     }
