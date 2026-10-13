@@ -382,13 +382,13 @@ struct NowPlayingView: View {
     /// readout below it down and made the whole group jump while scrubbing.
     private static let trackHeight: CGFloat = 12
 
-    /// Height of the progress bar's drag target.
+    /// The bar's slot in the layout. The bar is centred in it.
     ///
-    /// The bar draws 12pt tall, which is fiddly to drag, so the gesture lives on
-    /// a taller container. That container is centred on the bar, so the slack is
-    /// split evenly above and below it instead of all of it landing between the
-    /// bar and the time readout.
-    private static let scrubTargetHeight: CGFloat = 30
+    /// The drag gesture is attached to the bar itself, not to this slot: a touch
+    /// in the empty space around the bar used to start a scrub and jump the
+    /// position, which reads as the control moving under the finger. The bar is
+    /// full width, so at its own thickness it is still an easy target.
+    private static let scrubSlotHeight: CGFloat = 24
 
     /// Size of the elapsed / remaining readout. Steady at the larger size instead
     /// of growing on touch-down, so the row never changes height while scrubbing.
@@ -402,39 +402,40 @@ struct NowPlayingView: View {
                 let progress = isScrubbing ? scrubProgress : player.progress
                 Capsule()
                     .fill(settings.playerTextColor.opacity(0.24))
-                    // The fill is an overlay of the track rather than a sibling
-                    // in a ZStack. As a sibling its width decided the stack's
-                    // width, so the track could end up narrower than the fill and
-                    // the fill then stuck out of the bar's rounded ends.
-                    .overlay(alignment: .leading) {
-                        Capsule()
-                            .fill(settings.playerTextColor.opacity(0.92))
-                            .frame(width: max(0, geometry.size.width * progress))
+                    .frame(height: Self.trackHeight)
+                    .overlay {
+                        // Measured against the bar being filled, not against the
+                        // panel: while the fill had its own idea of the width it
+                        // could be wider than the track and show past the track's
+                        // rounded left end.
+                        GeometryReader { track in
+                            Capsule()
+                                .fill(settings.playerTextColor.opacity(0.92))
+                                .frame(width: max(0, track.size.width * progress))
+                        }
                     }
-                    // Keeps the fill inside the track's rounded shape whatever
-                    // the progress value is.
+                    // Nothing the fill does can leave the bar's rounded shape.
                     .clipShape(Capsule())
                     .frame(maxWidth: .infinity)
-                    .frame(height: Self.trackHeight)
-                    .padding(.vertical, (Self.scrubTargetHeight - Self.trackHeight) / 2)
-                // The gesture is attached to this container rather than to the
-                // bar itself: dragging a thin target is fiddly, and the bar sits
-                // directly under a vertical scroll view.
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            isScrubbing = true
-                            scrubProgress = min(1, max(0, value.location.x / geometry.size.width))
-                            player.previewSeek(to: scrubProgress * max(player.duration, 0))
-                        }
-                        .onEnded { _ in
-                            player.seek(to: scrubProgress * max(player.duration, 0))
-                            isScrubbing = false
-                        }
-                )
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                isScrubbing = true
+                                scrubProgress = min(
+                                    1,
+                                    max(0, value.location.x / geometry.size.width)
+                                )
+                                player.previewSeek(to: scrubProgress * max(player.duration, 0))
+                            }
+                            .onEnded { _ in
+                                player.seek(to: scrubProgress * max(player.duration, 0))
+                                isScrubbing = false
+                            }
+                    )
+                    .frame(maxHeight: .infinity, alignment: .center)
             }
-            .frame(height: Self.scrubTargetHeight)
+            .frame(height: Self.scrubSlotHeight)
 
             HStack {
                 Text(timeText(isScrubbing ? scrubProgress * player.duration : player.currentTime))

@@ -164,7 +164,17 @@ enum MediaLibraryService {
     @MainActor
     static func mediaItem(withPersistentID id: String) -> MPMediaItem? {
         guard let numericID = UInt64(id) else { return nil }
-        return itemCache.item(for: numericID)
+        if let cached = itemCache.item(for: numericID) {
+            return cached
+        }
+        // A cold cache is the normal state right after launch: the library is only
+        // queried during an import or a sync, so on a fresh start every lookup
+        // used to miss. That made every media-library song look like a file that
+        // had been moved — the launch restore, and the first tap on any song,
+        // failed with "歌曲文件不可用" until the user ran a full sync. Build the
+        // index on the first miss instead; `allItems` keeps it until the system
+        // reports that the library changed.
+        return allItems()[numericID]
     }
 
     @MainActor
