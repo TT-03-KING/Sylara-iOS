@@ -1003,11 +1003,16 @@ final class AudioPlayerService {
                 object: nil,
                 queue: .main
             ) { [weak self] notification in
-                guard let item = notification.object as? AVPlayerItem,
-                      item === self?.avPlayer?.currentItem else {
-                    return
+                // The comparison happens inside the main-actor task: the closure
+                // itself is not isolated, so touching `avPlayer` here would cross
+                // an isolation boundary.
+                Task { @MainActor in
+                    guard let item = notification.object as? AVPlayerItem,
+                          item === self?.avPlayer?.currentItem else {
+                        return
+                    }
+                    self?.handleTrackEnded()
                 }
-                Task { @MainActor in self?.handleTrackEnded() }
             }
         )
         observers.append(
@@ -1016,11 +1021,11 @@ final class AudioPlayerService {
                 object: nil,
                 queue: .main
             ) { [weak self] notification in
-                guard let item = notification.object as? AVPlayerItem,
-                      item === self?.avPlayer?.currentItem else {
-                    return
-                }
                 Task { @MainActor in
+                    guard let item = notification.object as? AVPlayerItem,
+                          item === self?.avPlayer?.currentItem else {
+                        return
+                    }
                     // Playback failed rather than finished, so it does not count
                     // as a play.
                     self?.pause(recordPlayed: false)

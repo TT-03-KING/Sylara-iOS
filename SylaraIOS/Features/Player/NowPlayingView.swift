@@ -448,8 +448,10 @@ private struct NowPlayingActionButton: View {
 
     /// Fixed glyph size. The tap area stays at the minimum comfortable size, but
     /// the visual weight matches the transport controls rather than a big slab.
-    private static let glyphSize: CGFloat = 26
-    private static let frameSide: CGFloat = Hit.minimum
+    /// Not `private`: `RoutePickerButton` matches these so all three slots in the
+    /// row are identical.
+    static let glyphSize: CGFloat = 26
+    static let frameSide: CGFloat = Hit.minimum
 
     var body: some View {
         let backgroundStyle = isActive

@@ -166,6 +166,8 @@ struct LibraryView: View {
             AudioDocumentPicker(
                 onSelect: { urls in
                     showsImporter = false
+                    // Only the store is captured: reaching through the view here
+                    // would pull `Song` (not `Sendable`) into the task.
                     Task {
                         await library.importPickedFiles(urls)
                     }

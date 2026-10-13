@@ -507,12 +507,16 @@ final class LibraryStore {
         return try context.fetch(descriptor)
     }
 
-    @discardableResult
+    /// Imports files picked through the document picker.
+    ///
+    /// Returns nothing on purpose: the only caller is a `Task` started from a
+    /// view, and a `[Song]` result would carry a non-`Sendable` model across an
+    /// isolation boundary for no benefit.
     func importPickedFiles(
         _ urls: [URL],
         markFavorite: Bool = false
-    ) async -> [Song] {
-        guard !urls.isEmpty else { return [] }
+    ) async {
+        guard !urls.isEmpty else { return }
         AppLog.log("Local import started, files=\(urls.count)")
         importBatchStart = Date()
         importProgress = ImportProgress(
@@ -522,7 +526,6 @@ final class LibraryStore {
             artworkData: nil
         )
         defer { importProgress = nil }
-        var importedSongs: [Song] = []
         var sequence = 0
 
         do {
@@ -562,7 +565,6 @@ final class LibraryStore {
                     sequence += 1
                     song.isFavorite = markFavorite
                     context.insert(song)
-                    importedSongs.append(song)
                     importedCount += 1
                 }
                 try save()
@@ -579,11 +581,9 @@ final class LibraryStore {
             if importedCount > 0 {
                 sortRevision += 1
             }
-            return importedSongs
         } catch {
             AppLog.log("Local import aborted: \(error.localizedDescription)")
             present(error, title: "导入歌曲失败")
-            return importedSongs
         }
     }
 
