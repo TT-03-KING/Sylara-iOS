@@ -23,12 +23,6 @@ struct NowPlayingView: View {
             background
 
             VStack(spacing: 0) {
-                if activePanel == .none {
-                    standardHeader
-                } else {
-                    compactHeader
-                }
-
                 Group {
                     if activePanel == .none {
                         standardContent
@@ -41,6 +35,17 @@ struct NowPlayingView: View {
                 bottomChrome
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // The dismiss control floats over the content instead of sitting in
+            // its own row. A header row pushed the cover and the song details
+            // down far enough that the progress bar clipped them, and the
+            // transition into the lyrics panel jumped as a result.
+            .overlay(alignment: .top) {
+                if activePanel == .none {
+                    standardHeader
+                } else {
+                    compactHeader
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)
@@ -51,18 +56,19 @@ struct NowPlayingView: View {
         }
     }
 
-    /// Apple Music keeps the chrome out of the cover's way: a single dismiss
-    /// affordance at the top, and the "now playing / queue" line sits just under
-    /// the artwork instead of taking a whole header row above it. That is what
-    /// lets the cover fill more of the screen.
+    /// Apple Music keeps the chrome out of the cover's way: the dismiss control
+    /// floats over the top of the layout instead of occupying a row of its own,
+    /// and the "now playing / queue" caption sits just under the artwork. Taking
+    /// a whole header row used to push the cover and the song details far enough
+    /// down that the bottom chrome clipped them.
     private var standardHeader: some View {
         HStack {
             Button {
                 closePlayer()
             } label: {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 17, weight: .bold))
-                    .frame(width: 42, height: 42)
+                    .font(.system(size: 15, weight: .bold))
+                    .frame(width: 38, height: 38)
                     .background(.ultraThinMaterial, in: Circle())
             }
             .buttonStyle(.plain)
@@ -71,15 +77,15 @@ struct NowPlayingView: View {
             Spacer()
         }
         .padding(.horizontal, Sp.playerGutter)
-        .padding(.top, 16 + CGFloat(settings.playerHeaderYOffset))
+        .padding(.top, Sp.s + CGFloat(settings.playerHeaderYOffset))
     }
 
     private var compactHeader: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Sp.m) {
             compactArtwork
             compactSongDetails
 
-            Spacer(minLength: 4)
+            Spacer(minLength: Sp.xs)
 
             Button {
                 withAnimation(Motion.panel) {
@@ -96,7 +102,7 @@ struct NowPlayingView: View {
             .accessibilityLabel("收起当前面板")
         }
         .padding(.horizontal, Sp.playerGutter)
-        .padding(.top, 16 + CGFloat(settings.playerHeaderYOffset))
+        .padding(.top, Sp.s + CGFloat(settings.playerHeaderYOffset))
         .padding(.bottom, Sp.s)
     }
 
@@ -217,9 +223,11 @@ struct NowPlayingView: View {
             symbolScale: 0.20,
             maxSide: 900
         )
-        // The cover is the subject of this screen, so it takes the width and
-        // carries a shadow that separates it from the tinted background.
+        // Sizing the cover off the available width rather than a fixed 380pt
+        // keeps the song details below it from being squeezed out on a smaller
+        // screen.
         .frame(maxWidth: 380)
+        .aspectRatio(1, contentMode: .fit)
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: Rd.artworkLarge, style: .continuous))
         .shadow(color: .black.opacity(0.42), radius: 32, y: 16)

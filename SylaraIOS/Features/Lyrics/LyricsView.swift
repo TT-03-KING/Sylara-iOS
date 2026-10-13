@@ -35,15 +35,6 @@ struct LyricsView: View {
                 }
             } else {
                 GeometryReader { geometry in
-                    // The visible band is deliberately narrow: about five to six
-                    // lines of lyrics at a time. A taller band makes the current
-                    // line feel lost, and the lines above and below must never be
-                    // clipped by the safe area or the player chrome.
-                    let visibleHeight = Self.visibleBandHeight(
-                        in: geometry.size.height,
-                        lineHeight: Self.lineHeight(fontSize: settings.lyricsFontSize)
-                    )
-
                     ScrollViewReader { proxy in
                         ScrollView(.vertical) {
                             LazyVStack(spacing: 18) {
@@ -61,11 +52,10 @@ struct LyricsView: View {
                                 }
                             }
                             .padding(.horizontal, 20)
-                            // Half a band of padding on both ends. Combined with
-                            // the `.center` anchor, this keeps the first and last
-                            // lines reachable and fully visible instead of
-                            // stopping short against the edge.
-                            .padding(.vertical, visibleHeight / 2)
+                            // Half a screen of padding on both ends, so the first
+                            // and last line can scroll all the way to the centre
+                            // instead of stopping against the edge half-clipped.
+                            .padding(.vertical, geometry.size.height / 2)
                         }
                         .scrollIndicators(.hidden)
                         .onChange(of: player.currentLyricIndex) { _, index in
@@ -93,14 +83,26 @@ struct LyricsView: View {
                             )
                         }
                     }
-                    .frame(width: geometry.size.width, height: visibleHeight)
-                    // Centre the band in whatever space the player gives it, so
-                    // the lyrics sit in the optical middle rather than hugging
-                    // the bottom chrome.
-                    .frame(
-                        width: geometry.size.width,
-                        height: geometry.size.height,
-                        alignment: .center
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    // Fade the edges instead of clipping them. Hard edges cut the
+                    // top and bottom lines mid-glyph, which reads as a bug rather
+                    // than as a design.
+                    .mask(
+                        VStack(spacing: 0) {
+                            LinearGradient(
+                                colors: [.clear, .black],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: Self.edgeFadeHeight)
+                            Color.black
+                            LinearGradient(
+                                colors: [.black, .clear],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: Self.edgeFadeHeight)
+                        }
                     )
                 }
             }
@@ -166,26 +168,11 @@ struct LyricsView: View {
     }
 
     /// Height of the lyric band.
-    /// Height of the lyric band.
+    /// Height of the fade at the top and bottom of the lyric area.
     ///
-    /// Targets four lyric rows — roughly five to six lines once the
-    /// translations are counted, which is what "a few lines" looks like on
-    /// screen. Fewer makes the current line feel lost; more turns the panel into
-    /// a wall of text. The band never exceeds the space offered, so it cannot
-    /// push the player chrome off screen.
-    static func visibleBandHeight(in availableHeight: CGFloat, lineHeight: CGFloat) -> CGFloat {
-        let rowHeight = lineHeight
-        let rowSpacing = rowHeight * 0.64
-        let targetRows = 4.0
-        let target = rowHeight * targetRows + rowSpacing * (targetRows - 1)
-        let minimum = rowHeight * 2 + rowSpacing
-        return min(max(minimum, target), max(minimum, availableHeight))
-    }
-
-    /// Height of one lyric row (original line, plus its translation when present).
-    static func lineHeight(fontSize: Double) -> CGFloat {
-        max(34, fontSize * 1.42)
-    }
+    /// Tall enough to hide the glyph that is half in view, short enough that the
+    /// neighbouring lines still read as context rather than as decoration.
+    static let edgeFadeHeight: CGFloat = 44
 }
 
 private struct LyricLineView: View {
@@ -196,6 +183,12 @@ private struct LyricLineView: View {
     let isCurrent: Bool
     let isPast: Bool
     let showTranslation: Bool
+
+    /// Height reserved for the karaoke canvas, which draws its own text and
+    /// therefore cannot report an intrinsic size.
+    static func karaokeLineHeight(fontSize: Double) -> CGFloat {
+        max(34, fontSize * 1.42)
+    }
 
     var body: some View {
         VStack(spacing: translationSpacing) {
@@ -230,7 +223,7 @@ private struct LyricLineView: View {
                 textColor: settings.playerTextColor,
                 highlightColor: settings.playerTextColor
             )
-            .frame(height: LyricsView.lineHeight(fontSize: settings.lyricsFontSize))
+            .frame(height: Self.karaokeLineHeight(fontSize: settings.lyricsFontSize))
         } else {
             Text(line.text)
                 .font(.system(
