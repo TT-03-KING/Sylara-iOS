@@ -17,9 +17,8 @@ struct SettingsView: View {
         Form {
             appearanceSection(settings: settings)
             playbackSection(settings: settings)
-            playerLayoutSection(settings: settings)
             lyricsSection(settings: settings)
-            layoutSection(settings: settings)
+            librarySection(settings: settings)
             launchSection(settings: settings)
             librarySyncSection
             dataSection
@@ -206,18 +205,6 @@ struct SettingsView: View {
         }
     }
 
-    private func layoutSection(settings model: AppSettings) -> some View {
-        @Bindable var settings = model
-
-        return Section("资料库") {
-            Picker("默认排序", selection: $settings.librarySort) {
-                ForEach(LibrarySort.allCases) { sort in
-                    Label(sort.title, systemImage: sort.icon).tag(sort)
-                }
-            }
-        }
-    }
-
     private var dataSection: some View {
         Section("数据") {
             Button {
@@ -308,22 +295,25 @@ struct SettingsView: View {
         }
     }
 
-    private func playerLayoutSection(settings model: AppSettings) -> some View {
+    /// Library ordering plus the player text styling, in one place. The player's
+    /// own layout settings were removed: the player is laid out proportionally
+    /// and there was nothing meaningful left to tune.
+    private func librarySection(settings model: AppSettings) -> some View {
         @Bindable var settings = model
 
-        return Section("播放器布局") {
-            layoutSlider(
-                title: "底部区域间距",
-                value: $settings.playerBottomSpacing,
-                range: 12...44,
-                suffix: "pt"
-            )
-            layoutSlider(
-                title: "迷你播放器边距",
-                value: $settings.miniPlayerHorizontalInset,
-                range: 0...24,
-                suffix: "pt"
-            )
+        return Section("资料库") {
+            Picker("默认排序", selection: $settings.librarySort) {
+                ForEach(LibrarySort.allCases) { sort in
+                    Label(sort.title, systemImage: sort.icon).tag(sort)
+                }
+            }
+
+            Picker("封面密度", selection: $settings.gridDensity) {
+                ForEach(GridDensity.allCases) { density in
+                    Text(density.title).tag(density)
+                }
+            }
+
             ColorPicker(
                 "播放文字颜色",
                 selection: Binding(
@@ -348,23 +338,6 @@ struct SettingsView: View {
                     step: 100
                 )
             }
-        }
-    }
-
-    private func layoutSlider(
-        title: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        suffix: String
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text("\(Int(value.wrappedValue.rounded())) \(suffix)")
-                    .foregroundStyle(.secondary)
-            }
-            Slider(value: value, in: range, step: 1)
         }
     }
 

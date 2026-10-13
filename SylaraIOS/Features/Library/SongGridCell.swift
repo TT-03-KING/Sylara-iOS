@@ -111,7 +111,9 @@ struct SongListRow: View {
 struct NowPlayingBarsView: View {
     let isPlaying: Bool
 
-    @State private var phase = false
+    /// One phase per bar. A single shared value would scale all four together,
+    /// which reads as a pulse rather than as a spectrum.
+    @State private var phases: [Bool] = Array(repeating: false, count: 4)
 
     private let barCount = 4
     private let heights: [CGFloat] = [8, 12, 7, 10]
@@ -123,21 +125,40 @@ struct NowPlayingBarsView: View {
                     .fill(.white)
                     .frame(width: 2, height: heights[index])
                     .scaleEffect(y: barScale(index: index), anchor: .center)
-                    .animation(
-                        isPlaying
-                            ? .easeInOut(duration: 0.5 + Double(index) * 0.12)
-                                .repeatForever(autoreverses: true)
-                                .delay(Double(index) * 0.09)
-                            : .easeOut(duration: 0.2),
-                        value: phase
-                    )
             }
         }
         .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
         .allowsHitTesting(false)
-        .onAppear { phase = isPlaying }
+        .onAppear {
+            guard isPlaying else { return }
+            startSwing()
+        }
         .onChange(of: isPlaying) { _, playing in
-            phase = playing
+            // A repeating animation attached through `.animation(value:)` keeps
+            // running once it has taken over the transform, even after the value
+            // stops changing. Driving it imperatively instead lets the swing be
+            // started and stopped on demand, so a paused row really is still.
+            playing ? startSwing() : stopSwing()
+        }
+    }
+
+    private func startSwing() {
+        for index in 0..<barCount {
+            withAnimation(
+                .easeInOut(duration: 0.46 + Double(index) * 0.12)
+                    .repeatForever(autoreverses: true)
+                    .delay(Double(index) * 0.09)
+            ) {
+                phases[index] = true
+            }
+        }
+    }
+
+    private func stopSwing() {
+        for index in 0..<barCount {
+            withAnimation(.easeOut(duration: 0.2)) {
+                phases[index] = false
+            }
         }
     }
 
@@ -146,6 +167,6 @@ struct NowPlayingBarsView: View {
     /// instead of freezing mid-swing.
     private func barScale(index: Int) -> CGFloat {
         guard isPlaying else { return 0.55 }
-        return phase ? 1 : 0.42
+        return phases[index] ? 1 : 0.42
     }
 }

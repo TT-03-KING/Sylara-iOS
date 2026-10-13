@@ -42,9 +42,14 @@ final class AppSettings {
     var librarySort: LibrarySort {
         didSet { defaults.set(librarySort.rawValue, forKey: Keys.librarySort) }
     }
+    /// Vertical rhythm of the player's bottom chrome. Still read by the player,
+    /// but no longer exposed as a slider: the default suits every device and the
+    /// control was noise.
     var playerBottomSpacing: Double {
         didSet { defaults.set(playerBottomSpacing, forKey: Keys.playerBottomSpacing) }
     }
+    /// Horizontal inset of the mini player. Kept for imported settings from
+    /// older versions; the player uses the default when unset.
     var miniPlayerHorizontalInset: Double {
         didSet { defaults.set(miniPlayerHorizontalInset, forKey: Keys.miniPlayerHorizontalInset) }
     }
