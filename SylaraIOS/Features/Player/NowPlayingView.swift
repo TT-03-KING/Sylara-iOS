@@ -409,9 +409,6 @@ struct NowPlayingView: View {
         }
         .frame(maxWidth: .infinity)
     }
-        }
-        .frame(maxWidth: .infinity)
-    }
 
     private func togglePanel(_ panel: NowPlayingPanel) {
         withAnimation(Motion.panel) {
