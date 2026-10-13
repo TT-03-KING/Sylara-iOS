@@ -75,12 +75,6 @@ struct SettingsView: View {
             }
             .pickerStyle(.inline)
 
-            if settings.appearance == .followArtwork {
-                Text("以当前播放歌曲的模糊封面作为背景，上下用封面取色衔接。")
-                    .font(Ty.caption)
-                    .foregroundStyle(.secondary)
-            }
-
             if settings.supportsLockScreenFullScreenEffect {
                 Toggle("锁屏全屏特效", isOn: $settings.lockScreenFullScreenEffect)
                     .onChange(of: settings.lockScreenFullScreenEffect) { _, _ in

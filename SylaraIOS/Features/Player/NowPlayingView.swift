@@ -376,25 +376,39 @@ struct NowPlayingView: View {
         }
     }
 
+    /// Height of the progress bar's drag target.
+    ///
+    /// The bar draws 7pt tall, which is fiddly to drag, so the gesture lives on
+    /// a taller container. That container is centred on the bar, so the slack is
+    /// split evenly above and below it instead of all of it landing between the
+    /// bar and the time readout.
+    private static let scrubTargetHeight: CGFloat = 30
+
     private var progressPanel: some View {
         // Tight spacing between the bar and the readout: Apple Music keeps these
         // two lines almost touching, and a wide gap reads as a broken group.
-        VStack(spacing: 4) {
+        VStack(spacing: 2) {
             GeometryReader { geometry in
                 let progress = isScrubbing ? scrubProgress : player.progress
                 let trackHeight: CGFloat = isScrubbing ? 12 : 7
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(settings.playerTextColor.opacity(0.24))
-                    Capsule()
-                        .fill(settings.playerTextColor.opacity(0.92))
-                        .frame(width: geometry.size.width * progress)
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(settings.playerTextColor.opacity(0.24))
+                        Capsule()
+                            .fill(settings.playerTextColor.opacity(0.92))
+                            .frame(width: geometry.size.width * progress)
+                    }
+                    .frame(height: trackHeight)
+
+                    Spacer(minLength: 0)
                 }
-                .frame(height: trackHeight)
                 .animation(.easeOut(duration: 0.18), value: isScrubbing)
-                // The gesture is attached to a full-height container rather than
-                // the bar itself: dragging a 7pt target is fiddly, and the bar
-                // sits directly under a vertical scroll view.
+                // The gesture is attached to this container rather than to the
+                // bar itself: dragging a 7pt target is fiddly, and the bar sits
+                // directly under a vertical scroll view.
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -409,7 +423,7 @@ struct NowPlayingView: View {
                         }
                 )
             }
-            .frame(height: Hit.minimum)
+            .frame(height: Self.scrubTargetHeight)
 
             HStack {
                 Text(timeText(isScrubbing ? scrubProgress * player.duration : player.currentTime))

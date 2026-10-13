@@ -13,7 +13,6 @@ struct RootView: View {
             TabView(selection: $selectedTab) {
                 NavigationStack {
                     LibraryView()
-                        .artworkBackdrop()
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
@@ -25,7 +24,6 @@ struct RootView: View {
 
                 NavigationStack {
                     FavoritesView()
-                        .artworkBackdrop()
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
