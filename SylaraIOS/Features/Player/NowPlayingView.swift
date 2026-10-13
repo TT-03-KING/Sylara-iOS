@@ -400,20 +400,23 @@ struct NowPlayingView: View {
         VStack(spacing: 2) {
             GeometryReader { geometry in
                 let progress = isScrubbing ? scrubProgress : player.progress
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(settings.playerTextColor.opacity(0.24))
+                Capsule()
+                    .fill(settings.playerTextColor.opacity(0.24))
+                    // The fill is an overlay of the track rather than a sibling
+                    // in a ZStack. As a sibling its width decided the stack's
+                    // width, so the track could end up narrower than the fill and
+                    // the fill then stuck out of the bar's rounded ends.
+                    .overlay(alignment: .leading) {
                         Capsule()
                             .fill(settings.playerTextColor.opacity(0.92))
-                            .frame(width: geometry.size.width * progress)
+                            .frame(width: max(0, geometry.size.width * progress))
                     }
+                    // Keeps the fill inside the track's rounded shape whatever
+                    // the progress value is.
+                    .clipShape(Capsule())
+                    .frame(maxWidth: .infinity)
                     .frame(height: Self.trackHeight)
-
-                    Spacer(minLength: 0)
-                }
+                    .padding(.vertical, (Self.scrubTargetHeight - Self.trackHeight) / 2)
                 // The gesture is attached to this container rather than to the
                 // bar itself: dragging a thin target is fiddly, and the bar sits
                 // directly under a vertical scroll view.

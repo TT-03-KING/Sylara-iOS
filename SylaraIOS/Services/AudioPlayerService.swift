@@ -60,6 +60,22 @@ final class AudioPlayerService {
     @ObservationIgnored private var backend: PlaybackBackend = .none
     @ObservationIgnored private var playbackAnchorTime: TimeInterval = 0
     @ObservationIgnored private var playbackAnchorDate: Date?
+
+    /// True from the moment the user grabs the progress bar until the position
+    /// they dropped it on is committed and the player has actually arrived there.
+    ///
+    /// The audio keeps playing during a scrub, so the periodic time observers
+    /// keep publishing the *audio* position. Without this flag they overwrote the
+    /// previewed position several times a second, which is why the bar and the
+    /// readout followed the finger while the highlighted lyric line snapped back
+    /// to where the sound still was. Views also read it to tell a user-driven
+    /// jump — which has to land instantly — from a normal playback advance, which
+    /// animates.
+    private(set) var isPreviewingSeek = false
+
+    /// Identifies the seek in flight, so the completion of a seek the user has
+    /// already replaced cannot resettle the position.
+    @ObservationIgnored private var seekToken = 0
     /// Last track end that was acted on, so the two end-of-track signals do not
     /// both advance the queue.
     @ObservationIgnored private var lastTrackEndHandled: (songID: UUID, at: Date)?
@@ -210,6 +226,7 @@ final class AudioPlayerService {
     }
 
     func previewSeek(to time: TimeInterval) {
+        isPreviewingSeek = true
         currentTime = min(max(0, time), max(duration, 0))
         syncPlaybackAnchor()
         updateLyricIndex()
@@ -238,18 +255,45 @@ final class AudioPlayerService {
         syncPlaybackAnchor()
         switch backend {
         case .avPlayer:
+            // Stay in preview mode until the seek has actually landed. Until then
+            // the periodic observer still reports the position the sound is
+            // leaving, which would drag the readout and the lyric line back with
+            // it for a moment.
+            isPreviewingSeek = true
+            seekToken += 1
+            let token = seekToken
             avPlayer?.seek(
                 to: CMTime(seconds: target, preferredTimescale: 600),
                 toleranceBefore: .zero,
                 toleranceAfter: .zero
-            )
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.finishSeeking(token: token)
+                }
+            }
         case .systemPlayer:
             systemPlayer.currentPlaybackTime = target
+            isPreviewingSeek = false
         case .none:
-            break
+            isPreviewingSeek = false
         }
         updateLyricIndex()
         updateNowPlaying()
+    }
+
+    /// Takes the position the player actually landed on once a seek is done, so
+    /// the readout and the highlighted lyric line describe the audio rather than
+    /// the position that was asked for.
+    private func finishSeeking(token: Int) {
+        guard token == seekToken else { return }
+        isPreviewingSeek = false
+        guard backend == .avPlayer else { return }
+        let seconds = avPlayer?.currentTime().seconds ?? currentTime
+        guard seconds.isFinite else { return }
+        currentTime = max(0, seconds)
+        syncPlaybackAnchor()
+        updateLyricIndex()
+        updateNowPlayingElapsed()
     }
 
     func seek(by delta: TimeInterval) {
@@ -317,6 +361,10 @@ final class AudioPlayerService {
     }
 
     func refreshPlaybackState() {
+        // A scrub cannot survive the app leaving the foreground, and its gesture
+        // is cancelled without `seek(to:)` ever running, so the previewed
+        // position would otherwise stay frozen for the rest of the song.
+        isPreviewingSeek = false
         switch backend {
         case .avPlayer:
             isPlaying = avPlayer?.timeControlStatus == .playing
@@ -379,6 +427,9 @@ final class AudioPlayerService {
     }
 
     func preciseCurrentTime(at date: Date = Date()) -> TimeInterval {
+        // While previewing, the position on screen is the one being dragged to,
+        // not the one the sound is at.
+        guard !isPreviewingSeek else { return currentTime }
         guard isPlaying, let playbackAnchorDate else {
             return currentTime
         }
@@ -615,14 +666,18 @@ final class AudioPlayerService {
         let seconds = time.seconds
         guard seconds.isFinite else { return }
 
-        currentTime = max(0, seconds)
-        syncPlaybackAnchor()
+        if !isPreviewingSeek {
+            currentTime = max(0, seconds)
+            syncPlaybackAnchor()
+        }
         if let itemDuration = avPlayer?.currentItem?.duration.seconds,
            itemDuration.isFinite,
            itemDuration > 0 {
             duration = itemDuration
         }
-        updateLyricIndex()
+        if !isPreviewingSeek {
+            updateLyricIndex()
+        }
         updateNowPlayingElapsed()
         checkPlaybackEnd(at: seconds)
     }
@@ -640,18 +695,22 @@ final class AudioPlayerService {
     private func handleSystemTimeUpdate() {
         guard backend == .systemPlayer else { return }
         let time = systemPlayer.currentPlaybackTime
-        if time.isFinite, time >= 0 {
+        if !isPreviewingSeek, time.isFinite, time >= 0 {
             currentTime = time
         }
         isPlaying = systemPlayer.playbackState == .playing
-        syncPlaybackAnchor()
+        if !isPreviewingSeek {
+            syncPlaybackAnchor()
+        }
         if let item = systemPlayer.nowPlayingItem {
             if item.playbackDuration > 0 {
                 duration = item.playbackDuration
             }
             syncSystemNowPlayingItem(item)
         }
-        updateLyricIndex()
+        if !isPreviewingSeek {
+            updateLyricIndex()
+        }
         updateNowPlayingElapsed()
     }
 

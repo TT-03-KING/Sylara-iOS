@@ -63,28 +63,32 @@ struct LyricsView: View {
                         }
                         .scrollIndicators(.hidden)
                         .onChange(of: player.currentLyricIndex) { _, index in
-                            guard let index,
-                                  player.lyricsDocument.lines.indices.contains(index) else {
+                            guard let index else { return }
+                            // While a scrub is in progress the index changes on
+                            // every point of travel. Animating each of those showed
+                            // the list chasing its own tail, and it could settle on
+                            // a line that was not the one playing.
+                            scroll(
+                                to: index,
+                                in: proxy,
+                                animated: !player.isPreviewingSeek
+                            )
+                        }
+                        .onChange(of: player.isPreviewingSeek) { _, previewing in
+                            // The dropped position is only final once the player
+                            // has arrived at it, so re-centre on the playing line
+                            // when the scrub ends.
+                            guard !previewing, let index = player.currentLyricIndex else {
                                 return
                             }
-                            // Same curve and duration the line highlight uses, so
-                            // the scroll and the highlight finish together.
-                            withAnimation(Motion.lyricScroll) {
-                                proxy.scrollTo(
-                                    player.lyricsDocument.lines[index].id,
-                                    anchor: .center
-                                )
-                            }
+                            scroll(to: index, in: proxy, animated: true)
                         }
                         .onAppear {
                             guard let index = player.currentLyricIndex,
                                   player.lyricsDocument.lines.indices.contains(index) else {
                                 return
                             }
-                            proxy.scrollTo(
-                                player.lyricsDocument.lines[index].id,
-                                anchor: .center
-                            )
+                            scroll(to: index, in: proxy, animated: false)
                         }
                     }
                     .frame(width: geometry.size.width, height: geometry.size.height)
@@ -166,6 +170,24 @@ struct LyricsView: View {
     /// Tall enough to hide the glyph that is half in view, short enough that the
     /// neighbouring lines still read as context rather than as decoration.
     static let edgeFadeHeight: CGFloat = 44
+
+    /// Centres the given lyric line, animating only when the movement came from
+    /// playback rather than from the user dragging the progress bar.
+    private func scroll(to index: Int, in proxy: ScrollViewProxy, animated: Bool) {
+        guard player.lyricsDocument.lines.indices.contains(index) else { return }
+        let id = player.lyricsDocument.lines[index].id
+        guard animated else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                proxy.scrollTo(id, anchor: .center)
+            }
+            return
+        }
+        withAnimation(Motion.lyricScroll) {
+            proxy.scrollTo(id, anchor: .center)
+        }
+    }
 }
 
 private struct LyricLineView: View {
