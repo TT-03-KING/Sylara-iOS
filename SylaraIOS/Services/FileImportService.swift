@@ -17,8 +17,16 @@ struct ImportedSongCandidate {
     var modifiedAt: Date?
 }
 
+/// Reads audio files into import candidates.
+///
+/// Everything here is `nonisolated` on purpose. The callers (`LibraryStore`) are
+/// `@MainActor`, so without it this whole file inherited main-actor isolation
+/// and the cover-art decode plus JPEG re-encode — a full-size `UIImage(data:)`
+/// of an embedded APIC frame — ran on the main thread during import.
 enum FileImportService {
-    static func importAudioFiles(_ urls: [URL]) async throws -> [ImportedSongCandidate] {
+    nonisolated static func importAudioFiles(
+        _ urls: [URL]
+    ) async throws -> [ImportedSongCandidate] {
         try AppDirectories.prepare()
         var candidates: [ImportedSongCandidate] = []
 
@@ -29,7 +37,7 @@ enum FileImportService {
         return candidates
     }
 
-    static func importLyricsFile(_ url: URL, into directory: URL? = nil) throws -> URL {
+    nonisolated static func importLyricsFile(_ url: URL, into directory: URL? = nil) throws -> URL {
         try AppDirectories.prepare()
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
@@ -48,7 +56,9 @@ enum FileImportService {
         return destination
     }
 
-    private static func importAudioFile(_ sourceURL: URL) async throws -> ImportedSongCandidate {
+    nonisolated private static func importAudioFile(
+        _ sourceURL: URL
+    ) async throws -> ImportedSongCandidate {
         let accessed = sourceURL.startAccessingSecurityScopedResource()
         defer {
             if accessed {
@@ -95,7 +105,9 @@ enum FileImportService {
         return candidate
     }
 
-    private static func metadataItems(for asset: AVAsset) async throws -> [AVMetadataItem] {
+    nonisolated private static func metadataItems(
+        for asset: AVAsset
+    ) async throws -> [AVMetadataItem] {
         var items = try await asset.load(.commonMetadata)
         let formats = try await asset.load(.availableMetadataFormats)
         for format in formats {
@@ -104,7 +116,7 @@ enum FileImportService {
         return items
     }
 
-    private static func metadataValues(
+    nonisolated private static func metadataValues(
         from items: [AVMetadataItem]
     ) async -> (title: String?, artist: String?, album: String?, lyrics: String?, artworkData: Data?) {
         let titleIDs: Set<AVMetadataIdentifier> = [
@@ -144,12 +156,17 @@ enum FileImportService {
         )
     }
 
-    static func embeddedLyrics(for asset: AVAsset) async -> String? {
-        guard let items = try? await metadataItems(for: asset) else { return nil }
-        return await embeddedLyrics(in: items)
+    nonisolated static func embeddedLyrics(for asset: AVAsset) async -> String? {
+        do {
+            return await embeddedLyrics(in: try await metadataItems(for: asset))
+        } catch {
+            // Distinguish a read failure from a song that simply has no lyrics.
+            AppLog.log("Lyrics metadata read failed: \(error.localizedDescription)")
+            return nil
+        }
     }
 
-    private static func embeddedLyrics(in items: [AVMetadataItem]) async -> String? {
+    nonisolated private static func embeddedLyrics(in items: [AVMetadataItem]) async -> String? {
         let knownIdentifiers: Set<AVMetadataIdentifier> = [
             .id3MetadataUnsynchronizedLyric,
             .iTunesMetadataLyrics
@@ -188,7 +205,7 @@ enum FileImportService {
         return candidates.max(by: { $0.count < $1.count })
     }
 
-    private static func normalizedLyrics(_ value: String) -> String? {
+    nonisolated private static func normalizedLyrics(_ value: String) -> String? {
         let cleaned = value
             .replacingOccurrences(of: "\u{0000}", with: "")
             .replacingOccurrences(of: "\u{FEFF}", with: "")
@@ -199,7 +216,7 @@ enum FileImportService {
         return cleaned.isEmpty ? nil : cleaned
     }
 
-    private static func stringValue(for item: AVMetadataItem) async -> String? {
+    nonisolated private static func stringValue(for item: AVMetadataItem) async -> String? {
         let stringValue = try? await item.load(.stringValue)
         let dataValue = try? await item.load(.dataValue)
         return TextDecoding.bestField(
@@ -208,11 +225,7 @@ enum FileImportService {
         )?.text
     }
 
-    private static func decodeTextData(_ data: Data) -> String? {
-        TextDecoding.decode(data)
-    }
-
-    private static func looksLikeLyrics(_ value: String) -> Bool {
+    nonisolated private static func looksLikeLyrics(_ value: String) -> Bool {
         if value.range(
             of: #"\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]"#,
             options: .regularExpression
@@ -225,7 +238,12 @@ enum FileImportService {
         return lines.count >= 3 && value.count >= 24
     }
 
-    private static func sidecarLyrics(for sourceURL: URL) -> String? {
+    /// Looks for a lyrics file sitting next to the audio file.
+    ///
+    /// Only local files are read. An iCloud file that has not been downloaded
+    /// would make a plain `Data(contentsOf:)` block until the download finished,
+    /// which used to stall the import.
+    nonisolated private static func sidecarLyrics(for sourceURL: URL) -> String? {
         let directory = sourceURL.deletingLastPathComponent()
         let accessed = directory.startAccessingSecurityScopedResource()
         defer {
@@ -237,18 +255,34 @@ enum FileImportService {
         let baseURL = sourceURL.deletingPathExtension()
         for fileExtension in ["lrc", "LRC"] {
             let url = baseURL.appendingPathExtension(fileExtension)
-            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            if let data = try? Data(contentsOf: url),
-               let value = decodeTextData(data),
-               let lyrics = normalizedLyrics(value) {
-                return lyrics
+            if isUbiquitousAndNotDownloaded(url) {
+                AppLog.log("Skipping iCloud lyrics that is not downloaded: \(url.lastPathComponent)")
+                continue
             }
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                  let value = TextDecoding.decode(data),
+                  let lyrics = normalizedLyrics(value) else {
+                continue
+            }
+            return lyrics
         }
         return nil
     }
 
-    private static func firstString(
+    /// True only for an iCloud item whose contents are not on the device yet.
+    nonisolated private static func isUbiquitousAndNotDownloaded(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [
+            .isUbiquitousItemKey,
+            .ubiquitousItemDownloadingStatusKey
+        ]) else {
+            return false
+        }
+        guard values.isUbiquitousItem == true else { return false }
+        return values.ubiquitousItemDownloadingStatus != .current
+    }
+
+    nonisolated private static func firstString(
         in items: [AVMetadataItem],
         matching identifiers: Set<AVMetadataIdentifier>
     ) async -> String? {
@@ -278,7 +312,7 @@ enum FileImportService {
 
     /// Raw tag payloads for the text fields, used to re-read tags that the
     /// system decoded with the wrong charset.
-    static func refinedMetadata(
+    nonisolated static func refinedMetadata(
         for asset: AVAsset,
         current: (title: String, artist: String, album: String)
     ) async -> (title: String?, artist: String?, album: String?)? {
@@ -316,7 +350,7 @@ enum FileImportService {
         return (title, artist, album)
     }
 
-    private static func refinedValue(
+    nonisolated private static func refinedValue(
         in items: [AVMetadataItem],
         matching identifiers: Set<AVMetadataIdentifier>,
         current: String
@@ -345,8 +379,8 @@ enum FileImportService {
     /// onto `commonIdentifierArtwork`, so a fixed identifier list silently
     /// dropped the frame and imported songs ended up without a cover. The
     /// identifier is now matched by keyword as well, and each payload has to
-    /// decode as an image before it is accepted.
-    static func artworkPayload(in items: [AVMetadataItem]) async -> Data? {
+    /// look like an image before it is accepted.
+    nonisolated static func artworkPayload(in items: [AVMetadataItem]) async -> Data? {
         let exactIdentifiers: Set<AVMetadataIdentifier> = [
             .commonIdentifierArtwork,
             .iTunesMetadataCoverArt,
@@ -364,7 +398,10 @@ enum FileImportService {
             let isKeywordMatch = keywords.contains { raw.contains($0) }
             guard isExact || isKeywordMatch else { continue }
             guard let value = try? await item.load(.dataValue), !value.isEmpty else { continue }
-            guard UIImage(data: value) != nil else { continue }
+            // A cheap magic-number check. Decoding the payload here just to see
+            // whether it is an image cost a full bitmap decode per candidate,
+            // and the accepted data is decoded for real by `compressArtwork`.
+            guard looksLikeImageData(value) else { continue }
 
             if isExact {
                 return value
@@ -376,11 +413,40 @@ enum FileImportService {
         return fallback
     }
 
-    static func compressArtworkForBackfill(_ data: Data) -> Data? {
+    /// Recognises the container signatures of the formats that actually appear
+    /// in audio tags, without allocating a bitmap.
+    nonisolated private static func looksLikeImageData(_ data: Data) -> Bool {
+        let jpeg: [UInt8] = [0xFF, 0xD8, 0xFF]
+        let png: [UInt8] = [0x89, 0x50, 0x4E, 0x47]
+        let gif: [UInt8] = [0x47, 0x49, 0x46, 0x38]
+        let bmp: [UInt8] = [0x42, 0x4D]
+
+        func starts(with signature: [UInt8]) -> Bool {
+            guard data.count >= signature.count else { return false }
+            return data.prefix(signature.count).elementsEqual(signature)
+        }
+
+        if starts(with: jpeg) || starts(with: png) || starts(with: gif) || starts(with: bmp) {
+            return true
+        }
+        // WebP and HEIC both use an ISO base media / RIFF container.
+        guard data.count >= 12 else { return false }
+        let prefix = Array(data.prefix(12))
+        let riff = Array("RIFF".utf8)
+        let webp = Array("WEBP".utf8)
+        if prefix.prefix(4).elementsEqual(riff),
+           prefix.suffix(4).elementsEqual(webp) {
+            return true
+        }
+        let ftyp = Array("ftyp".utf8)
+        return prefix[4..<8].elementsEqual(ftyp)
+    }
+
+    nonisolated static func compressArtworkForBackfill(_ data: Data) -> Data? {
         compressArtwork(data, fileName: "backfill")
     }
 
-    private static func compressArtwork(_ data: Data, fileName: String) -> Data? {
+    nonisolated private static func compressArtwork(_ data: Data, fileName: String) -> Data? {
         guard let image = UIImage(data: data) else {
             AppLog.log("Artwork decode failed for \(fileName), bytes=\(data.count)")
             return nil
@@ -403,7 +469,7 @@ enum FileImportService {
         return compressed
     }
 
-    private static func fileModificationDate(of url: URL) -> Date? {
+    nonisolated private static func fileModificationDate(of url: URL) -> Date? {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
             return nil
         }

@@ -17,6 +17,12 @@ final class NowPlayingService {
     private let infoCenter = MPNowPlayingInfoCenter.default()
     private var isConfigured = false
     private var animatedArtworkCache: [String: Any] = [:]
+    /// How many songs' animated artwork may stay resident at once.
+    private static let animatedArtworkCacheLimit = 3
+    /// The song whose artwork the single in-flight warmup belongs to, and the
+    /// warmup itself, so only one encoder is ever queued.
+    private var currentAnimatedArtworkSongID: UUID?
+    private var artworkWarmup: Task<Void, Never>?
     private var loggedAnimatedArtworkSupport = false
     private lazy var lyricsLanguageOption = MPNowPlayingInfoLanguageOption(
         type: .legible,
@@ -167,6 +173,9 @@ final class NowPlayingService {
     }
 
     func clear() {
+        artworkWarmup?.cancel()
+        artworkWarmup = nil
+        currentAnimatedArtworkSongID = nil
         animatedArtworkCache.removeAll()
         commandCenter.likeCommand.isActive = false
         infoCenter.nowPlayingInfo = nil
@@ -207,19 +216,54 @@ final class NowPlayingService {
             }
         )
         animatedArtworkCache[cacheKey] = artwork
-        Task {
+        currentAnimatedArtworkSongID = song.id
+        trimAnimatedArtworkCache(keeping: song.id)
+        scheduleArtworkWarmup(for: song, image: cgImage, aspect: aspect)
+        AppLog.log("Animated artwork configured: \(cacheKey)")
+        return artwork
+    }
+
+    /// Keeps the animated-artwork map from growing without bound. Each entry
+    /// holds a full-size preview image and pins the cover's `CGImage`, so an
+    /// unbounded map kept every cover of the session in memory.
+    private func trimAnimatedArtworkCache(keeping songID: UUID) {
+        let prefix = songID.uuidString
+        let foreignKeys = animatedArtworkCache.keys.filter { !$0.hasPrefix(prefix) }
+        guard animatedArtworkCache.count - foreignKeys.count < Self.animatedArtworkCacheLimit else {
+            return
+        }
+        // Keep only the current song's entries once the map is over its limit.
+        for key in foreignKeys {
+            animatedArtworkCache.removeValue(forKey: key)
+        }
+    }
+
+    /// Pre-generates the lock-screen video off the critical path.
+    ///
+    /// This used to start an uncancellable task on every update, so skipping
+    /// through ten songs queued ten encoders. Only one warmup is kept alive now,
+    /// and it is cancelled as soon as the song changes.
+    private func scheduleArtworkWarmup(
+        for song: Song,
+        image: CGImage,
+        aspect: AnimatedArtworkAspect
+    ) {
+        artworkWarmup?.cancel()
+        let artworkKey = song.artworkCacheKey
+        let songID = song.id
+        artworkWarmup = Task { [weak self] in
             // Give the interface a few seconds to settle after a launch before
             // spending a burst of CPU on encoding the lock screen video. The
             // system player asks for the video directly if it needs it sooner.
             try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            guard self?.currentAnimatedArtworkSongID == songID else { return }
             _ = await AnimatedArtworkService.shared.videoURL(
-                for: song.id,
-                artworkKey: song.artworkCacheKey,
-                image: cgImage,
+                for: songID,
+                artworkKey: artworkKey,
+                image: image,
                 aspect: aspect
             )
         }
-        AppLog.log("Animated artwork configured: \(cacheKey)")
-        return artwork
     }
 }

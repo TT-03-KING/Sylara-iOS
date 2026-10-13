@@ -22,19 +22,31 @@ struct FavoritesView: View {
     @State private var lyricsTarget: Song?
     @State private var showsLyricsImporter = false
     @State private var showsBatchPicker = false
+    /// Cached so the view does not re-filter and re-sort on every redraw; the
+    /// player publishes five time updates a second.
+    @State private var displayedSongs: [Song] = []
 
     private var favorites: [Song] {
         songs.filter(\.isFavorite)
     }
 
-    private var filteredSongs: [Song] {
-        guard !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return favorites
+    private var filteredSongs: [Song] { displayedSongs }
+
+    private func refreshDisplayedSongs() {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source: [Song]
+        if query.isEmpty {
+            source = favorites
+        } else {
+            source = favorites.filter {
+                $0.title.localizedCaseInsensitiveContains(query)
+                    || $0.artist.localizedCaseInsensitiveContains(query)
+                    || $0.album.localizedCaseInsensitiveContains(query)
+            }
         }
-        return favorites.filter {
-            $0.title.localizedCaseInsensitiveContains(searchText)
-                || $0.artist.localizedCaseInsensitiveContains(searchText)
-                || $0.album.localizedCaseInsensitiveContains(searchText)
+        let sorted = SongSorting.sort(source, by: settings.librarySort)
+        if sorted.map(\.id) != displayedSongs.map(\.id) {
+            displayedSongs = sorted
         }
     }
 
@@ -183,6 +195,11 @@ struct FavoritesView: View {
         } message: {
             Text(transferError ?? "未知错误")
         }
+        .onAppear { refreshDisplayedSongs() }
+        .onChange(of: searchText) { _, _ in refreshDisplayedSongs() }
+        .onChange(of: settings.librarySort) { _, _ in refreshDisplayedSongs() }
+        .onChange(of: favorites.count) { _, _ in refreshDisplayedSongs() }
+        .onChange(of: library.sortRevision) { _, _ in refreshDisplayedSongs() }
     }
 
     @ViewBuilder
@@ -213,13 +230,17 @@ struct FavoritesView: View {
                         .onTapGesture {
                             handleTap(song)
                         }
-                        .transition(.scale(scale: 0.96).combined(with: .opacity))
+                        .transition(
+                            isSearching
+                                ? .identity
+                                : .scale(scale: 0.96).combined(with: .opacity)
+                        )
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 8)
-                .padding(.bottom, player.hasCurrentSong ? 92 : 24)
-                .animation(.snappy(duration: 0.24), value: filteredSongs.map(\.id))
+                .padding(.horizontal, Sp.gutter)
+                .padding(.top, Sp.s)
+                .padding(.bottom, listBottomPadding)
+                .animation(Motion.cell, value: displayedOrderKey)
             }
         case .list:
             List(filteredSongs) { song in
@@ -238,8 +259,36 @@ struct FavoritesView: View {
                 }
             }
             .listStyle(.plain)
-            .safeAreaPadding(.bottom, player.hasCurrentSong ? 76 : 0)
+            // A default `List` indents its rows about 16pt, which no longer lined
+            // up with the grid's leading edge. Matching them keeps the left edge
+            // stable when the view style is switched.
+            .listRowInsets(
+                EdgeInsets(
+                    top: Sp.s + 1,
+                    leading: Sp.gutter,
+                    bottom: Sp.s + 1,
+                    trailing: Sp.gutter
+                )
+            )
+            .safeAreaPadding(.bottom, listBottomPadding)
         }
+    }
+
+    private var displayedOrderKey: [UUID] {
+        displayedSongs.map(\.id)
+    }
+
+    private var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Clears the mini player, and the selection bar when it is showing.
+    private var listBottomPadding: CGFloat {
+        var inset = LayoutMetrics.miniPlayerTotalHeight + Sp.l
+        if isSelecting, !selectedIDs.isEmpty {
+            inset += LayoutMetrics.miniPlayerTotalHeight
+        }
+        return inset
     }
 
     @ViewBuilder
@@ -271,7 +320,10 @@ struct FavoritesView: View {
                 selectedIDs.insert(song.id)
             }
         } else {
-            player.play(song: song, in: favorites, title: "喜爱")
+            let queue = displayedSongs.isEmpty
+                ? SongSorting.sort(favorites, by: settings.librarySort)
+                : displayedSongs
+            player.play(song: song, in: queue, title: "喜爱")
         }
     }
 
@@ -309,15 +361,11 @@ struct FavoritesView: View {
     }
 
     private var gridMinimum: CGFloat {
-        switch settings.gridDensity {
-        case .compact: return 96
-        case .comfortable: return 150
-        case .large: return 185
-        }
+        settings.gridDensity.minimumCellWidth
     }
 
     private var gridSpacing: CGFloat {
-        settings.gridDensity == .compact ? 11 : 15
+        settings.gridDensity.spacing
     }
 }
 
@@ -344,9 +392,9 @@ private struct AddFavoritesSheet: View {
                     || $0.artist.localizedCaseInsensitiveContains(searchText)
                     || $0.album.localizedCaseInsensitiveContains(searchText)
             }
-        return source.sorted {
-            $0.title.localizedStandardCompare($1.title) == .orderedAscending
-        }
+        // A picker reads best alphabetically, but still through the shared
+        // comparator so the order is total and never flickers.
+        return SongSorting.sort(source, by: .title)
     }
 
     var body: some View {

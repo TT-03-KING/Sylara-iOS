@@ -15,25 +15,34 @@ struct PlaybackQueueView: View {
                     }
                 }
         }
+        // This panel is presented over the player, which is always dark. Without
+        // this, a standalone push of the queue rendered white text on a light
+        // background.
+        .preferredColorScheme(.dark)
     }
 }
 
 struct PlaybackQueueContent: View {
     @Environment(AudioPlayerService.self) private var player
+    @Environment(AppSettings.self) private var settings
     var showsNowPlayingHeader = true
+
+    /// Text colour for this panel. It follows the user's player colour setting so
+    /// changing it also applies here, instead of the panel hard-coding white.
+    private var textColor: Color { settings.playerTextColor }
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
+            VStack(spacing: Sp.l + 2) {
                 if showsNowPlayingHeader {
                     nowPlayingHeader
                 }
                 modeControls
                 queueSection
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 8)
-            .padding(.bottom, 32)
+            .padding(.horizontal, Sp.playerGutter)
+            .padding(.top, Sp.s)
+            .padding(.bottom, Sp.xxxl)
         }
         .scrollIndicators(.hidden)
     }
@@ -41,19 +50,19 @@ struct PlaybackQueueContent: View {
     @ViewBuilder
     private var nowPlayingHeader: some View {
         if let song = player.currentSong {
-            HStack(spacing: 14) {
-                ArtworkView(song: song, cornerRadius: 14)
+            HStack(spacing: Sp.l) {
+                ArtworkView(song: song, cornerRadius: Rd.card)
                     .frame(width: 68, height: 68)
                     .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: Sp.xs) {
                     Text(song.title)
                         .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(textColor)
                         .lineLimit(2)
                     Text(song.displayArtist)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.66))
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(textColor.opacity(0.72))
                         .lineLimit(1)
                 }
 
@@ -62,7 +71,7 @@ struct PlaybackQueueContent: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             Text("当前没有正在播放的歌曲")
-                .font(.system(size: 15, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -82,25 +91,26 @@ struct PlaybackQueueContent: View {
         return Button {
             player.playbackMode = mode
         } label: {
-            VStack(spacing: 6) {
+            VStack(spacing: Sp.xs) {
                 Image(systemName: mode.icon)
                     .font(.system(size: 18, weight: .semibold))
                 Text(mode.shortTitle)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(Ty.caption2.weight(.medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity, minHeight: 62)
-            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.72))
+            .foregroundStyle(isSelected ? textColor : textColor.opacity(0.72))
             .background(
                 isSelected
-                    ? Color.white.opacity(0.16)
-                    : Color.white.opacity(0.06),
-                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    ? textColor.opacity(0.16)
+                    : textColor.opacity(0.06),
+                in: RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
             )
         }
         .buttonStyle(.plain)
         .accessibilityLabel(mode.title)
+        .animation(Motion.panel, value: isSelected)
     }
 
     private var repeatButton: some View {
@@ -108,42 +118,49 @@ struct PlaybackQueueContent: View {
         return Button {
             player.cycleRepeatMode()
         } label: {
-            VStack(spacing: 6) {
+            VStack(spacing: Sp.xs) {
                 Image(systemName: player.repeatMode.icon)
                     .font(.system(size: 18, weight: .semibold))
                 Text(player.repeatMode.shortTitle)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(Ty.caption2.weight(.medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity, minHeight: 62)
-            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.72))
+            .foregroundStyle(isSelected ? textColor : textColor.opacity(0.72))
             .background(
                 isSelected
-                    ? Color.white.opacity(0.16)
-                    : Color.white.opacity(0.06),
-                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    ? textColor.opacity(0.16)
+                    : textColor.opacity(0.06),
+                in: RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
             )
         }
         .buttonStyle(.plain)
         .accessibilityLabel(player.repeatMode.title)
+        .animation(Motion.panel, value: isSelected)
     }
 
     @ViewBuilder
     private var queueSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Sp.s + 2) {
             Text("接下来")
-                .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(.white)
+                .font(.headline)
+                .foregroundStyle(textColor)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             if player.queue.isEmpty {
-                Text("播放队列为空")
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 24)
+                EmptyStateView(
+                    icon: "music.note.list",
+                    title: "播放队列为空",
+                    message: "从资料库选一首歌开始播放。",
+                    compact: true
+                )
             } else {
-                LazyVStack(spacing: 6) {
-                    ForEach(Array(player.queue.enumerated()), id: \.element.id) { index, song in
+                LazyVStack(spacing: Sp.xs + 2) {
+                    // Enumerating the queue built a fresh array of tuples on
+                    // every redraw, which destabilised row identity.
+                    ForEach(player.queue) { song in
+                        let index = player.queue.firstIndex { $0.id == song.id } ?? 0
                         queueRow(song, index: index)
                     }
                 }
@@ -156,18 +173,18 @@ struct PlaybackQueueContent: View {
         return Button {
             player.playQueueIndex(index)
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: LayoutMetrics.songRowSpacing) {
                 ArtworkView(song: song, cornerRadius: 9)
                     .frame(width: 46, height: 46)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(song.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.82))
+                        .font(Ty.rowTitle)
+                        .foregroundStyle(isCurrent ? textColor : textColor.opacity(0.82))
                         .lineLimit(1)
                     Text(song.displayArtist)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.62))
+                        .font(Ty.rowSubtitle)
+                        .foregroundStyle(textColor.opacity(0.62))
                         .lineLimit(1)
                 }
 
@@ -178,10 +195,10 @@ struct PlaybackQueueContent: View {
                         .frame(width: 26, height: 18)
                 }
             }
-            .padding(.vertical, 5)
-            .padding(.horizontal, 7)
+            .padding(.vertical, Sp.xs)
+            .padding(.horizontal, Sp.xs + 3)
             .background(
-                isCurrent ? Color.white.opacity(0.12) : Color.clear,
+                isCurrent ? textColor.opacity(0.12) : Color.clear,
                 in: RoundedRectangle(cornerRadius: 13, style: .continuous)
             )
             .contentShape(Rectangle())

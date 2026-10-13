@@ -165,8 +165,9 @@ final class AppSettings {
         playerTextColorHex = Self.hexString(from: color)
     }
 
-    /// Older builds offered a "duration" sort which no longer exists, so unknown
-    /// values fall back to the default instead of losing the preference.
+    /// Older builds offered "duration" and "recently modified" sorts, which no
+    /// longer exist. Unknown values fall back to the default rather than losing
+    /// the preference entirely.
     private static func storedLibrarySort(_ raw: String?) -> LibrarySort {
         guard let raw, !raw.isEmpty, let sort = LibrarySort(rawValue: raw) else {
             return .recent
@@ -254,6 +255,20 @@ enum GridDensity: String, Codable, CaseIterable, Identifiable {
             return width > 700 ? 3 : 2
         }
     }
+
+    /// Minimum cell width for an adaptive grid. Shared by every browser screen
+    /// so the same density setting looks identical everywhere.
+    var minimumCellWidth: CGFloat {
+        switch self {
+        case .compact: return 96
+        case .comfortable: return 150
+        case .large: return 185
+        }
+    }
+
+    var spacing: CGFloat {
+        self == .compact ? 11 : 15
+    }
 }
 
 enum LibrarySort: String, Codable, CaseIterable, Identifiable {
@@ -261,7 +276,6 @@ enum LibrarySort: String, Codable, CaseIterable, Identifiable {
     case title
     case artist
     case album
-    case modified
     case playCount
 
     var id: String { rawValue }
@@ -272,8 +286,19 @@ enum LibrarySort: String, Codable, CaseIterable, Identifiable {
         case .title: return "歌曲名称"
         case .artist: return "歌手"
         case .album: return "专辑"
-        case .modified: return "最近修改"
         case .playCount: return "播放次数"
+        }
+    }
+
+    /// Icons are shared by the sort menu and the Settings picker so both entry
+    /// points read the same way.
+    var icon: String {
+        switch self {
+        case .recent: return "clock"
+        case .title: return "textformat"
+        case .artist: return "music.mic"
+        case .album: return "square.stack"
+        case .playCount: return "play.circle"
         }
     }
 }

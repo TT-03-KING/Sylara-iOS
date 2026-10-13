@@ -45,18 +45,18 @@ struct MiniPlayerView: View {
     // MARK: - Cards
 
     private func card(for song: Song, isCurrent: Bool) -> some View {
-        HStack(spacing: 9) {
-            HStack(spacing: 9) {
-                ArtworkView(song: song, cornerRadius: 10, maxSide: 200)
+        HStack(spacing: Sp.s + 1) {
+            HStack(spacing: Sp.s + 1) {
+                ArtworkView(song: song, cornerRadius: Rd.chip, maxSide: 200)
                     .frame(width: 42, height: 42)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(leadingLine(for: song, isCurrent: isCurrent))
-                        .font(.system(size: 11, weight: .medium))
+                        .font(Ty.caption.weight(.medium))
                         .foregroundStyle(.primary.opacity(0.86))
                         .lineLimit(1)
                     Text("\(song.title) · \(song.displayArtist)")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(Ty.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -77,10 +77,11 @@ struct MiniPlayerView: View {
                     .frame(width: 30, height: 30)
             }
             .buttonStyle(.plain)
+            .minimumHitTarget()
             .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
         }
         .padding(7)
-        .glassPanel(cornerRadius: 15)
+        .glassPanel(cornerRadius: Rd.card)
         .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
         .contentShape(Rectangle())
         .allowsHitTesting(isCurrent)
@@ -88,26 +89,54 @@ struct MiniPlayerView: View {
 
     // MARK: - Gesture
 
+    /// One set of ratios for the whole gesture. The clamp limit and the commit
+    /// threshold used to disagree, so a card dragged past the point where it
+    /// already looked settled could still snap back.
+    private static let snapRatio: CGFloat = 0.28
+    private static let dragLimitRatio: CGFloat = 0.55
+    private static let predictedRatio: CGFloat = 0.45
+
+    /// Direction the drag is going, decided once on the first move.
+    ///
+    /// The handler used to return early on a vertical drag, but only after the
+    /// gesture had already been claimed, so a vertical swipe over the strip felt
+    /// stuck. Deciding the axis once and handing vertical drags back to the
+    /// parent keeps scrolling and the page turn from fighting.
+    @State private var dragAxis: DragAxis?
+
+    private enum DragAxis {
+        case horizontal
+        case vertical
+    }
+
     private func dragGesture(width: CGFloat) -> some Gesture {
-        let threshold = width * 0.26
+        let threshold = width * Self.snapRatio
+        let limit = width * Self.dragLimitRatio
+        let predictedLimit = width * Self.predictedRatio
+
         return DragGesture(minimumDistance: 8)
             .onChanged { value in
-                guard abs(value.translation.width) > abs(value.translation.height) else {
-                    return
+                if dragAxis == nil {
+                    dragAxis = abs(value.translation.width) > abs(value.translation.height)
+                        ? .horizontal
+                        : .vertical
                 }
+                guard dragAxis == .horizontal else { return }
                 dragOffset = clamped(
                     value.translation.width,
-                    width: width,
+                    limit: limit,
                     hasNext: player.nextQueueSong != nil,
                     hasPrevious: player.previousQueueSong != nil
                 )
             }
             .onEnded { value in
+                defer { dragAxis = nil }
+                guard dragAxis == .horizontal else { return }
                 let horizontal = value.translation.width
                 let predicted = value.predictedEndTranslation.width
-                if horizontal < -threshold || predicted < -width * 0.5 {
+                if horizontal < -threshold || predicted < -predictedLimit {
                     turnPage(width: width, forward: true)
-                } else if horizontal > threshold || predicted > width * 0.5 {
+                } else if horizontal > threshold || predicted > predictedLimit {
                     turnPage(width: width, forward: false)
                 } else {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
@@ -145,11 +174,10 @@ struct MiniPlayerView: View {
 
     private func clamped(
         _ translation: CGFloat,
-        width: CGFloat,
+        limit: CGFloat,
         hasNext: Bool,
         hasPrevious: Bool
     ) -> CGFloat {
-        let limit = width * 0.62
         var value = min(limit, max(-limit, translation))
         if !hasNext {
             value = max(0, value)

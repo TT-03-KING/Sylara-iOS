@@ -3,6 +3,19 @@ import Foundation
 import MediaPlayer
 import Observation
 
+/// Failures that stop playback from starting, surfaced to the user instead of
+/// leaving the UI claiming a song is playing when nothing can be heard.
+enum AudioPlayerError: LocalizedError {
+    case sessionActivationFailed(Error)
+
+    var errorDescription: String? {
+        switch self {
+        case .sessionActivationFailed(let underlying):
+            return "无法启用音频播放：\(underlying.localizedDescription)"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class AudioPlayerService {
@@ -47,6 +60,12 @@ final class AudioPlayerService {
     @ObservationIgnored private var backend: PlaybackBackend = .none
     @ObservationIgnored private var playbackAnchorTime: TimeInterval = 0
     @ObservationIgnored private var playbackAnchorDate: Date?
+    /// Last track end that was acted on, so the two end-of-track signals do not
+    /// both advance the queue.
+    @ObservationIgnored private var lastTrackEndHandled: (songID: UUID, at: Date)?
+    /// Whether the user was listening when an interruption began. Without this,
+    /// a phone call could resume music the user had already paused.
+    @ObservationIgnored private var wasPlayingBeforeInterruption = false
 
     enum LyricsLoadState {
         case loading
@@ -141,7 +160,10 @@ final class AudioPlayerService {
         updateNowPlaying()
     }
 
-    func pause() {
+    /// `recordPlayed` is false for interruptions such as unplugging headphones:
+    /// the user did not choose to stop listening, so it should not count as a
+    /// play nor rewrite the song's "last played" timestamp.
+    func pause(recordPlayed: Bool = true) {
         switch backend {
         case .avPlayer:
             avPlayer?.pause()
@@ -152,7 +174,9 @@ final class AudioPlayerService {
         }
         isPlaying = false
         playbackAnchorDate = nil
-        markCurrentSongPlayed()
+        if recordPlayed {
+            markCurrentSongPlayed()
+        }
         updateNowPlaying()
     }
 
@@ -383,6 +407,11 @@ final class AudioPlayerService {
             "Play request: \(song.title), source=\(song.source.rawValue), local=\(song.localPath ?? "nil"), mediaID=\(song.mediaLibraryID ?? "nil"), autoplay=\(autoplay)"
         )
         currentSong = song
+        // A fresh start of the same song (repeat-one, or the user replaying it)
+        // must be allowed to reach its end again.
+        if lastTrackEndHandled?.songID != song.id {
+            lastTrackEndHandled = nil
+        }
         lyricsOffset = storedLyricsOffset(for: song.id)
         duration = max(song.duration, 0)
         currentTime = min(max(0, startAt), max(duration - 0.1, 0))
@@ -645,13 +674,25 @@ final class AudioPlayerService {
         handleTrackEnded()
     }
 
+    /// Reaching the end is detected twice: the periodic time observer notices
+    /// `time >= duration - 0.22`, and `AVPlayerItemDidPlayToEndTime` fires as
+    /// well. Both used to run the advance, so a single track end could start the
+    /// next song, or restart the current one in repeat-one, more than once. The
+    /// guard collapses those into one advance per song ending.
     private func handleTrackEnded() {
         guard let song = currentSong else { return }
+        let now = Date()
+        if let last = lastTrackEndHandled,
+           last.songID == song.id,
+           now.timeIntervalSince(last.at) < 1.0 {
+            return
+        }
+        lastTrackEndHandled = (song.id, now)
+
         library.updatePlaybackState(for: song, completed: true)
 
         if repeatMode == .one {
-            seek(to: 0)
-            resume()
+            restartCurrentSong()
             return
         }
 
@@ -661,6 +702,41 @@ final class AudioPlayerService {
             return
         }
         playQueueIndex(next)
+    }
+
+    /// Restarts the current track from the top for repeat-one.
+    ///
+    /// Seeking through the normal path and then calling `resume()` relied on the
+    /// time observer to notice the restart, which is what allowed the end
+    /// detection to fire again immediately.
+    private func restartCurrentSong() {
+        currentTime = 0
+        syncPlaybackAnchor()
+        switch backend {
+        case .avPlayer:
+            avPlayer?.seek(
+                to: .zero,
+                toleranceBefore: .zero,
+                toleranceAfter: .zero
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.repeatMode == .one else { return }
+                    self.avPlayer?.play()
+                    self.isPlaying = true
+                    self.syncPlaybackAnchor()
+                    self.updateNowPlaying()
+                }
+            }
+        case .systemPlayer:
+            systemPlayer.currentPlaybackTime = 0
+            systemPlayer.play()
+            isPlaying = true
+            syncPlaybackAnchor()
+        case .none:
+            playCurrent(startAt: 0, autoplay: true)
+            return
+        }
+        updateLyricIndex()
     }
 
     /// Index that the next button, swipe and automatic advance will use. In
@@ -880,6 +956,11 @@ final class AudioPlayerService {
         nowPlayingService.updateElapsed(currentTime, rate: isPlaying ? 1 : 0)
     }
 
+    /// Prepares the playback audio session.
+    ///
+    /// Failing to *activate* the session is a hard error: the player would
+    /// report itself as playing while producing no sound. Failing to set the
+    /// category is only logged, because the session may already be usable.
     private func activateAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
         if session.category != .playback || session.mode != .default {
@@ -894,10 +975,8 @@ final class AudioPlayerService {
         do {
             try session.setActive(true)
         } catch {
-            AppLog.log(
-                "AVAudioSession setActive failed, continuing playback: \(error.localizedDescription)"
-            )
-            return
+            AppLog.log("AVAudioSession setActive failed: \(error.localizedDescription)")
+            throw AudioPlayerError.sessionActivationFailed(error)
         }
         AppLog.log("AVAudioSession activated")
     }
@@ -942,7 +1021,9 @@ final class AudioPlayerService {
                     return
                 }
                 Task { @MainActor in
-                    self?.pause()
+                    // Playback failed rather than finished, so it does not count
+                    // as a play.
+                    self?.pause(recordPlayed: false)
                     self?.library.errorPresentation = AppErrorPresentation(
                         title: "播放中断",
                         message: "当前歌曲无法继续播放，文件可能已损坏或暂时不可用。"
@@ -1001,12 +1082,18 @@ final class AudioPlayerService {
         }
 
         if type == .began {
+            // Remember whether the user was actually listening, so an
+            // interruption that ends does not start music they had paused.
+            wasPlayingBeforeInterruption = isPlaying
             isPlaying = false
+            playbackAnchorDate = nil
             updateNowPlaying()
         } else if type == .ended {
             let optionsRaw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
-            if options.contains(.shouldResume) {
+            let shouldResume = wasPlayingBeforeInterruption
+            wasPlayingBeforeInterruption = false
+            if options.contains(.shouldResume), shouldResume {
                 resume()
             }
         }
@@ -1018,7 +1105,9 @@ final class AudioPlayerService {
               reason == .oldDeviceUnavailable else {
             return
         }
-        pause()
+        // Headphones were unplugged: stop the audio, but do not treat it as the
+        // user having listened to the song.
+        pause(recordPlayed: false)
     }
 }
 

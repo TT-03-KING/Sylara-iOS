@@ -21,7 +21,7 @@ struct LaunchContainerView: View {
                     .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.32), value: isReady)
+        .animation(Motion.launch, value: isReady)
         .task {
             guard !launchStarted else { return }
             launchStarted = true
@@ -31,6 +31,8 @@ struct LaunchContainerView: View {
                 progress = 1
             }
 
+            // Wait out the same animation that just started, so the bar is full
+            // for a moment rather than disappearing while it is still filling.
             let nanoseconds = UInt64(duration * 1_000_000_000)
             try? await Task.sleep(nanoseconds: nanoseconds)
             isReady = true
@@ -45,7 +47,7 @@ struct LaunchContainerView: View {
             launchBackground
                 .ignoresSafeArea()
 
-            VStack(spacing: 24) {
+            VStack(spacing: Sp.xxl) {
                 Spacer(minLength: 0)
 
                 if let artwork {
@@ -53,9 +55,9 @@ struct LaunchContainerView: View {
                         .resizable()
                         .scaledToFit()
                         .frame(maxWidth: 340, maxHeight: 340)
-                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: Rd.artworkLarge, style: .continuous))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                            RoundedRectangle(cornerRadius: Rd.artworkLarge, style: .continuous)
                                 .stroke(.white.opacity(0.16), lineWidth: 0.6)
                         }
                         .shadow(color: .black.opacity(0.34), radius: 34, y: 20)
@@ -77,7 +79,7 @@ struct LaunchContainerView: View {
 
                 Spacer(minLength: 0)
             }
-            .padding(36)
+            .padding(Sp.xxxl)
         }
         .animation(.easeInOut(duration: 0.45), value: artwork == nil)
     }
@@ -102,11 +104,16 @@ struct LaunchContainerView: View {
                 endRadius: 460
             )
 
-            Circle()
-                .fill(.white.opacity(0.10))
-                .frame(width: 360, height: 360)
-                .blur(radius: 14)
-                .offset(x: 130, y: -280)
+            // A blurred circle here costs an offscreen pass on every frame of the
+            // launch animation. A soft radial gradient reads the same and is free.
+            RadialGradient(
+                colors: [.white.opacity(0.10), .white.opacity(0.04), .clear],
+                center: .center,
+                startRadius: 40,
+                endRadius: 180
+            )
+            .frame(width: 360, height: 360)
+            .offset(x: 130, y: -280)
         }
     }
 

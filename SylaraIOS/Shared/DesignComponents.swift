@@ -7,29 +7,52 @@ struct EmptyStateView: View {
     var message: String?
     var actionTitle: String?
     var action: (() -> Void)?
+    /// A tighter variant for sheets and panels, where the full-size treatment
+    /// would push the surrounding content off screen.
+    var compact = false
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: compact ? Sp.m : Sp.l) {
             Image(systemName: icon)
-                .font(.system(size: 42, weight: .medium))
+                .font(compact ? .title2.weight(.medium) : Ty.emptyStateIcon)
                 .foregroundStyle(.secondary)
             Text(title)
-                .font(.system(size: 20, weight: .semibold, design: .rounded))
+                .font(compact ? Ty.sectionTitle : .title3.weight(.semibold))
+                .multilineTextAlignment(.center)
             if let message {
                 Text(message)
-                    .font(.system(size: 14))
+                    .font(compact ? Ty.caption : .subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
                     .buttonStyle(.borderedProminent)
-                    .padding(.top, 4)
+                    .padding(.top, Sp.xs)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 30)
-        .padding(.vertical, 60)
+        .padding(.horizontal, Sp.xxxl)
+        .padding(.vertical, compact ? Sp.xl : Sp.xxxl + Sp.xxl)
+    }
+}
+
+/// Shared loading state, so panels do not each invent their own spinner.
+struct LoadingStateView: View {
+    var text: String?
+
+    var body: some View {
+        VStack(spacing: Sp.m) {
+            ProgressView()
+                .controlSize(.regular)
+            if let text {
+                Text(text)
+                    .font(Ty.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Sp.xxl)
     }
 }
 
@@ -38,34 +61,46 @@ struct ToastView: View {
 
     var body: some View {
         Text(message)
-            .font(.system(size: 14, weight: .semibold))
+            .font(Ty.toast)
             .foregroundStyle(.primary)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 11)
+            .padding(.horizontal, Sp.l + Sp.xxs)
+            .padding(.vertical, Sp.m)
             .background(.regularMaterial, in: Capsule())
             .overlay {
                 Capsule()
-                    .stroke(.white.opacity(0.18), lineWidth: 0.5)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
             }
             .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
+            .accessibilityAddTraits(.isStaticText)
     }
 }
 
 struct GlassPanel: ViewModifier {
-    var cornerRadius: CGFloat = 18
+    var cornerRadius: CGFloat = Rd.panel
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// A white hairline reads as a highlight on a dark background but
+    /// disappears entirely on a light one, so the stroke follows the scheme.
+    private var strokeColor: Color {
+        colorScheme == .dark ? .white.opacity(0.14) : .black.opacity(0.08)
+    }
 
     func body(content: Content) -> some View {
         content
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background(
+                .ultraThinMaterial,
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(.white.opacity(0.12), lineWidth: 0.5)
+                    .stroke(strokeColor, lineWidth: 0.5)
             }
     }
 }
 
 extension View {
-    func glassPanel(cornerRadius: CGFloat = 18) -> some View {
+    func glassPanel(cornerRadius: CGFloat = Rd.panel) -> some View {
         modifier(GlassPanel(cornerRadius: cornerRadius))
     }
 
@@ -89,6 +124,13 @@ extension View {
             for: nil
         )
     }
+
+    /// Expands a small visual control to a comfortable hit target without
+    /// changing how large it looks.
+    func minimumHitTarget() -> some View {
+        frame(minWidth: Hit.minimum, minHeight: Hit.minimum)
+            .contentShape(Rectangle())
+    }
 }
 
 struct SelectionCheckmark: View {
@@ -98,16 +140,23 @@ struct SelectionCheckmark: View {
         ZStack {
             Circle()
                 .fill(.ultraThinMaterial)
+            // The unselected ring sits on top of arbitrary cover art, so it
+            // needs an inner light ring and an outer dark one to stay visible on
+            // both pale and dark artwork.
             Circle()
-                .stroke(isSelected ? Color.primary : Color.primary.opacity(0.55), lineWidth: isSelected ? 2.6 : 2.2)
+                .stroke(.black.opacity(0.35), lineWidth: 3)
+            Circle()
+                .stroke(.white.opacity(0.95), lineWidth: 1.6)
             if isSelected {
+                Circle()
+                    .fill(Color.accentColor)
                 Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .black))
-                    .foregroundStyle(Color.primary)
+                    .font(.system(size: 12, weight: .black))
+                    .foregroundStyle(.white)
             }
         }
         .frame(width: 28, height: 28)
-        .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
     }
 }
 
@@ -116,7 +165,8 @@ struct PageTitle: View {
 
     var body: some View {
         Text(title)
-            .font(.system(size: 24, weight: .bold))
+            .font(Ty.pageTitle)
             .lineLimit(1)
+            .accessibilityAddTraits(.isHeader)
     }
 }

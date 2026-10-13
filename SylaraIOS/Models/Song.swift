@@ -22,7 +22,12 @@ final class Song {
     var localPath: String?
     var mediaLibraryID: String?
     var dateAdded: Date
-    /// Last time the song entry changed, used by the "recently modified" sort.
+    /// The audio file's own timestamp, read once when the song is imported.
+    ///
+    /// This drives the "recently added" sort. It is deliberately *not* touched
+    /// by maintenance passes such as tag repair or artwork backfill: those
+    /// overwrote it in earlier versions, which shuffled the library every time
+    /// the background sweeps ran.
     var modifiedAt: Date?
     /// When the stored tags were verified against the file, so the background
     /// tag check runs once per song.
@@ -46,7 +51,9 @@ final class Song {
         mediaLibraryID: String? = nil,
         artworkData: Data? = nil,
         embeddedLyrics: String? = nil,
-        isUnavailable: Bool = false
+        isUnavailable: Bool = false,
+        dateAdded: Date = Date(),
+        modifiedAt: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -56,8 +63,8 @@ final class Song {
         self.sourceRaw = source.rawValue
         self.localPath = localPath
         self.mediaLibraryID = mediaLibraryID
-        self.dateAdded = Date()
-        self.modifiedAt = nil
+        self.dateAdded = dateAdded
+        self.modifiedAt = modifiedAt
         self.metadataCheckedAt = nil
         self.isFavorite = false
         self.playCount = 0
@@ -103,14 +110,64 @@ final class Song {
         return "\(normalizedTitle)|\(normalizedArtist)|\(normalizedAlbum)|\(roundedDuration)"
     }
 
+    /// Identity of the current cover art, used as a cache key by the artwork
+    /// cache, the view layer and the animated artwork renderer.
+    ///
+    /// This is read on every redraw of every visible cell. Hashing the payload on
+    /// each access became a measurable cost once the player started publishing a
+    /// time update five times a second, so results are memoised per song. The
+    /// cache is keyed by payload size, which is enough because every write path
+    /// replaces the whole payload and also clears the artwork cache.
     var artworkCacheKey: String {
         if let artworkData, !artworkData.isEmpty {
-            return artworkData.stableHash
+            if let cached = Self.memoizedArtworkKey(
+                for: songKey,
+                byteCount: artworkData.count
+            ) {
+                return cached
+            }
+            let key = artworkData.stableHash
+            Self.storeArtworkKey(key, for: songKey, byteCount: artworkData.count)
+            return key
         }
+        Self.invalidateArtworkKey(for: songKey)
         if let mediaLibraryID {
             return "media-\(mediaLibraryID)"
         }
         return "empty"
+    }
+
+    private var songKey: UUID { id }
+
+    /// Process-wide memo of cover-art keys, guarded by a lock because `Song` is
+    /// not actor-isolated: the key is read from view bodies on the main actor
+    /// and from background artwork work.
+    private static let artworkKeyLock = NSLock()
+    private static var artworkKeyStorage: [UUID: (byteCount: Int, key: String)] = [:]
+
+    private static func memoizedArtworkKey(for songID: UUID, byteCount: Int) -> String? {
+        artworkKeyLock.lock()
+        defer { artworkKeyLock.unlock() }
+        guard let cached = artworkKeyStorage[songID], cached.byteCount == byteCount else {
+            return nil
+        }
+        return cached.key
+    }
+
+    private static func storeArtworkKey(_ key: String, for songID: UUID, byteCount: Int) {
+        artworkKeyLock.lock()
+        defer { artworkKeyLock.unlock() }
+        artworkKeyStorage[songID] = (byteCount: byteCount, key: key)
+        // Bound the memo so it cannot outlive the library it describes.
+        if artworkKeyStorage.count > 4_096 {
+            artworkKeyStorage.removeAll()
+        }
+    }
+
+    static func invalidateArtworkKey(for songID: UUID) {
+        artworkKeyLock.lock()
+        defer { artworkKeyLock.unlock() }
+        artworkKeyStorage.removeValue(forKey: songID)
     }
 }
 

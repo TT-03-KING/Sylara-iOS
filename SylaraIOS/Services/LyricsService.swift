@@ -31,16 +31,30 @@ enum LyricsOrigin {
 @Observable
 final class LyricsService {
     @ObservationIgnored private var memoryCache: [UUID: LyricsDocument] = [:]
+    /// When a "no lyrics" result was cached. A negative result can become stale
+    /// on its own — an LRC that arrives later, or an iCloud file that finishes
+    /// downloading — so it is not cached forever.
+    @ObservationIgnored private var emptyCacheDates: [UUID: Date] = [:]
+    private static let emptyCacheLifetime: TimeInterval = 300
 
     func lyrics(for song: Song) async -> LyricsDocument {
         if let cached = memoryCache[song.id] {
-            return cached
+            if !cached.lines.isEmpty {
+                return cached
+            }
+            if let cachedAt = emptyCacheDates[song.id],
+               Date().timeIntervalSince(cachedAt) < Self.emptyCacheLifetime {
+                return cached
+            }
+            // Stale negative result: fall through and look again.
+            memoryCache.removeValue(forKey: song.id)
+            emptyCacheDates.removeValue(forKey: song.id)
         }
 
         // Cheap sources first: lyrics imported by the user, then an LRC file
         // sitting next to the audio file, then lyrics stored in the database.
         if let document = resolve(song: song, candidates: localCandidates(for: song)) {
-            memoryCache[song.id] = document
+            cache(document, for: song.id)
             return document
         }
 
@@ -58,13 +72,22 @@ final class LyricsService {
         }
 
         if let document = resolve(song: song, candidates: remoteCandidates) {
-            memoryCache[song.id] = document
+            cache(document, for: song.id)
             return document
         }
 
         AppLog.log("No usable lyrics found for \(song.title), source=\(song.source.rawValue)")
-        memoryCache[song.id] = .empty
+        cache(.empty, for: song.id)
         return .empty
+    }
+
+    private func cache(_ document: LyricsDocument, for songID: UUID) {
+        memoryCache[songID] = document
+        if document.lines.isEmpty {
+            emptyCacheDates[songID] = Date()
+        } else {
+            emptyCacheDates.removeValue(forKey: songID)
+        }
     }
 
     /// True when the user explicitly imported lyrics for this song.
@@ -75,8 +98,10 @@ final class LyricsService {
     func invalidate(songID: UUID? = nil) {
         if let songID {
             memoryCache.removeValue(forKey: songID)
+            emptyCacheDates.removeValue(forKey: songID)
         } else {
             memoryCache.removeAll()
+            emptyCacheDates.removeAll()
         }
     }
 

@@ -4,20 +4,22 @@ import UIKit
 struct ImportProgressOverlay: View {
     let progress: ImportProgress
 
+    @State private var artworkImage: UIImage?
+
     var body: some View {
-        VStack(spacing: 16) {
-            if let image = artworkImage {
-                ImportingArtworkView(image: image)
+        VStack(spacing: Sp.l) {
+            if let artworkImage {
+                ImportingArtworkView(image: artworkImage)
             } else {
                 ProgressView()
                     .controlSize(.large)
                     .tint(.primary)
-                    .frame(width: 96, height: 96)
+                    .frame(width: Self.artworkSide, height: Self.artworkSide)
             }
 
-            VStack(spacing: 9) {
+            VStack(spacing: Sp.s + 1) {
                 Text(progress.title)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
 
                 if progress.total > 1 {
@@ -26,25 +28,53 @@ struct ImportProgressOverlay: View {
                         .tint(.primary)
 
                     Text("\(progress.completed) / \(progress.total)")
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
             }
         }
-        .padding(20)
+        .padding(Sp.xl)
         .frame(maxWidth: 310)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Rd.sheet, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(.white.opacity(0.14), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: Rd.sheet, style: .continuous)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
         }
         .shadow(color: .black.opacity(0.22), radius: 30, y: 16)
+        // Decoding the cover inside `body` re-decoded a full-size image on every
+        // redraw, on the main thread, for a 96pt thumbnail.
+        .task(id: progress.artworkData?.count) {
+            await decodeArtwork()
+        }
     }
 
-    private var artworkImage: UIImage? {
-        guard let data = progress.artworkData else { return nil }
-        return UIImage(data: data)
+    private static let artworkSide: CGFloat = 96
+
+    private func decodeArtwork() async {
+        guard let data = progress.artworkData else {
+            artworkImage = nil
+            return
+        }
+        let side = Self.artworkSide
+        let decoded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            autoreleasepool {
+                guard let image = UIImage(data: data) else { return nil }
+                let scale = min(1, (side * 2) / max(image.size.width, image.size.height))
+                guard scale < 1 else { return image }
+                let target = CGSize(
+                    width: max(1, image.size.width * scale),
+                    height: max(1, image.size.height * scale)
+                )
+                let format = UIGraphicsImageRendererFormat.default()
+                format.scale = 1
+                format.opaque = false
+                return UIGraphicsImageRenderer(size: target, format: format).image { _ in
+                    image.draw(in: CGRect(origin: .zero, size: target))
+                }
+            }
+        }.value
+        guard !Task.isCancelled else { return }
+        artworkImage = decoded
     }
 }
 
@@ -61,20 +91,20 @@ private struct ImportingArtworkView: View {
         Image(uiImage: image)
             .resizable()
             .scaledToFill()
-        .frame(width: side, height: side)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(.white.opacity(0.18), lineWidth: 0.6)
-        }
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
-        .scaleEffect(appeared ? 1 : 0.9)
-        .opacity(appeared ? 1 : 0)
-        .onAppear {
-            withAnimation(.easeOut(duration: 0.22)) {
-                appeared = true
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: Rd.card, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
+                    .stroke(Color.primary.opacity(0.10), lineWidth: 0.6)
             }
-        }
+            .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+            .scaleEffect(appeared ? 1 : 0.9)
+            .opacity(appeared ? 1 : 0)
+            .onAppear {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    appeared = true
+                }
+            }
     }
 }
 
@@ -85,21 +115,25 @@ struct MultiSelectionBar: View {
     let onDelete: (() -> Void)?
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Sp.m) {
             Text("已选 \(count) 首")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.footnote.weight(.semibold))
                 .frame(maxWidth: .infinity, alignment: .leading)
 
+            // The glyphs stay small, but each control is padded out to the
+            // minimum comfortable hit target.
             Button(action: onFavorite) {
                 Image(systemName: "heart")
                     .frame(width: 34, height: 34)
             }
+            .minimumHitTarget()
             .accessibilityLabel("收藏")
 
             Button(action: onAddToPlaylist) {
                 Image(systemName: "text.badge.plus")
                     .frame(width: 34, height: 34)
             }
+            .minimumHitTarget()
             .accessibilityLabel("加入歌单")
 
             if let onDelete {
@@ -107,14 +141,15 @@ struct MultiSelectionBar: View {
                     Image(systemName: "trash")
                         .frame(width: 34, height: 34)
                 }
+                .minimumHitTarget()
                 .accessibilityLabel("删除")
             }
         }
         .buttonStyle(.bordered)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .glassPanel(cornerRadius: 18)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+        .padding(.horizontal, Sp.l)
+        .padding(.vertical, Sp.s)
+        .glassPanel(cornerRadius: Rd.panel)
+        .padding(.horizontal, Sp.m)
+        .padding(.bottom, Sp.s)
     }
 }

@@ -40,8 +40,13 @@ struct PlaylistDetailView: View {
     }
 
     var body: some View {
+        // `orderedSongs` sorts the playlist's items on every access; computing it
+        // once per body evaluation keeps a single sort instead of eight.
+        let ordered = playlist.orderedSongs
+        let isEmpty = ordered.isEmpty
+
         Group {
-            if playlist.orderedSongs.isEmpty {
+            if isEmpty {
                 EmptyStateView(
                     icon: "music.note.badge.plus",
                     title: "请先添加歌曲",
@@ -61,8 +66,8 @@ struct PlaylistDetailView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                if !playlist.orderedSongs.isEmpty {
+            ToolbarItemGroup(placement: .topBarLeading) {
+                if !isEmpty {
                     Button(isSelecting ? "完成" : "选择") {
                         isSelecting.toggle()
                         if !isSelecting {
@@ -76,23 +81,23 @@ struct PlaylistDetailView: View {
                 VStack(spacing: 1) {
                     PageTitle(title: playlist.name)
                     Text("\(playlist.items.count) 首")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(Ty.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
-                    guard let first = playlist.orderedSongs.first else { return }
+                    guard let first = ordered.first else { return }
                     player.play(
                         song: first,
-                        in: playlist.orderedSongs,
+                        in: ordered,
                         title: playlist.name
                     )
                 } label: {
                     Image(systemName: "play.fill")
                 }
-                .disabled(playlist.orderedSongs.isEmpty)
+                .disabled(isEmpty)
                 .accessibilityLabel("播放全部")
 
                 Menu {
@@ -240,10 +245,10 @@ struct PlaylistDetailView: View {
                     .transition(.scale(scale: 0.96).combined(with: .opacity))
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
-            .animation(.snappy(duration: 0.24), value: songs.map(\.id))
+            .padding(.horizontal, Sp.gutter)
+            .padding(.top, Sp.s)
+            .padding(.bottom, LayoutMetrics.miniPlayerTotalHeight + Sp.l)
+            .animation(Motion.cell, value: songs.map(\.id))
         }
     }
 
@@ -280,15 +285,11 @@ struct PlaylistDetailView: View {
     }
 
     private var gridMinimum: CGFloat {
-        switch settings.gridDensity {
-        case .compact: return 96
-        case .comfortable: return 150
-        case .large: return 185
-        }
+        settings.gridDensity.minimumCellWidth
     }
 
     private var gridSpacing: CGFloat {
-        settings.gridDensity == .compact ? 11 : 15
+        settings.gridDensity.spacing
     }
 }
 
@@ -313,9 +314,9 @@ private struct AddSongsToPlaylistSheet: View {
                     || $0.artist.localizedCaseInsensitiveContains(searchText)
                     || $0.album.localizedCaseInsensitiveContains(searchText)
             }
-        return source.sorted {
-            $0.title.localizedStandardCompare($1.title) == .orderedAscending
-        }
+        // A picker reads best alphabetically, but still through the shared
+        // comparator so the order is total and never flickers.
+        return SongSorting.sort(source, by: .title)
     }
 
     var body: some View {

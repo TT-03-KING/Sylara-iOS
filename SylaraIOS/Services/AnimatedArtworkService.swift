@@ -150,8 +150,22 @@ actor AnimatedArtworkService {
 
             for frame in 0..<frameCount {
                 try Task.checkCancellation()
+                // The encoder applies back pressure on slower devices. Polling
+                // every millisecond spun the scheduler hard, so the wait backs
+                // off and gives up rather than spinning forever if the encoder
+                // never becomes ready.
+                var spins = 0
                 while !input.isReadyForMoreMediaData {
-                    try await Task.sleep(nanoseconds: 1_000_000)
+                    try Task.checkCancellation()
+                    spins += 1
+                    guard spins < 2_000 else {
+                        AppLog.log("Animated artwork encoder stalled, aborting")
+                        writer.cancelWriting()
+                        try? FileManager.default.removeItem(at: destination)
+                        return nil
+                    }
+                    let delay = spins < 50 ? 2 : 20
+                    try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
                 }
                 let time = CMTime(
                     seconds: Double(frame) / Double(frameRate),

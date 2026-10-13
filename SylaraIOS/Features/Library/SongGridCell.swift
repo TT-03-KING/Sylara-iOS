@@ -8,7 +8,7 @@ struct SongGridCell: View {
     var isPlaying = false
 
     var body: some View {
-        VStack(alignment: .center, spacing: 8) {
+        VStack(alignment: .center, spacing: Sp.s) {
             ZStack(alignment: .topLeading) {
                 ArtworkView(song: song)
                     .overlay {
@@ -18,33 +18,35 @@ struct SongGridCell: View {
                     }
                 if isSelecting {
                     SelectionCheckmark(isSelected: isSelected)
-                        .padding(8)
+                        .padding(Sp.s)
                 }
                 if song.isUnavailable {
                     Image(systemName: "icloud.slash")
                         .font(.system(size: 12, weight: .bold))
                         .padding(7)
                         .background(.ultraThinMaterial, in: Circle())
-                        .padding(8)
+                        .padding(Sp.s)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 }
             }
 
             VStack(alignment: .center, spacing: 3) {
                 Text(song.title)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(Ty.rowTitle)
                     .lineLimit(1)
                     .multilineTextAlignment(.center)
                 Text(song.displayArtist)
-                    .font(.system(size: 12, weight: .regular))
+                    .font(Ty.rowSubtitle)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 2)
+            .padding(.horizontal, Sp.xxs)
         }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(song.title)，\(song.displayArtist)")
     }
 }
 
@@ -56,68 +58,89 @@ struct SongListRow: View {
     var isPlaying = false
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: LayoutMetrics.songRowSpacing) {
             if isSelecting {
                 SelectionCheckmark(isSelected: isSelected)
             }
 
             ZStack {
-                ArtworkView(song: song, cornerRadius: 10)
+                ArtworkView(song: song, cornerRadius: Rd.chip)
                 if isCurrent {
                     NowPlayingBarsView(isPlaying: isPlaying)
                 }
             }
-            .frame(width: 48, height: 48)
+            .frame(
+                width: LayoutMetrics.songRowArtworkSide,
+                height: LayoutMetrics.songRowArtworkSide
+            )
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(song.title)
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
                 Text("\(song.displayArtist) · \(song.displayAlbum)")
-                    .font(.system(size: 12))
+                    .font(Ty.rowSubtitle)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: Sp.s)
 
             if song.isFavorite {
                 Image(systemName: "heart.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(.pink)
+                    .accessibilityLabel("已喜爱")
             }
             Text(song.durationText)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(.tertiary)
         }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
+/// Animated "now playing" indicator.
+///
+/// Each instance used to run its own `TimelineView` at 30fps, so a grid full of
+/// playing cells drove several independent animation timelines and re-evaluated
+/// a view body per frame per cell. The bars now animate with a repeating
+/// SwiftUI animation on cheap, GPU-composited transforms: no per-frame view
+/// re-evaluation and no timeline scheduler per cell.
 struct NowPlayingBarsView: View {
     let isPlaying: Bool
+
+    @State private var phase = false
+
     private let barCount = 4
+    private let heights: [CGFloat] = [8, 12, 7, 10]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { context in
-            let time = context.date.timeIntervalSinceReferenceDate
-            HStack(alignment: .center, spacing: 2) {
-                ForEach(0..<barCount, id: \.self) { index in
-                    Capsule()
-                        .fill(.white)
-                        .frame(width: 2, height: barHeight(index: index, time: time))
-                }
+        HStack(alignment: .center, spacing: 2) {
+            ForEach(0..<barCount, id: \.self) { index in
+                Capsule()
+                    .fill(.white)
+                    .frame(width: 2, height: heights[index])
+                    .scaleEffect(
+                        y: isPlaying ? (phase ? 1 : 0.42) : 0.55,
+                        anchor: .center
+                    )
+                    .animation(
+                        isPlaying
+                            ? .easeInOut(duration: 0.5 + Double(index) * 0.12)
+                                .repeatForever(autoreverses: true)
+                                .delay(Double(index) * 0.09)
+                            : .easeOut(duration: 0.2),
+                        value: phase
+                    )
             }
-            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-            .allowsHitTesting(false)
         }
-    }
-
-    private func barHeight(index: Int, time: TimeInterval) -> CGFloat {
-        guard isPlaying else {
-            return CGFloat([4, 7, 5, 8][index])
+        .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+        .allowsHitTesting(false)
+        .onAppear { phase = isPlaying }
+        .onChange(of: isPlaying) { _, playing in
+            phase = playing
         }
-        let wave = (sin(time * 5.2 + Double(index) * 1.13) + 1) / 2
-        return 4 + CGFloat(wave) * 6
     }
 }

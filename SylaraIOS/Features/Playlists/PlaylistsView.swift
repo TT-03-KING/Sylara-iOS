@@ -35,7 +35,7 @@ struct PlaylistsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                PageTitle(title: "Playlists")
+                PageTitle(title: "歌单")
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -142,16 +142,21 @@ struct PlaylistsView: View {
                 } label: {
                     PlaylistRow(playlist: playlist)
                 }
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
+                // Rows used to hide both their separator and their background,
+                // which left this list without the separators every other list
+                // has.
+                .listRowSeparator(.visible)
+                .listRowSeparatorTint(.separator)
                 .contextMenu {
                     playlistMenu(playlist)
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .background(.ultraThinMaterial)
-            .animation(.snappy(duration: 0.24), value: playlists.map(\.id))
+            // A scrolling material background re-samples its blur every frame;
+            // a static surface keeps scrolling smooth and matches the other tabs.
+            .background(Color(uiColor: .systemGroupedBackground))
+            .animation(Motion.cell, value: playlists.map(\.id))
 
         case .grid:
             ScrollView {
@@ -171,10 +176,10 @@ struct PlaylistsView: View {
                         }
                     }
                 }
-                .padding(14)
+                .padding(Sp.gutter)
             }
-            .background(.ultraThinMaterial)
-            .animation(.snappy(duration: 0.24), value: playlists.map(\.id))
+            .background(Color(uiColor: .systemGroupedBackground))
+            .animation(Motion.cell, value: playlists.map(\.id))
         }
     }
 

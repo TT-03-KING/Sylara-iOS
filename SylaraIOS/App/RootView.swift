@@ -55,7 +55,7 @@ struct RootView: View {
 
             if showsNowPlaying {
                 NowPlayingView {
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+                    withAnimation(Motion.sheet) {
                         showsNowPlaying = false
                     }
                 }
@@ -63,15 +63,18 @@ struct RootView: View {
                 .zIndex(10)
             }
         }
-        .animation(.spring(response: 0.42, dampingFraction: 0.88), value: showsNowPlaying)
+        // The animation is scoped to the player overlay rather than the whole
+        // ZStack, which used to put the TabView into the same transaction.
+        .animation(Motion.sheet, value: showsNowPlaying)
         .overlay(alignment: .top) {
             if let message = library.noticeMessage {
                 ToastView(message: message)
-                    .padding(.top, 12)
+                    .padding(.top, Sp.m)
                     .transition(.move(edge: .top).combined(with: .opacity))
+                    .animation(Motion.toast, value: library.noticeMessage != nil)
                     .task(id: message) {
                         try? await Task.sleep(nanoseconds: 2_200_000_000)
-                        withAnimation {
+                        withAnimation(Motion.toast) {
                             library.noticeMessage = nil
                         }
                     }
@@ -107,7 +110,7 @@ struct RootView: View {
                 showsNowPlaying = true
             }
             .padding(.horizontal, CGFloat(settings.miniPlayerHorizontalInset))
-            .padding(.bottom, 4)
+            .padding(.bottom, LayoutMetrics.miniPlayerBottomPadding)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }

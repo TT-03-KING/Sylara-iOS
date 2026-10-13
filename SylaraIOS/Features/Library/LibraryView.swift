@@ -20,23 +20,49 @@ struct LibraryView: View {
     @State private var lyricsTarget: Song?
     @State private var showsLyricsImporter = false
 
-    private var filteredSongs: [Song] {
-        let source = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? songs
-            : songs.filter {
-                $0.title.localizedCaseInsensitiveContains(searchText)
-                    || $0.artist.localizedCaseInsensitiveContains(searchText)
-                    || $0.album.localizedCaseInsensitiveContains(searchText)
-            }
-        return sorted(source)
-    }
+    /// The rendered order, recomputed only when one of its real inputs changes.
+    ///
+    /// This used to be a computed property, so every redraw re-filtered and
+    /// re-sorted the whole library. The player publishes a time update five
+    /// times a second, which meant a full sort of the library at that rate for
+    /// as long as a song was playing.
+    @State private var displayedSongs: [Song] = []
+
+    private var filteredSongs: [Song] { displayedSongs }
 
     private var selectedSongs: [Song] {
         songs.filter { selectedIDs.contains($0.id) }
     }
 
+    /// Cheap value that changes only when the visible set or its order does.
+    /// Comparing it lets the grid animate on real changes instead of on every
+    /// playback tick.
+    private var displayedOrderKey: [UUID] {
+        displayedSongs.map(\.id)
+    }
+
+    private func refreshDisplayedSongs() {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source: [Song]
+        if query.isEmpty {
+            source = songs
+        } else {
+            source = songs.filter {
+                $0.title.localizedCaseInsensitiveContains(query)
+                    || $0.artist.localizedCaseInsensitiveContains(query)
+                    || $0.album.localizedCaseInsensitiveContains(query)
+            }
+        }
+        let sorted = SongSorting.sort(source, by: settings.librarySort)
+        if sorted.map(\.id) != displayedSongs.map(\.id) {
+            displayedSongs = sorted
+        }
+    }
+
     var body: some View {
-        Group {
+        @Bindable var settings = settings
+
+        return Group {
             if songs.isEmpty {
                 EmptyStateView(
                     icon: "music.note.list",
@@ -62,7 +88,10 @@ struct LibraryView: View {
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if !songs.isEmpty {
+                // While searching, the floating overlay carries the selection
+                // controls. Showing both put two toggles for the same state on
+                // screen at once, in opposite visual states.
+                if !songs.isEmpty, !isSearching {
                     Button {
                         isSelecting.toggle()
                         if !isSelecting {
@@ -127,7 +156,10 @@ struct LibraryView: View {
                 )
                 // Keep the action bar above the mini player instead of letting
                 // it sit underneath.
-                .padding(.bottom, player.hasCurrentSong ? 66 : 0)
+                .padding(
+                    .bottom,
+                    player.hasCurrentSong ? LayoutMetrics.miniPlayerTotalHeight : 0
+                )
             }
         }
         .sheet(isPresented: $showsImporter) {
@@ -182,15 +214,23 @@ struct LibraryView: View {
                         }
                     }
                 }
-                .font(.system(size: 13, weight: .semibold))
+                .font(.footnote.weight(.semibold))
                 .buttonStyle(.plain)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .glassPanel(cornerRadius: 15)
-                .padding(.top, 6)
-                .padding(.trailing, 14)
+                .padding(.horizontal, Sp.m)
+                .padding(.vertical, Sp.s)
+                .glassPanel(cornerRadius: Rd.card)
+                .padding(.top, Sp.xs + Sp.xxs)
+                .padding(.trailing, Sp.l)
             }
         }
+        .onAppear { refreshDisplayedSongs() }
+        .onChange(of: searchText) { _, _ in refreshDisplayedSongs() }
+        .onChange(of: settings.librarySort) { _, _ in refreshDisplayedSongs() }
+        .onChange(of: songs.count) { _, _ in refreshDisplayedSongs() }
+        // The store bumps this whenever a value that takes part in the sort
+        // changes — a repaired tag, a backfilled timestamp — so the cached order
+        // is rebuilt without re-sorting on every redraw.
+        .onChange(of: library.sortRevision) { _, _ in refreshDisplayedSongs() }
     }
 
     private var isSearching: Bool {
@@ -216,25 +256,36 @@ struct LibraryView: View {
                             songCell(song)
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
-                    .padding(.bottom, 24)
-                    .animation(.snappy(duration: 0.24), value: filteredSongs.map(\.id))
+                    .padding(.horizontal, Sp.gutter)
+                    .padding(.top, Sp.s)
+                    .padding(.bottom, listBottomPadding)
+                    .animation(Motion.cell, value: displayedOrderKey)
 
                 case .list:
                     LazyVStack(spacing: 0) {
                         ForEach(filteredSongs) { song in
                             songRow(song)
                             Divider()
-                                .padding(.leading, 74)
+                                // Lines up with the text column, so the list
+                                // reads as a single left edge.
+                                .padding(.leading, LayoutMetrics.songRowSeparatorInset)
                         }
                     }
-                    .padding(.top, 8)
-                    .padding(.bottom, player.hasCurrentSong ? 76 : 24)
+                    .padding(.top, Sp.s)
+                    .padding(.bottom, listBottomPadding)
                 }
             }
         }
         .scrollIndicators(.hidden)
+    }
+
+    /// Clears the mini player, and the selection bar when it is showing.
+    private var listBottomPadding: CGFloat {
+        var inset = LayoutMetrics.miniPlayerTotalHeight + Sp.l
+        if isSelecting, !selectedIDs.isEmpty {
+            inset += LayoutMetrics.miniPlayerTotalHeight
+        }
+        return inset
     }
 
     private func songCell(_ song: Song) -> some View {
@@ -251,7 +302,13 @@ struct LibraryView: View {
         .onTapGesture {
             handleTap(song)
         }
-        .transition(.scale(scale: 0.96).combined(with: .opacity))
+        // A search keystroke filters the list, which would otherwise replay the
+        // insert/remove transition for the whole grid on every character.
+        .transition(
+            isSearching
+                ? .identity
+                : .scale(scale: 0.96).combined(with: .opacity)
+        )
     }
 
     private func songRow(_ song: Song) -> some View {
@@ -262,8 +319,8 @@ struct LibraryView: View {
             isCurrent: player.currentSong?.id == song.id,
             isPlaying: player.isPlaying
         )
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, Sp.gutter)
+        .padding(.vertical, Sp.s + 1)
         .contextMenu {
             songContextMenu(for: song)
         }
@@ -273,16 +330,12 @@ struct LibraryView: View {
     }
 
     private var sortMenu: some View {
-        Menu {
-            ForEach(LibrarySort.allCases) { option in
-                Button {
-                    settings.librarySort = option
-                } label: {
-                    if settings.librarySort == option {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
-                    }
+        @Bindable var settings = settings
+
+        return Menu {
+            Picker("排序方式", selection: $settings.librarySort) {
+                ForEach(LibrarySort.allCases) { option in
+                    Label(option.title, systemImage: option.icon).tag(option)
                 }
             }
         } label: {
@@ -329,55 +382,23 @@ struct LibraryView: View {
                 selectedIDs.insert(song.id)
             }
         } else {
-            player.play(song: song, in: sorted(songs), title: "全部歌曲")
+            // Hand the player exactly what the user sees, in the order shown, so
+            // the queue matches the list they tapped in.
+            let queue = displayedSongs.isEmpty
+                ? SongSorting.sort(songs, by: settings.librarySort)
+                : displayedSongs
+            player.play(song: song, in: queue, title: "全部歌曲")
             // Starting a song should get the keyboard out of the way.
             Self.endSearchEditing()
         }
     }
 
-    private func sorted(_ source: [Song]) -> [Song] {
-        switch settings.librarySort {
-        case .recent:
-            return source.sorted { $0.dateAdded > $1.dateAdded }
-        case .title:
-            return source.sorted {
-                $0.title.localizedStandardCompare($1.title) == .orderedAscending
-            }
-        case .artist:
-            return source.sorted {
-                let artistOrder = $0.artist.localizedStandardCompare($1.artist)
-                if artistOrder == .orderedSame {
-                    return $0.title.localizedStandardCompare($1.title) == .orderedAscending
-                }
-                return artistOrder == .orderedAscending
-            }
-        case .album:
-            return source.sorted {
-                let albumOrder = $0.album.localizedStandardCompare($1.album)
-                if albumOrder == .orderedSame {
-                    return $0.title.localizedStandardCompare($1.title) == .orderedAscending
-                }
-                return albumOrder == .orderedAscending
-            }
-        case .modified:
-            return source.sorted {
-                ($0.modifiedAt ?? $0.dateAdded) > ($1.modifiedAt ?? $1.dateAdded)
-            }
-        case .playCount:
-            return source.sorted { $0.playCount > $1.playCount }
-        }
-    }
-
     private var gridMinimum: CGFloat {
-        switch settings.gridDensity {
-        case .compact: return 96
-        case .comfortable: return 150
-        case .large: return 185
-        }
+        settings.gridDensity.minimumCellWidth
     }
 
     private var gridSpacing: CGFloat {
-        settings.gridDensity == .compact ? 11 : 15
+        settings.gridDensity.spacing
     }
 }
 

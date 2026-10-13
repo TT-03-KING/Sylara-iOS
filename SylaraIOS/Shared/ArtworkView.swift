@@ -265,6 +265,7 @@ final class ArtworkImageCache {
     }
 
     func remove(songID: UUID) {
+        Song.invalidateArtworkKey(for: songID)
         guard let version = artworkVersions.removeValue(forKey: songID) else { return }
         removeCacheEntries(for: songID, version: version)
     }
@@ -284,6 +285,16 @@ final class ArtworkImageCache {
         colors.removeObject(forKey: "color-\(songID.uuidString)-\(version)" as NSString)
         blurredImages.removeObject(forKey: "blur-\(songID.uuidString)-\(version)" as NSString)
     }
+
+    /// Drops version bookkeeping for songs that are gone, so the dictionary does
+    /// not grow for the lifetime of the process.
+    func pruneVersions(keeping songIDs: Set<UUID>) {
+        guard artworkVersions.count > songIDs.count else { return }
+        for (songID, version) in artworkVersions where !songIDs.contains(songID) {
+            removeCacheEntries(for: songID, version: version)
+            artworkVersions.removeValue(forKey: songID)
+        }
+    }
 }
 
 struct ArtworkView: View {
@@ -296,22 +307,23 @@ struct ArtworkView: View {
     @State private var artworkKey: String?
 
     var body: some View {
-        GeometryReader { geometry in
-            ZStack {
-                placeholder
-                if let displayed {
-                    Image(uiImage: displayed)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    Image(systemName: "music.note")
-                        .font(.system(size: min(geometry.size.width, geometry.size.height) * symbolScale, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.86))
-                }
+        ZStack {
+            placeholder
+            if let displayed {
+                Image(uiImage: displayed)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                // Sized from the artwork box rather than a measured container:
+                // a `GeometryReader` per cell added a layout pass for every
+                // visible cover just to compute one glyph size.
+                Image(systemName: "music.note")
+                    .font(.system(size: 30 * (symbolScale / 0.28), weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.86))
             }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .clipped()
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .aspectRatio(1, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .task(id: loadKey) {

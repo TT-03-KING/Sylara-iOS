@@ -26,11 +26,14 @@ struct SettingsView: View {
             aboutSection
         }
         .scrollContentBackground(.hidden)
-        .background(.ultraThinMaterial)
+        // A material background behind a scrolling `Form` re-samples its blur on
+        // every frame; the grouped background is static and matches the system
+        // settings look.
+        .background(Color(uiColor: .systemGroupedBackground))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                PageTitle(title: "Settings")
+                PageTitle(title: "设置")
             }
         }
         .fileExporter(
@@ -202,7 +205,7 @@ struct SettingsView: View {
         return Section("资料库") {
             Picker("默认排序", selection: $settings.librarySort) {
                 ForEach(LibrarySort.allCases) { sort in
-                    Text(sort.title).tag(sort)
+                    Label(sort.title, systemImage: sort.icon).tag(sort)
                 }
             }
         }

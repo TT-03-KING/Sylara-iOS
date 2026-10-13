@@ -81,8 +81,10 @@ struct NowPlayingView: View {
             Color.clear
                 .frame(width: 42, height: 42)
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 6)
+        // Both headers share this top inset, so switching panels does not jump
+        // the whole layout by more than 40pt.
+        .padding(.horizontal, Sp.playerGutter)
+        .padding(.top, 16 + CGFloat(settings.playerHeaderYOffset))
     }
 
     private var compactHeader: some View {
@@ -93,7 +95,7 @@ struct NowPlayingView: View {
             Spacer(minLength: 4)
 
             Button {
-                withAnimation(playerAnimation) {
+                withAnimation(Motion.panel) {
                     activePanel = .none
                 }
             } label: {
@@ -103,22 +105,23 @@ struct NowPlayingView: View {
                     .background(.ultraThinMaterial, in: Circle())
             }
             .buttonStyle(.plain)
+            .minimumHitTarget()
             .accessibilityLabel("收起当前面板")
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, Sp.playerGutter)
         .padding(.top, 16 + CGFloat(settings.playerHeaderYOffset))
-        .padding(.bottom, 8)
+        .padding(.bottom, Sp.s)
     }
 
     private var standardContent: some View {
         ScrollView {
-            VStack(spacing: 30) {
+            VStack(spacing: Sp.xxl + Sp.xs) {
                 largeArtwork
                 largeSongDetails
             }
-            .padding(.horizontal, 22)
-            .padding(.top, 34)
-            .padding(.bottom, 28)
+            .padding(.horizontal, Sp.playerGutter)
+            .padding(.top, Sp.xxxl)
+            .padding(.bottom, Sp.xxl + Sp.xs)
         }
         .scrollIndicators(.hidden)
     }
@@ -144,9 +147,9 @@ struct NowPlayingView: View {
             playbackControls
             actionRow
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 18)
-        .padding(.bottom, 22)
+        .padding(.horizontal, Sp.playerGutter)
+        .padding(.top, Sp.l + 2)
+        .padding(.bottom, Sp.xxl - Sp.xxs)
     }
 
     private var background: some View {
@@ -164,18 +167,22 @@ struct NowPlayingView: View {
                             .frame(width: geometry.size.width, height: geometry.size.height)
                             .opacity(0.96)
                             .clipped()
+                            // One flat scrim over the artwork instead of a
+                            // second full-screen colour layer plus the gradient,
+                            // which stacked up to more than 75% dark at the
+                            // bottom and flattened the text contrast.
+                            .overlay(Color.black.opacity(0.18))
                     }
 
                     LinearGradient(
                         colors: [
-                            Color(uiColor: baseColor).opacity(0.40),
                             Color.clear,
-                            Color(uiColor: baseColor).opacity(0.70)
+                            Color(uiColor: baseColor).opacity(0.15),
+                            Color(uiColor: baseColor).opacity(0.62)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    Color.black.opacity(0.12)
                 } else {
                     Color.black
                 }
@@ -205,13 +212,13 @@ struct NowPlayingView: View {
     private var largeArtwork: some View {
         ArtworkView(
             song: player.currentSong,
-            cornerRadius: 26,
+            cornerRadius: Rd.artworkLarge,
             symbolScale: 0.20,
             maxSide: 900
         )
         .frame(maxWidth: 352)
         .compositingGroup()
-        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Rd.artworkLarge, style: .continuous))
         .transition(.opacity)
         .onTapGesture {
             togglePanel(.lyrics)
@@ -221,7 +228,7 @@ struct NowPlayingView: View {
     private var compactArtwork: some View {
         ArtworkView(
             song: player.currentSong,
-            cornerRadius: 10,
+            cornerRadius: Rd.chip,
             symbolScale: 0.22,
             maxSide: 220
         )
@@ -295,6 +302,11 @@ struct NowPlayingView: View {
                         .frame(width: geometry.size.width * progress)
                 }
                 .frame(height: 9)
+                .scaleEffect(y: isScrubbing ? 1.6 : 1, anchor: .center)
+                .animation(.easeOut(duration: 0.18), value: isScrubbing)
+                // The gesture is attached to a full-height container rather than
+                // the 9pt bar: dragging a 9pt target is fiddly, and the bar sits
+                // directly under a vertical scroll view.
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -309,7 +321,7 @@ struct NowPlayingView: View {
                         }
                 )
             }
-            .frame(height: 18)
+            .frame(height: Hit.minimum)
 
             HStack {
                 Text(timeText(isScrubbing ? scrubProgress * player.duration : player.currentTime))
@@ -319,8 +331,7 @@ struct NowPlayingView: View {
                     duration: player.duration
                 ))
             }
-            .font(.system(size: 14, weight: .semibold, design: .rounded))
-            .monospacedDigit()
+            .font(Ty.numeric)
             .foregroundStyle(settings.playerTextColor.opacity(0.72))
         }
     }
@@ -338,23 +349,18 @@ struct NowPlayingView: View {
             Button {
                 player.togglePlayPause()
             } label: {
-                ZStack {
-                    Image(systemName: "play.fill")
-                        .opacity(player.isPlaying ? 0 : 1)
-                        .scaleEffect(player.isPlaying ? 0.72 : 1)
-                    Image(systemName: "pause.fill")
-                        .opacity(player.isPlaying ? 1 : 0)
-                        .scaleEffect(player.isPlaying ? 1 : 0.72)
-                }
-                .font(.system(size: 32, weight: .bold))
-                .frame(width: 76, height: 76)
-                .foregroundStyle(.black)
-                .background(.white, in: Circle())
-                .overlay {
-                    Circle()
-                        .stroke(.black.opacity(0.08), lineWidth: 0.8)
-                }
-                .animation(.easeInOut(duration: 0.18), value: player.isPlaying)
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 32, weight: .bold))
+                    .frame(width: 76, height: 76)
+                    .foregroundStyle(.black)
+                    .background(.white, in: Circle())
+                    .overlay {
+                        Circle()
+                            .stroke(.black.opacity(0.08), lineWidth: 0.8)
+                    }
+                    .shadow(color: .black.opacity(0.24), radius: 18, y: 10)
+                    .contentTransition(.symbolEffect(.replace.downUp))
+                    .animation(Motion.panel, value: player.isPlaying)
             }
 
             Button {
@@ -394,13 +400,9 @@ struct NowPlayingView: View {
     }
 
     private func togglePanel(_ panel: NowPlayingPanel) {
-        withAnimation(playerAnimation) {
+        withAnimation(Motion.panel) {
             activePanel = activePanel == panel ? .none : panel
         }
-    }
-
-    private var playerAnimation: Animation {
-        .easeInOut(duration: 0.28)
     }
 
     private func closePlayer() {

@@ -11,9 +11,17 @@ final class LibraryStore {
     var importProgress: ImportProgress?
     var errorPresentation: AppErrorPresentation?
     var noticeMessage: String?
+    /// Bumped whenever a stored value that participates in song ordering
+    /// changes. Views observe it to rebuild their cached sort without having to
+    /// re-sort on every redraw.
+    private(set) var sortRevision = 0
     @ObservationIgnored var onMediaLibrarySongsDeleted: (([Song]) -> Void)?
 
     @ObservationIgnored private let context: ModelContext
+
+    /// Start of the current import batch, used to hand out strictly increasing
+    /// `dateAdded` values. Reset at the top of every import.
+    @ObservationIgnored private var importBatchStart = Date()
 
     init(container: ModelContainer) {
         self.container = container
@@ -23,6 +31,13 @@ final class LibraryStore {
         context.autosaveEnabled = true
     }
 
+    /// Opens the library database, repairing it if it cannot be opened.
+    ///
+    /// A store that fails to open used to call `fatalError`, which meant a
+    /// corrupted database turned into a crash on every launch with no way out
+    /// short of deleting the app. The damaged store is now moved aside and a
+    /// fresh one is created, so the app stays usable and the old file is still
+    /// there if its contents matter.
     static func makeContainer() -> ModelContainer {
         let schema = Schema([
             Song.self,
@@ -39,7 +54,58 @@ final class LibraryStore {
         do {
             return try ModelContainer(for: schema, configurations: [configuration])
         } catch {
-            fatalError("无法创建 Sylara 数据库：\(error.localizedDescription)")
+            AppLog.log("Container creation failed: \(error.localizedDescription)")
+            quarantineStore(named: configuration.name)
+            do {
+                let container = try ModelContainer(for: schema, configurations: [configuration])
+                AppLog.log("Container recreated after quarantining the damaged store")
+                return container
+            } catch {
+                // Nothing else can be tried; an in-memory store at least lets
+                // the app run instead of crashing on launch.
+                AppLog.log("Container recreation failed: \(error.localizedDescription)")
+                let fallback = ModelConfiguration(
+                    "Sylara",
+                    schema: schema,
+                    isStoredInMemoryOnly: true,
+                    allowsSave: false
+                )
+                guard let container = try? ModelContainer(
+                    for: schema,
+                    configurations: [fallback]
+                ) else {
+                    fatalError("无法创建 Sylara 数据库：\(error.localizedDescription)")
+                }
+                return container
+            }
+        }
+    }
+
+    /// Moves a store file and its journal aside so a new one can be created.
+    private static func quarantineStore(named name: String) {
+        let fileManager = FileManager.default
+        guard let support = fileManager.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first else {
+            return
+        }
+        let suffix = ISO8601DateFormatter().string(from: Date())
+            .replacingOccurrences(of: ":", with: "-")
+        for extensionName in ["store", "store-shm", "store-wal"] {
+            let source = support.appendingPathComponent("\(name).\(extensionName)")
+            guard fileManager.fileExists(atPath: source.path) else { continue }
+            let destination = support.appendingPathComponent(
+                "\(name)-damaged-\(suffix).\(extensionName)"
+            )
+            do {
+                try fileManager.moveItem(at: source, to: destination)
+                AppLog.log("Quarantined \(source.lastPathComponent) to \(destination.lastPathComponent)")
+            } catch {
+                AppLog.log(
+                    "Failed to quarantine \(source.lastPathComponent): \(error.localizedDescription)"
+                )
+            }
         }
     }
 
@@ -64,6 +130,22 @@ final class LibraryStore {
                     forKey: Self.textMigrationKey
                 )
             }
+            let needsSortMigration = UserDefaults.standard.integer(forKey: Self.sortMigrationKey)
+                < Self.sortMigrationVersion
+            if needsSortMigration {
+                // Reads the filesystem for every imported song, so it runs off
+                // the launch path. The store notifies the views through
+                // `sortRevision` once it is done.
+                UserDefaults.standard.set(
+                    Self.sortMigrationVersion,
+                    forKey: Self.sortMigrationKey
+                )
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.migrateSortTimestamps(in: (try? self.fetchSongs()) ?? [])
+                    try? self.save()
+                }
+            }
             try save()
             AppLog.log("Library prepare finished, songs=\(songs.count)")
         } catch {
@@ -74,6 +156,66 @@ final class LibraryStore {
 
     private static let textMigrationKey = "sylara.ios.textMigrationVersion"
     private static let textMigrationVersion = 1
+    private static let sortMigrationKey = "sylara.ios.sortMigrationVersion"
+    private static let sortMigrationVersion = 1
+
+    /// One-off repair of the timestamps behind the "recently added" sort.
+    ///
+    /// Two historical problems are fixed here together. Earlier versions stamped
+    /// `modifiedAt` on every background maintenance pass, so the stored value
+    /// said nothing about when a song was actually added; and an entire import
+    /// batch was created inside one loop, so all of its rows carried the same
+    /// `dateAdded`. Both made the order arbitrary. Local files get their real
+    /// timestamp back; anything still tied is spread out by a millisecond so the
+    /// order becomes total.
+    private func migrateSortTimestamps(in songs: [Song]) {
+        var repairedFiles = 0
+        for song in songs {
+            guard song.source == .imported,
+                  let url = song.localURL,
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let fileDate = attributes[.modificationDate] as? Date else {
+                continue
+            }
+            if song.modifiedAt != fileDate {
+                song.modifiedAt = fileDate
+                repairedFiles += 1
+            }
+        }
+
+        // Break ties so equal timestamps can no longer be reordered by the sort
+        // algorithm. Newest first, matching the sort order.
+        let ordered = songs.sorted { lhs, rhs in
+            let lhsDate = SongSorting.addedDate(of: lhs)
+            let rhsDate = SongSorting.addedDate(of: rhs)
+            if lhsDate != rhsDate {
+                return lhsDate > rhsDate
+            }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+        var previous: Date?
+        var adjusted = 0
+        for song in ordered {
+            let current = SongSorting.addedDate(of: song)
+            if let previous, current >= previous {
+                // Pull this row just below the one before it so the sequence
+                // stays strictly descending.
+                let shifted = previous.addingTimeInterval(-0.001)
+                song.modifiedAt = shifted
+                song.dateAdded = min(song.dateAdded, shifted)
+                previous = shifted
+                adjusted += 1
+            } else {
+                previous = current
+            }
+        }
+        AppLog.log(
+            "Sort timestamp migration finished, fileDates=\(repairedFiles), deTied=\(adjusted)"
+        )
+        if repairedFiles > 0 || adjusted > 0 {
+            sortRevision += 1
+        }
+    }
 
     // MARK: - Tag verification
 
@@ -161,10 +303,12 @@ final class LibraryStore {
                     changed = true
                 }
                 if changed {
-                    song.modifiedAt = Date()
                     repaired += 1
                     AppLog.log("Repaired tags for \(song.title)")
                 }
+            }
+            if repaired > 0 {
+                sortRevision += 1
             }
 
             try? save()
@@ -205,8 +349,8 @@ final class LibraryStore {
             changed = true
         }
         if changed {
-            song.modifiedAt = Date()
             AppLog.log("Repaired tags for \(song.title)")
+            sortRevision += 1
         }
         song.metadataCheckedAt = Date()
         return changed
@@ -266,7 +410,6 @@ final class LibraryStore {
             }
             ArtworkImageCache.shared.remove(songID: song.id)
             song.artworkData = compressed
-            song.modifiedAt = Date()
             filled += 1
             if filled.isMultiple(of: 8) {
                 try? save()
@@ -371,6 +514,7 @@ final class LibraryStore {
     ) async -> [Song] {
         guard !urls.isEmpty else { return [] }
         AppLog.log("Local import started, files=\(urls.count)")
+        importBatchStart = Date()
         importProgress = ImportProgress(
             title: "正在导入歌曲",
             completed: 0,
@@ -379,6 +523,7 @@ final class LibraryStore {
         )
         defer { importProgress = nil }
         var importedSongs: [Song] = []
+        var sequence = 0
 
         do {
             let existingSongs = try fetchSongs()
@@ -408,11 +553,13 @@ final class LibraryStore {
                     lastArtwork = candidate.artworkData ?? lastArtwork
                     guard let song = makeSong(
                         from: candidate,
+                        sequence: sequence,
                         existingMediaIDs: &existingMediaIDs,
                         existingKeys: &existingKeys
                     ) else {
                         continue
                     }
+                    sequence += 1
                     song.isFavorite = markFavorite
                     context.insert(song)
                     importedSongs.append(song)
@@ -429,6 +576,9 @@ final class LibraryStore {
                     ? "已导入 \(importedCount) 首歌曲"
                     : "所选歌曲都已在资料库中"
             }
+            if importedCount > 0 {
+                sortRevision += 1
+            }
             return importedSongs
         } catch {
             AppLog.log("Local import aborted: \(error.localizedDescription)")
@@ -439,6 +589,7 @@ final class LibraryStore {
 
     func importSystemMediaLibrary() async {
         AppLog.log("System media library import requested")
+        importBatchStart = Date()
         importProgress = ImportProgress(title: "正在请求媒体库权限", completed: 0, total: 0)
         do {
             try await MediaLibraryService.requestAuthorization()
@@ -467,6 +618,7 @@ final class LibraryStore {
             var existingKeys = Set(existingSongs.map(\.matchKey))
             var importedCount = 0
             var artworkFetched = 0
+            var sequence = 0
 
             for (index, candidate) in candidates.enumerated() {
                 var candidate = candidate
@@ -484,9 +636,11 @@ final class LibraryStore {
                 )
                 if let song = makeSong(
                     from: candidate,
+                    sequence: sequence,
                     existingMediaIDs: &existingMediaIDs,
                     existingKeys: &existingKeys
                 ) {
+                    sequence += 1
                     context.insert(song)
                     importedCount += 1
                     if song.artworkData != nil {
@@ -503,6 +657,9 @@ final class LibraryStore {
             noticeMessage = importedCount > 0
                 ? "已从系统媒体库导入 \(importedCount) 首歌曲"
                 : "媒体库中的歌曲已经全部导入"
+            if importedCount > 0 {
+                sortRevision += 1
+            }
             AppLog.log("System media library import completed, imported=\(importedCount)")
             AppLog.log("Media library import artwork: \(artworkFetched)/\(importedCount)")
             await runPostImportMaintenance()
@@ -590,6 +747,7 @@ final class LibraryStore {
 
     func syncSystemMediaLibrary() async {
         AppLog.log("System media library sync requested")
+        importBatchStart = Date()
         importProgress = ImportProgress(title: "正在请求媒体库权限", completed: 0, total: 0)
         do {
             try await MediaLibraryService.requestAuthorization()
@@ -614,6 +772,7 @@ final class LibraryStore {
             var existingKeys = Set(existingSongs.map(\.matchKey))
             var importedCount = 0
             var updatedCount = 0
+            var sequence = 0
 
             for (index, candidate) in candidates.enumerated() {
                 if let mediaID = candidate.mediaLibraryID,
@@ -646,10 +805,12 @@ final class LibraryStore {
                     )
                     let candidateSong = makeSong(
                         from: candidate,
+                        sequence: sequence,
                         existingMediaIDs: &existingMediaIDs,
                         existingKeys: &existingKeys
                     )
                     if let song = candidateSong {
+                        sequence += 1
                         if let mediaID = candidate.mediaLibraryID {
                             attachArtwork(to: song, mediaID: mediaID)
                         }
@@ -679,6 +840,9 @@ final class LibraryStore {
             noticeMessage = removedSongs.isEmpty
                 ? "新增 \(importedCount) 首，更新 \(updatedCount) 首"
                 : "新增 \(importedCount) 首，更新 \(updatedCount) 首，移除 \(removedSongs.count) 首"
+            if importedCount > 0 || updatedCount > 0 || !removedSongs.isEmpty {
+                sortRevision += 1
+            }
             AppLog.log("Media library sync finished, new=\(importedCount), updated=\(updatedCount)")
             await runPostImportMaintenance()
         } catch {
@@ -690,12 +854,12 @@ final class LibraryStore {
         guard let data = MediaLibraryService.artworkData(forPersistentID: mediaID) else { return }
         ArtworkImageCache.shared.remove(songID: song.id)
         song.artworkData = data
-        song.modifiedAt = Date()
     }
 
-    /// Marks a song as recently changed, for example after lyrics were imported.
+    /// Kept for callers that only changed presentation-adjacent data. It no
+    /// longer stamps `modifiedAt`, which now holds the file's own timestamp and
+    /// backs the "recently added" sort.
     func touch(_ song: Song) {
-        song.modifiedAt = Date()
         try? save()
     }
 
@@ -812,8 +976,13 @@ final class LibraryStore {
             song.isUnavailable = candidate.isUnavailable
             changed = true
         }
-        if changed {
-            song.modifiedAt = Date()
+        // Only a value the source actually knows about is copied across, so a
+        // sync never wipes the timestamp that the "recently added" sort relies
+        // on. Maintenance passes (tag repair, artwork backfill) deliberately
+        // leave it untouched as well.
+        if let candidateDate = candidate.modifiedAt, song.modifiedAt != candidateDate {
+            song.modifiedAt = candidateDate
+            changed = true
         }
         return changed
     }
@@ -1003,13 +1172,30 @@ final class LibraryStore {
         noticeMessage = nil
     }
 
+    /// Builds a song row from an import candidate.
+    ///
+    /// `sequence` gives the batch a strictly increasing `dateAdded`. Every row
+    /// used to call `Date()` inside the same tight loop, so a whole import
+    /// shared one timestamp and the unstable sort was free to reorder them on
+    /// every redraw.
     private func makeSong(
         from candidate: ImportedSongCandidate,
+        sequence: Int,
         existingMediaIDs: inout Set<String>,
         existingKeys: inout Set<String>
     ) -> Song? {
+        // Anything that is rejected below must not leave its copied audio file
+        // behind in the sandbox.
+        func discardImportedFile() {
+            guard let localPath = candidate.localPath.nilIfEmpty else { return }
+            try? FileManager.default.removeItem(
+                at: AppDirectories.musicDirectory.appendingPathComponent(localPath)
+            )
+        }
+
         if let mediaLibraryID = candidate.mediaLibraryID,
            existingMediaIDs.contains(mediaLibraryID) {
+            discardImportedFile()
             return nil
         }
 
@@ -1023,16 +1209,13 @@ final class LibraryStore {
             mediaLibraryID: candidate.mediaLibraryID,
             artworkData: candidate.artworkData,
             embeddedLyrics: candidate.embeddedLyrics,
-            isUnavailable: candidate.isUnavailable
+            isUnavailable: candidate.isUnavailable,
+            dateAdded: importTimestamp(sequence: sequence),
+            modifiedAt: candidate.modifiedAt
         )
-        song.modifiedAt = candidate.modifiedAt ?? song.dateAdded
 
         if existingKeys.contains(song.matchKey) {
-            if let localPath = candidate.localPath.nilIfEmpty {
-                try? FileManager.default.removeItem(
-                    at: AppDirectories.musicDirectory.appendingPathComponent(localPath)
-                )
-            }
+            discardImportedFile()
             return nil
         }
         if let mediaLibraryID = candidate.mediaLibraryID {
@@ -1040,6 +1223,14 @@ final class LibraryStore {
         }
         existingKeys.insert(song.matchKey)
         return song
+    }
+
+    /// One millisecond apart per row, counting backwards from now, so the first
+    /// row of a batch is the newest and the order is total rather than relying
+    /// on `Date()`'s resolution.
+    private func importTimestamp(sequence: Int) -> Date {
+        let base = importBatchStart
+        return base.addingTimeInterval(-Double(sequence) * 0.001)
     }
 
     private func match(tracks: [PortableTrack], in songs: [Song]) -> [Song] {

@@ -65,7 +65,9 @@ struct LyricsView: View {
                                   player.lyricsDocument.lines.indices.contains(index) else {
                                 return
                             }
-                            withAnimation(.easeInOut(duration: 0.34)) {
+                            // Same curve and duration the line highlight uses, so
+                            // the scroll and the highlight finish together.
+                            withAnimation(Motion.lyricScroll) {
                                 proxy.scrollTo(
                                     player.lyricsDocument.lines[index].id,
                                     anchor: .center
@@ -182,7 +184,7 @@ private struct LyricLineView: View {
         }
         .frame(maxWidth: .infinity)
         .opacity(isCurrent ? 1 : (isPast ? 0.42 : 0.58))
-        .animation(.easeOut(duration: 0.18), value: isCurrent)
+        .animation(Motion.lyricScroll, value: isCurrent)
     }
 
     @ViewBuilder
@@ -278,6 +280,10 @@ private final class KaraokeLyricUIView: UIView {
     private var highlightColor = UIColor.white
     private var wordWidths: [CGFloat] = []
     private var displayLink: CADisplayLink?
+    /// Built once per configured line instead of on every frame.
+    private var cachedBaseAttributes: [NSAttributedString.Key: Any] = [:]
+    private var cachedHighlightAttributes: [NSAttributedString.Key: Any] = [:]
+    private var cachedTotalWidth: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -309,7 +315,17 @@ private final class KaraokeLyricUIView: UIView {
         wordWidths = line.words.map {
             ($0.text as NSString).size(withAttributes: [.font: self.font]).width
         }
-        startDisplayLink()
+        cachedBaseAttributes = [
+            .font: font,
+            .foregroundColor: textColor.withAlphaComponent(0.34)
+        ]
+        cachedHighlightAttributes = [
+            .font: font,
+            .foregroundColor: highlightColor
+        ]
+        cachedTotalWidth = wordWidths.reduce(0, +)
+        // Only drive the animation while there is something to animate.
+        player.isPlaying ? startDisplayLink() : stopDisplayLink()
         setNeedsDisplay()
     }
 
@@ -326,6 +342,8 @@ private final class KaraokeLyricUIView: UIView {
     }
 
     @objc private func step(_ displayLink: CADisplayLink) {
+        // The link keeps firing while paused, so without this check the view
+        // burned a callback per frame doing nothing.
         guard player?.isPlaying == true else { return }
         setNeedsDisplay()
     }
@@ -342,20 +360,11 @@ private final class KaraokeLyricUIView: UIView {
             guard line.duration > 0 else { return 0 }
             return CGFloat(min(1, max(0, (currentTime - line.startTime) / line.duration)))
         }()
-        let totalWidth = wordWidths.reduce(0, +)
-        let overflow = max(0, totalWidth - bounds.width)
+        let overflow = max(0, cachedTotalWidth - bounds.width)
         let startX = overflow > 0
             ? -overflow * lineProgress
-            : (bounds.width - totalWidth) / 2
+            : (bounds.width - cachedTotalWidth) / 2
         let baselineY = (bounds.height - font.lineHeight) / 2
-        let baseAttributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: textColor.withAlphaComponent(0.34)
-        ]
-        let highlightAttributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: highlightColor
-        ]
 
         var cursorX = startX
         for (index, word) in line.words.enumerated() {
@@ -367,7 +376,7 @@ private final class KaraokeLyricUIView: UIView {
             ) ?? 0
             (word.text as NSString).draw(
                 at: CGPoint(x: cursorX, y: baselineY),
-                withAttributes: baseAttributes
+                withAttributes: cachedBaseAttributes
             )
             if wordProgress > 0 {
                 context.saveGState()
@@ -381,7 +390,7 @@ private final class KaraokeLyricUIView: UIView {
                 )
                 (word.text as NSString).draw(
                     at: CGPoint(x: cursorX, y: baselineY),
-                    withAttributes: highlightAttributes
+                    withAttributes: cachedHighlightAttributes
                 )
                 context.restoreGState()
             }

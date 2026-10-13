@@ -23,32 +23,40 @@ private struct LyricsImportModifier: ViewModifier {
 
     private func importLyrics(from url: URL) {
         guard let target else { return }
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed {
-                url.stopAccessingSecurityScopedResource()
+        // Reading and decoding an LRC can take a moment, and this callback runs
+        // on the main actor, so the file work moves off it first.
+        Task {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed {
+                    url.stopAccessingSecurityScopedResource()
+                }
             }
-        }
 
-        do {
-            let data = try Data(contentsOf: url)
-            guard let decoded = TextDecoding.decode(data) else {
-                throw CocoaError(.fileReadInapplicableStringEncoding)
+            do {
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try Data(contentsOf: url, options: .mappedIfSafe)
+                }.value
+                guard let decoded = TextDecoding.decode(data) else {
+                    throw CocoaError(.fileReadInapplicableStringEncoding)
+                }
+                // Imported lyrics always replace whatever the audio file carries.
+                try lyricsService.attachExternalLyrics(decoded, to: target)
+                // Only needed to persist the change; the sort timestamp is not
+                // touched, and the lyrics cache was already invalidated above.
+                library.touch(target)
+                if player.currentSong?.id == target.id {
+                    player.refreshCurrentSong()
+                }
+                library.noticeMessage = "歌词已绑定到《\(target.title)》，将优先于文件内嵌歌词"
+            } catch {
+                library.errorPresentation = AppErrorPresentation(
+                    title: "导入歌词失败",
+                    message: error.localizedDescription
+                )
             }
-            // Imported lyrics always replace whatever the audio file carries.
-            try lyricsService.attachExternalLyrics(decoded, to: target)
-            library.touch(target)
-            if player.currentSong?.id == target.id {
-                player.refreshCurrentSong()
-            }
-            library.noticeMessage = "歌词已绑定到《\(target.title)》，将优先于文件内嵌歌词"
-        } catch {
-            library.errorPresentation = AppErrorPresentation(
-                title: "导入歌词失败",
-                message: error.localizedDescription
-            )
+            _target.wrappedValue = nil
         }
-        _target.wrappedValue = nil
     }
 }
 
