@@ -11,6 +11,7 @@ struct NowPlayingView: View {
     @State private var isScrubbing = false
     @State private var scrubProgress = 0.0
     @State private var activePanel: NowPlayingPanel = .none
+    @State private var showsOffsetEditor = false
     @State private var backgroundImage: UIImage?
     @State private var backgroundTint: UIColor?
 
@@ -81,29 +82,50 @@ struct NowPlayingView: View {
     }
 
     private var compactHeader: some View {
+    private var compactHeader: some View {
         HStack(spacing: Sp.m) {
             compactArtwork
             compactSongDetails
 
             Spacer(minLength: Sp.xs)
 
-            Button {
-                withAnimation(Motion.panel) {
-                    activePanel = .none
+            // Stacked so the two controls share one column instead of the
+            // offset editor drifting over the dismiss button. Both are the same
+            // size and aligned on their trailing edge.
+            VStack(spacing: Sp.xs) {
+                Button {
+                    withAnimation(Motion.panel) {
+                        activePanel = .none
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .frame(width: 34, height: 34)
+                        .background(.ultraThinMaterial, in: Circle())
                 }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(width: 34, height: 34)
-                    .background(.ultraThinMaterial, in: Circle())
+                .buttonStyle(.plain)
+                .minimumHitTarget()
+                .accessibilityLabel("收起当前面板")
+
+                Button {
+                    showsOffsetEditor = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(width: 34, height: 34)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .minimumHitTarget()
+                .accessibilityLabel("调整歌词时间轴")
             }
-            .buttonStyle(.plain)
-            .minimumHitTarget()
-            .accessibilityLabel("收起当前面板")
         }
         .padding(.horizontal, Sp.playerGutter)
-        .padding(.top, Sp.s + CGFloat(settings.playerHeaderYOffset))
-        .padding(.bottom, Sp.s)
+        // Sits below the safe area with room to spare: the lyric list starts
+        // under this row, so pushing it down would push the first line out of
+        // view, and pulling it up would collide with the status bar.
+        .padding(.top, Sp.l + CGFloat(settings.playerHeaderYOffset))
+        .padding(.bottom, Sp.m)
     }
 
     private var standardContent: some View {
@@ -111,9 +133,8 @@ struct NowPlayingView: View {
             VStack(spacing: Sp.xl) {
                 largeArtwork
 
-                // "正在播放" and the queue name read as a caption over the top of
-                // the artwork rather than a header above it, so the cover keeps
-                // the vertical space.
+                // "正在播放" and the queue name read as a caption under the
+                // artwork, so the cover keeps the vertical space.
                 VStack(spacing: 2) {
                     Text("正在播放")
                         .font(.footnote)
@@ -128,17 +149,24 @@ struct NowPlayingView: View {
                 largeSongDetails
             }
             .padding(.horizontal, Sp.playerGutter)
-            .padding(.top, Sp.xxl)
+            // Clears the floating dismiss control so the cover's top-left corner
+            // does not sit underneath it.
+            .padding(.top, Self.coverTopInset)
             .padding(.bottom, Sp.xxl)
         }
         .scrollIndicators(.hidden)
     }
 
+    /// Room above the cover for the floating dismiss control, plus breathing
+    /// space. The control is an overlay, so without this the cover starts at the
+    /// very top of the safe area and its corner collides with the button.
+    private static let coverTopInset: CGFloat = 66
+
     private var expandedPanel: some View {
         Group {
             switch activePanel {
             case .lyrics:
-                LyricsView()
+                LyricsView(showsOffsetEditor: $showsOffsetEditor)
             case .queue:
                 PlaybackQueueContent(showsNowPlayingHeader: false)
             case .none:
@@ -147,7 +175,14 @@ struct NowPlayingView: View {
         }
         .transition(.opacity)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The panel starts under the floating compact header rather than behind
+        // it, so the first lyric line is never hidden. The amount matches the
+        // header's own height plus its bottom padding.
+        .padding(.top, Self.compactHeaderHeight + Sp.m)
     }
+
+    /// Height of the compact header row, used to inset the panel below it.
+    private static let compactHeaderHeight: CGFloat = 54
 
     private var bottomChrome: some View {
         VStack(spacing: CGFloat(settings.playerBottomSpacing)) {
@@ -159,7 +194,6 @@ struct NowPlayingView: View {
         .padding(.top, Sp.l + 2)
         .padding(.bottom, Sp.xxl - Sp.xxs)
     }
-
     private var background: some View {
         GeometryReader { geometry in
             ZStack {
@@ -302,7 +336,9 @@ struct NowPlayingView: View {
     }
 
     private var progressPanel: some View {
-        VStack(spacing: 7) {
+        // Tight spacing between the bar and the readout: Apple Music keeps these
+        // two lines almost touching, and a wide gap reads as a broken group.
+        VStack(spacing: 4) {
             GeometryReader { geometry in
                 let progress = isScrubbing ? scrubProgress : player.progress
                 let trackHeight: CGFloat = isScrubbing ? 12 : 7
@@ -312,17 +348,6 @@ struct NowPlayingView: View {
                     Capsule()
                         .fill(settings.playerTextColor.opacity(0.92))
                         .frame(width: geometry.size.width * progress)
-
-                    // The handle is what makes the progress legible at a glance;
-                    // without it the read end just fades into the track.
-                    Circle()
-                        .fill(settings.playerTextColor)
-                        .frame(
-                            width: isScrubbing ? 16 : 10,
-                            height: isScrubbing ? 16 : 10
-                        )
-                        .offset(x: geometry.size.width * progress - (isScrubbing ? 8 : 5))
-                        .animation(.easeOut(duration: 0.18), value: isScrubbing)
                 }
                 .frame(height: trackHeight)
                 .animation(.easeOut(duration: 0.18), value: isScrubbing)

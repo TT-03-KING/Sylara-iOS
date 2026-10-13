@@ -4,7 +4,11 @@ import UIKit
 struct LyricsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(AudioPlayerService.self) private var player
-    @State private var showsOffsetEditor = false
+
+    /// Set by the player's compact header, which owns the control that opens the
+    /// offset editor. It used to float inside this view and overlapped the
+    /// header's dismiss button.
+    @Binding var showsOffsetEditor: Bool
 
     var body: some View {
         Group {
@@ -107,20 +111,9 @@ struct LyricsView: View {
                 }
             }
         }
-        .overlay(alignment: .topTrailing) {
-            Button {
-                showsOffsetEditor = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 36, height: 36)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 8)
-            .padding(.trailing, 16)
-            .accessibilityLabel("调整歌词时间轴")
-        }
+        // The offset control lives in the player's compact header, next to the
+        // dismiss button. Keeping it here as a floating overlay put it on top of
+        // that button.
         .sheet(isPresented: $showsOffsetEditor) {
             NavigationStack {
                 Form {
