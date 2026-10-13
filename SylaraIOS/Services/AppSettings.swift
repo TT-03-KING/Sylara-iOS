@@ -62,6 +62,17 @@ final class AppSettings {
     var animatedArtworkEnabled: Bool {
         didSet { defaults.set(animatedArtworkEnabled, forKey: Keys.animatedArtworkEnabled) }
     }
+    /// Full-screen lock screen effect from the cover. Only available on iOS 26
+    /// and later; the setting is hidden on older systems.
+    var lockScreenFullScreenEffect: Bool {
+        didSet { defaults.set(lockScreenFullScreenEffect, forKey: Keys.lockScreenFullScreenEffect) }
+    }
+
+    /// True when the device can render the full-screen lock screen effect.
+    var supportsLockScreenFullScreenEffect: Bool {
+        if #available(iOS 26.0, *) { return true }
+        return false
+    }
 
     var tintColor: Color {
         Color(red: 0.92, green: 0.18, blue: 0.28)
@@ -93,6 +104,7 @@ final class AppSettings {
         playerTextWeight = defaults.object(forKey: Keys.playerTextWeight) as? Int ?? 800
         playerHeaderYOffset = defaults.object(forKey: Keys.playerHeaderYOffset) as? Double ?? 0
         animatedArtworkEnabled = defaults.object(forKey: Keys.animatedArtworkEnabled) as? Bool ?? true
+        lockScreenFullScreenEffect = defaults.object(forKey: Keys.lockScreenFullScreenEffect) as? Bool ?? true
     }
 
     func snapshot() -> AppSettingsSnapshot {
@@ -114,7 +126,8 @@ final class AppSettings {
             playerTextColorHex: playerTextColorHex,
             playerTextWeight: playerTextWeight,
             playerHeaderYOffset: playerHeaderYOffset,
-            animatedArtworkEnabled: animatedArtworkEnabled
+            animatedArtworkEnabled: animatedArtworkEnabled,
+            lockScreenFullScreenEffect: lockScreenFullScreenEffect
         )
     }
 
@@ -137,6 +150,7 @@ final class AppSettings {
         playerTextWeight = min(900, max(300, snapshot.playerTextWeight ?? playerTextWeight))
         playerHeaderYOffset = min(80, max(0, snapshot.playerHeaderYOffset ?? playerHeaderYOffset))
         animatedArtworkEnabled = snapshot.animatedArtworkEnabled ?? animatedArtworkEnabled
+        lockScreenFullScreenEffect = snapshot.lockScreenFullScreenEffect ?? lockScreenFullScreenEffect
     }
 
     func setPlayerTextColor(_ color: Color) {
@@ -188,6 +202,9 @@ enum AppAppearance: String, Codable, CaseIterable, Identifiable {
     case system
     case light
     case dark
+    /// Uses the playing song's blurred cover as the app background, tinted at the
+    /// top and bottom with colours sampled from that cover.
+    case followArtwork
 
     var id: String { rawValue }
 
@@ -196,6 +213,7 @@ enum AppAppearance: String, Codable, CaseIterable, Identifiable {
         case .system: return "跟随系统"
         case .light: return "浅色"
         case .dark: return "深色"
+        case .followArtwork: return "跟随封面"
         }
     }
 
@@ -203,7 +221,16 @@ enum AppAppearance: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .system: return nil
         case .light: return .light
-        case .dark: return .dark
+        case .dark, .followArtwork: return .dark
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        case .followArtwork: return "photo.artframe"
         }
     }
 }
@@ -300,4 +327,5 @@ private enum Keys {
     static let playerTextWeight = "sylara.ios.playerTextWeight"
     static let playerHeaderYOffset = "sylara.ios.playerHeaderYOffset"
     static let animatedArtworkEnabled = "sylara.ios.animatedArtworkEnabled"
+    static let lockScreenFullScreenEffect = "sylara.ios.lockScreenFullScreenEffect"
 }

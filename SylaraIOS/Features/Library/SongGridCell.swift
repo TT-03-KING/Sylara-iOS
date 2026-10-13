@@ -122,10 +122,7 @@ struct NowPlayingBarsView: View {
                 Capsule()
                     .fill(.white)
                     .frame(width: 2, height: heights[index])
-                    .scaleEffect(
-                        y: isPlaying ? (phase ? 1 : 0.42) : 0.55,
-                        anchor: .center
-                    )
+                    .scaleEffect(y: barScale(index: index), anchor: .center)
                     .animation(
                         isPlaying
                             ? .easeInOut(duration: 0.5 + Double(index) * 0.12)
@@ -142,5 +139,13 @@ struct NowPlayingBarsView: View {
         .onChange(of: isPlaying) { _, playing in
             phase = playing
         }
+    }
+
+    /// Height of one bar. While playing the bars swing between two levels; while
+    /// paused they hold a single static shape, so a paused row reads as paused
+    /// instead of freezing mid-swing.
+    private func barScale(index: Int) -> CGFloat {
+        guard isPlaying else { return 0.55 }
+        return phase ? 1 : 0.42
     }
 }

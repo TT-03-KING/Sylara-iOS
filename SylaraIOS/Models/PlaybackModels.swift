@@ -12,9 +12,23 @@ enum PlaybackMode: String, Codable, CaseIterable, Identifiable {
         case .sequential:
             return "顺序播放"
         case .trueRandom:
-            return "随机播放"
+            return "真随机"
         case .stableRandom:
             return "固定随机"
+        }
+    }
+
+    /// One line explaining what the mode actually does. "随机" and "固定随机"
+    /// were indistinguishable in the settings list, which is why they needed a
+    /// description rather than a shorter name.
+    var detail: String {
+        switch self {
+        case .sequential:
+            return "按队列顺序一首一首播放"
+        case .trueRandom:
+            return "每次切歌都重新随机整个队列"
+        case .stableRandom:
+            return "随机一次后队列固定，切歌不再改变顺序"
         }
     }
 

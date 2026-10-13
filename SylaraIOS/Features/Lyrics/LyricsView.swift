@@ -302,6 +302,8 @@ private final class KaraokeLyricUIView: UIView {
     private var cachedBaseAttributes: [NSAttributedString.Key: Any] = [:]
     private var cachedHighlightAttributes: [NSAttributedString.Key: Any] = [:]
     private var cachedTotalWidth: CGFloat = 0
+    /// The dimmed layer, drawn once per configured line and blitted afterwards.
+    private var cachedBaseImage: UIImage?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -342,6 +344,7 @@ private final class KaraokeLyricUIView: UIView {
             .foregroundColor: highlightColor
         ]
         cachedTotalWidth = wordWidths.reduce(0, +)
+        cachedBaseImage = nil
         // Only drive the animation while there is something to animate.
         player.isPlaying ? startDisplayLink() : stopDisplayLink()
         setNeedsDisplay()
@@ -355,6 +358,9 @@ private final class KaraokeLyricUIView: UIView {
     private func startDisplayLink() {
         guard displayLink == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(step(_:)))
+        // `.common` runs the link during scroll and other tracking, which is
+        // what keeps the highlight in step with the audio instead of lagging a
+        // frame behind while the user interacts.
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -384,6 +390,16 @@ private final class KaraokeLyricUIView: UIView {
             : (bounds.width - cachedTotalWidth) / 2
         let baselineY = (bounds.height - font.lineHeight) / 2
 
+        // The dimmed text never changes, so it is drawn once into an image and
+        // blitted. Redrawing every word's base glyph on each frame was most of
+        // the per-frame cost.
+        if cachedBaseImage == nil {
+            cachedBaseImage = renderBaseLayer(startX: startX, baselineY: baselineY)
+        }
+        if let cachedBaseImage {
+            cachedBaseImage.draw(in: bounds)
+        }
+
         var cursorX = startX
         for (index, word) in line.words.enumerated() {
             let width = wordWidths[index]
@@ -392,10 +408,6 @@ private final class KaraokeLyricUIView: UIView {
                 word: word,
                 at: currentTime
             ) ?? 0
-            (word.text as NSString).draw(
-                at: CGPoint(x: cursorX, y: baselineY),
-                withAttributes: cachedBaseAttributes
-            )
             if wordProgress > 0 {
                 context.saveGState()
                 context.clip(
@@ -413,6 +425,25 @@ private final class KaraokeLyricUIView: UIView {
                 context.restoreGState()
             }
             cursorX += width
+        }
+    }
+
+    /// Draws the dimmed text once into an image that later frames can blit.
+    private func renderBaseLayer(startX: CGFloat, baselineY: CGFloat) -> UIImage? {
+        guard let line else { return nil }
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 0
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
+        return renderer.image { _ in
+            var cursorX = startX
+            for (index, word) in line.words.enumerated() {
+                (word.text as NSString).draw(
+                    at: CGPoint(x: cursorX, y: baselineY),
+                    withAttributes: cachedBaseAttributes
+                )
+                cursorX += wordWidths[index]
+            }
         }
     }
 }

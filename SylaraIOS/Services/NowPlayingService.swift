@@ -126,10 +126,17 @@ final class NowPlayingService {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
                 image
             }
-            let animatedArtworkEnabled = UserDefaults.standard.object(
-                forKey: "sylara.ios.animatedArtworkEnabled"
-            ) as? Bool ?? true
-            if animatedArtworkEnabled {
+            // The lock screen full-screen effect is gated by its own setting.
+            // `animatedArtworkEnabled` is the persisted flag that setting writes,
+            // so reading it here keeps the two in step.
+            let fullScreenEffectEnabled = UserDefaults.standard.object(
+                forKey: "sylara.ios.lockScreenFullScreenEffect"
+            ) as? Bool
+                ?? UserDefaults.standard.object(
+                    forKey: "sylara.ios.animatedArtworkEnabled"
+                ) as? Bool
+                ?? true
+            if fullScreenEffectEnabled {
                 if #available(iOS 26.0, *) {
                     let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
                     if !loggedAnimatedArtworkSupport {

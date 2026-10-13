@@ -71,11 +71,26 @@ struct SettingsView: View {
         return Section("外观") {
             Picker("主题", selection: $settings.appearance) {
                 ForEach(AppAppearance.allCases) { appearance in
-                    Text(appearance.title).tag(appearance)
+                    Label(appearance.title, systemImage: appearance.icon).tag(appearance)
                 }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.inline)
 
+            if settings.appearance == .followArtwork {
+                Text("以当前播放歌曲的模糊封面作为背景，上下用封面取色衔接。")
+                    .font(Ty.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if settings.supportsLockScreenFullScreenEffect {
+                Toggle("锁屏全屏特效", isOn: $settings.lockScreenFullScreenEffect)
+                    .onChange(of: settings.lockScreenFullScreenEffect) { _, _ in
+                        player.refreshNowPlaying()
+                    }
+                Text("需要 iOS 26 或更高版本。用当前封面作为锁屏全屏背景。")
+                    .font(Ty.caption)
+                    .foregroundStyle(.secondary)
+            }
             Picker("封面密度", selection: $settings.gridDensity) {
                 ForEach(GridDensity.allCases) { density in
                     Text(density.title).tag(density)
@@ -107,10 +122,21 @@ struct SettingsView: View {
                 player.playbackMode = newValue
             }
 
-            Toggle("锁屏动态封面", isOn: $settings.animatedArtworkEnabled)
-                .onChange(of: settings.animatedArtworkEnabled) { _, _ in
-                    player.refreshNowPlaying()
-                }
+            // The three modes were indistinguishable by name alone, so each one
+            // carries a one-line explanation.
+            Text(settings.defaultPlaybackMode.detail)
+                .font(Ty.caption)
+                .foregroundStyle(.secondary)
+
+            Toggle(
+                "单曲循环",
+                isOn: Binding(
+                    get: { player.repeatMode == .one },
+                    set: { enabled in
+                        player.repeatMode = enabled ? .one : .off
+                    }
+                )
+            )
 
             LabeledContent("当前队列") {
                 Text(player.queueTitle)
@@ -286,12 +312,6 @@ struct SettingsView: View {
         @Bindable var settings = model
 
         return Section("播放器布局") {
-            layoutSlider(
-                title: "播放页顶部下移",
-                value: $settings.playerHeaderYOffset,
-                range: 0...80,
-                suffix: "pt"
-            )
             layoutSlider(
                 title: "底部区域间距",
                 value: $settings.playerBottomSpacing,

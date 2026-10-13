@@ -47,6 +47,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var playerTextWeight: Int?
     var playerHeaderYOffset: Double?
     var animatedArtworkEnabled: Bool?
+    var lockScreenFullScreenEffect: Bool?
 
     init(
         appearance: String,
@@ -66,7 +67,8 @@ struct AppSettingsSnapshot: Codable, Equatable {
         playerTextColorHex: String?,
         playerTextWeight: Int?,
         playerHeaderYOffset: Double?,
-        animatedArtworkEnabled: Bool?
+        animatedArtworkEnabled: Bool?,
+        lockScreenFullScreenEffect: Bool?
     ) {
         self.appearance = appearance
         self.launchAnimationDuration = launchAnimationDuration
@@ -86,6 +88,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         self.playerTextWeight = playerTextWeight
         self.playerHeaderYOffset = playerHeaderYOffset
         self.animatedArtworkEnabled = animatedArtworkEnabled
+        self.lockScreenFullScreenEffect = lockScreenFullScreenEffect
     }
 
     init(from decoder: Decoder) throws {
@@ -108,6 +111,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         playerTextWeight = try container.decodeIfPresent(Int.self, forKey: .playerTextWeight)
         playerHeaderYOffset = try container.decodeIfPresent(Double.self, forKey: .playerHeaderYOffset)
         animatedArtworkEnabled = try container.decodeIfPresent(Bool.self, forKey: .animatedArtworkEnabled)
+        lockScreenFullScreenEffect = try container.decodeIfPresent(Bool.self, forKey: .lockScreenFullScreenEffect)
     }
 }
 

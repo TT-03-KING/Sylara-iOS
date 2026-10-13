@@ -32,6 +32,12 @@ struct NowPlayingView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // The two branches are different view trees, so an opacity
+                // transition composites the outgoing one for a frame and shows a
+                // ghost of the previous panel. Replacing it outright removes
+                // that artefact.
+                .transition(.identity)
+                .id(activePanel)
 
                 bottomChrome
             }
@@ -172,17 +178,16 @@ struct NowPlayingView: View {
                 EmptyView()
             }
         }
-        .transition(.opacity)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // The panel starts under the floating compact header rather than behind
-        // it, so the first lyric line is never hidden. The amount matches the
-        // header's own height plus its bottom padding.
+        // it, so the first lyric line is never hidden.
         .padding(.top, Self.compactHeaderHeight + Sp.m)
     }
 
-    /// Height of the compact header row, used to inset the panel below it.
-    private static let compactHeaderHeight: CGFloat = 54
-
+    /// Height of the compact header row, used to inset the panels below it.
+    /// Shared with `PlaybackQueueContent` so both panels clear the header by the
+    /// same amount.
+    static let compactHeaderHeight: CGFloat = 54
     private var bottomChrome: some View {
         VStack(spacing: CGFloat(settings.playerBottomSpacing)) {
             progressPanel

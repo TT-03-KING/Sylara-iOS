@@ -7,9 +7,15 @@ struct RootView: View {
     @Environment(AudioPlayerService.self) private var player
     @AppStorage("sylara.ios.selectedTab") private var selectedTab: AppTab = .library
     @State private var showsNowPlaying = false
+    @State private var artworkBackground: UIImage?
 
     var body: some View {
         ZStack {
+            if settings.appearance == .followArtwork {
+                artworkBackdrop
+                    .ignoresSafeArea()
+            }
+
             TabView(selection: $selectedTab) {
                 NavigationStack {
                     LibraryView()
@@ -94,6 +100,59 @@ struct RootView: View {
                 player.refreshPlaybackState()
             }
         }
+        .task(id: followArtworkKey) {
+            await loadArtworkBackdrop()
+        }
+    }
+
+    /// The song whose cover drives the backdrop, or nil when the setting is off.
+    private var followArtworkKey: String? {
+        guard settings.appearance == .followArtwork,
+              let song = player.currentSong else {
+            return nil
+        }
+        return song.id.uuidString
+    }
+
+    /// The playing song's cover, blurred and sampled, as the app background.
+    @ViewBuilder
+    private var artworkBackdrop: some View {
+        Group {
+            if let artworkBackground {
+                Image(uiImage: artworkBackground)
+                    .resizable()
+                    .scaledToFill()
+                    .overlay {
+                        // Keeps text legible over an arbitrary cover without
+                        // flattening it into a single dark slab.
+                        LinearGradient(
+                            colors: [
+                                .black.opacity(0.30),
+                                .black.opacity(0.52),
+                                .black.opacity(0.34)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+            } else {
+                Color.black
+            }
+        }
+    }
+
+    private func loadArtworkBackdrop() async {
+        guard settings.appearance == .followArtwork else {
+            artworkBackground = nil
+            return
+        }
+        guard let song = player.currentSong else {
+            artworkBackground = nil
+            return
+        }
+        let image = await ArtworkImageCache.shared.blurredImageAsync(for: song, maxSide: 480)
+        guard !Task.isCancelled else { return }
+        artworkBackground = image
     }
 
     private var errorBinding: Binding<AppErrorPresentation?> {
