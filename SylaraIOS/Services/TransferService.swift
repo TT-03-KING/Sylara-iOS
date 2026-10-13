@@ -41,16 +41,74 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var artworkCornerRadius: Double
     var gridDensity: String
     var librarySort: String
-    var playerControlSize: Double?
-    var playerActionSpacing: Double?
     var playerBottomSpacing: Double?
     var miniPlayerHorizontalInset: Double?
     var playerTextColorHex: String?
     var playerTextWeight: Int?
     var playerHeaderYOffset: Double?
-    var lyricsTopPadding: Double?
-    var lyricsBottomPadding: Double?
     var animatedArtworkEnabled: Bool?
+
+    init(
+        appearance: String,
+        launchAnimationDuration: Double,
+        showLaunchProgress: Bool,
+        defaultPlaybackMode: String,
+        lyricsFontSize: Double,
+        lyricsFontWeight: Int,
+        translationFontSize: Double,
+        translationFontWeight: Int,
+        showTranslation: Bool,
+        artworkCornerRadius: Double,
+        gridDensity: String,
+        librarySort: String,
+        playerBottomSpacing: Double?,
+        miniPlayerHorizontalInset: Double?,
+        playerTextColorHex: String?,
+        playerTextWeight: Int?,
+        playerHeaderYOffset: Double?,
+        animatedArtworkEnabled: Bool?
+    ) {
+        self.appearance = appearance
+        self.launchAnimationDuration = launchAnimationDuration
+        self.showLaunchProgress = showLaunchProgress
+        self.defaultPlaybackMode = defaultPlaybackMode
+        self.lyricsFontSize = lyricsFontSize
+        self.lyricsFontWeight = lyricsFontWeight
+        self.translationFontSize = translationFontSize
+        self.translationFontWeight = translationFontWeight
+        self.showTranslation = showTranslation
+        self.artworkCornerRadius = artworkCornerRadius
+        self.gridDensity = gridDensity
+        self.librarySort = librarySort
+        self.playerBottomSpacing = playerBottomSpacing
+        self.miniPlayerHorizontalInset = miniPlayerHorizontalInset
+        self.playerTextColorHex = playerTextColorHex
+        self.playerTextWeight = playerTextWeight
+        self.playerHeaderYOffset = playerHeaderYOffset
+        self.animatedArtworkEnabled = animatedArtworkEnabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        appearance = try container.decode(String.self, forKey: .appearance)
+        launchAnimationDuration = try container.decode(Double.self, forKey: .launchAnimationDuration)
+        showLaunchProgress = try container.decode(Bool.self, forKey: .showLaunchProgress)
+        defaultPlaybackMode = try container.decode(String.self, forKey: .defaultPlaybackMode)
+        lyricsFontSize = try container.decode(Double.self, forKey: .lyricsFontSize)
+        lyricsFontWeight = try container.decode(Int.self, forKey: .lyricsFontWeight)
+        translationFontSize = try container.decode(Double.self, forKey: .translationFontSize)
+        translationFontWeight = try container.decode(Int.self, forKey: .translationFontWeight)
+        showTranslation = try container.decode(Bool.self, forKey: .showTranslation)
+        artworkCornerRadius = try container.decode(Double.self, forKey: .artworkCornerRadius)
+        gridDensity = try container.decode(String.self, forKey: .gridDensity)
+        librarySort = try container.decode(String.self, forKey: .librarySort)
+        playerBottomSpacing = try container.decodeIfPresent(Double.self, forKey: .playerBottomSpacing)
+        miniPlayerHorizontalInset = try container.decodeIfPresent(Double.self, forKey: .miniPlayerHorizontalInset)
+        playerTextColorHex = try container.decodeIfPresent(String.self, forKey: .playerTextColorHex)
+        playerTextWeight = try container.decodeIfPresent(Int.self, forKey: .playerTextWeight)
+        playerHeaderYOffset = try container.decodeIfPresent(Double.self, forKey: .playerHeaderYOffset)
+        animatedArtworkEnabled = try container.decodeIfPresent(Bool.self, forKey: .animatedArtworkEnabled)
+    }
 }
 
 struct SettingsTransferEnvelope: Codable {

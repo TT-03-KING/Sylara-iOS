@@ -183,7 +183,7 @@ final class ArtworkImageCache {
 
         return UIColor(
             hue: hue,
-            saturation: min(1, max(0.52, saturation * 1.7)),
+            saturation: min(1, max(0.42, saturation * 1.7)),
             brightness: min(0.72, max(0.34, brightness * 0.92)),
             alpha: 1
         )

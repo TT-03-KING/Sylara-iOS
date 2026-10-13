@@ -51,6 +51,10 @@ struct NowPlayingView: View {
         }
     }
 
+    /// Apple Music keeps the chrome out of the cover's way: a single dismiss
+    /// affordance at the top, and the "now playing / queue" line sits just under
+    /// the artwork instead of taking a whole header row above it. That is what
+    /// lets the cover fill more of the screen.
     private var standardHeader: some View {
         HStack {
             Button {
@@ -65,24 +69,7 @@ struct NowPlayingView: View {
             .accessibilityLabel("收起播放界面")
 
             Spacer()
-
-            VStack(spacing: 2) {
-                Text("正在播放")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(settings.playerTextColor.opacity(0.72))
-                Text(player.queueTitle)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(settings.playerTextColor)
-                    .lineLimit(1)
-            }
-
-            Spacer()
-
-            Color.clear
-                .frame(width: 42, height: 42)
         }
-        // Both headers share this top inset, so switching panels does not jump
-        // the whole layout by more than 40pt.
         .padding(.horizontal, Sp.playerGutter)
         .padding(.top, 16 + CGFloat(settings.playerHeaderYOffset))
     }
@@ -115,13 +102,28 @@ struct NowPlayingView: View {
 
     private var standardContent: some View {
         ScrollView {
-            VStack(spacing: Sp.xxl + Sp.xs) {
+            VStack(spacing: Sp.xl) {
                 largeArtwork
+
+                // "正在播放" and the queue name read as a caption over the top of
+                // the artwork rather than a header above it, so the cover keeps
+                // the vertical space.
+                VStack(spacing: 2) {
+                    Text("正在播放")
+                        .font(.footnote)
+                        .foregroundStyle(settings.playerTextColor.opacity(0.62))
+                    Text(player.queueTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(settings.playerTextColor)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+
                 largeSongDetails
             }
             .padding(.horizontal, Sp.playerGutter)
-            .padding(.top, Sp.xxxl)
-            .padding(.bottom, Sp.xxl + Sp.xs)
+            .padding(.top, Sp.xxl)
+            .padding(.bottom, Sp.xxl)
         }
         .scrollIndicators(.hidden)
     }
@@ -167,18 +169,17 @@ struct NowPlayingView: View {
                             .frame(width: geometry.size.width, height: geometry.size.height)
                             .opacity(0.96)
                             .clipped()
-                            // One flat scrim over the artwork instead of a
-                            // second full-screen colour layer plus the gradient,
-                            // which stacked up to more than 75% dark at the
-                            // bottom and flattened the text contrast.
-                            .overlay(Color.black.opacity(0.18))
+                            // One light scrim so text stays legible, instead of a
+                            // heavy one plus a gradient that stacked past 75% dark
+                            // at the bottom.
+                            .overlay(Color.black.opacity(0.10))
                     }
 
                     LinearGradient(
                         colors: [
                             Color.clear,
-                            Color(uiColor: baseColor).opacity(0.15),
-                            Color(uiColor: baseColor).opacity(0.62)
+                            Color(uiColor: baseColor).opacity(0.06),
+                            Color(uiColor: baseColor).opacity(0.22)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -216,9 +217,12 @@ struct NowPlayingView: View {
             symbolScale: 0.20,
             maxSide: 900
         )
-        .frame(maxWidth: 352)
+        // The cover is the subject of this screen, so it takes the width and
+        // carries a shadow that separates it from the tinted background.
+        .frame(maxWidth: 380)
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: Rd.artworkLarge, style: .continuous))
+        .shadow(color: .black.opacity(0.42), radius: 32, y: 16)
         .transition(.opacity)
         .onTapGesture {
             togglePanel(.lyrics)
@@ -248,10 +252,7 @@ struct NowPlayingView: View {
                     .foregroundStyle(settings.playerTextColor)
                     .lineLimit(2)
                 Text(player.currentSong?.displayArtist ?? "Sylara")
-                    .font(.system(
-                        size: 15,
-                        weight: settings.fontWeight(max(300, settings.playerTextWeight - 200))
-                    ))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(settings.playerTextColor.opacity(0.74))
                     .lineLimit(1)
             }
@@ -261,12 +262,17 @@ struct NowPlayingView: View {
                 player.toggleCurrentFavorite()
             } label: {
                 Image(systemName: player.currentSong?.isFavorite == true ? "star.fill" : "star")
-                    .font(.system(size: 23, weight: .semibold))
-                    .foregroundStyle(player.currentSong?.isFavorite == true ? Color.yellow : Color.primary)
-                    .frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(player.currentSong?.isFavorite == true ? Color.yellow : settings.playerTextColor)
+                    // A hairline ring instead of a filled disc: it keeps the
+                    // button present without competing with the artwork.
+                    .frame(width: 36, height: 36)
+                    .background(
+                        Circle().stroke(settings.playerTextColor.opacity(0.22), lineWidth: 1)
+                    )
             }
             .buttonStyle(.plain)
+            .minimumHitTarget()
             .accessibilityLabel(player.currentSong?.isFavorite == true ? "取消星标" : "添加星标")
         }
     }
@@ -281,10 +287,7 @@ struct NowPlayingView: View {
                 .foregroundStyle(settings.playerTextColor)
                 .lineLimit(1)
             Text(player.currentSong?.displayArtist ?? "Sylara")
-                .font(.system(
-                    size: 12,
-                    weight: settings.fontWeight(max(300, settings.playerTextWeight - 200))
-                ))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(settings.playerTextColor.opacity(0.74))
                 .lineLimit(1)
         }
@@ -294,19 +297,30 @@ struct NowPlayingView: View {
         VStack(spacing: 7) {
             GeometryReader { geometry in
                 let progress = isScrubbing ? scrubProgress : player.progress
+                let trackHeight: CGFloat = isScrubbing ? 12 : 7
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color.secondary.opacity(0.30))
+                        .fill(settings.playerTextColor.opacity(0.24))
                     Capsule()
-                        .fill(Color.white.opacity(0.92))
+                        .fill(settings.playerTextColor.opacity(0.92))
                         .frame(width: geometry.size.width * progress)
+
+                    // The handle is what makes the progress legible at a glance;
+                    // without it the read end just fades into the track.
+                    Circle()
+                        .fill(settings.playerTextColor)
+                        .frame(
+                            width: isScrubbing ? 16 : 10,
+                            height: isScrubbing ? 16 : 10
+                        )
+                        .offset(x: geometry.size.width * progress - (isScrubbing ? 8 : 5))
+                        .animation(.easeOut(duration: 0.18), value: isScrubbing)
                 }
-                .frame(height: 9)
-                .scaleEffect(y: isScrubbing ? 1.6 : 1, anchor: .center)
+                .frame(height: trackHeight)
                 .animation(.easeOut(duration: 0.18), value: isScrubbing)
                 // The gesture is attached to a full-height container rather than
-                // the 9pt bar: dragging a 9pt target is fiddly, and the bar sits
-                // directly under a vertical scroll view.
+                // the bar itself: dragging a 7pt target is fiddly, and the bar
+                // sits directly under a vertical scroll view.
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -325,40 +339,38 @@ struct NowPlayingView: View {
 
             HStack {
                 Text(timeText(isScrubbing ? scrubProgress * player.duration : player.currentTime))
+                    .font(.system(size: isScrubbing ? 17 : 14, weight: .semibold).monospacedDigit())
                 Spacer()
                 Text(remainingTimeText(
                     isScrubbing ? scrubProgress * player.duration : player.currentTime,
                     duration: player.duration
                 ))
+                .font(.system(size: isScrubbing ? 17 : 14, weight: .semibold).monospacedDigit())
             }
-            .font(Ty.numeric)
             .foregroundStyle(settings.playerTextColor.opacity(0.72))
         }
     }
 
     private var playbackControls: some View {
-        HStack(spacing: max(34, CGFloat(settings.playerControlSize) - 14)) {
+        HStack(spacing: 44) {
             Button {
                 player.previous()
             } label: {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(settings.playerTextColor)
                     .frame(width: 54, height: 54)
             }
 
             Button {
                 player.togglePlayPause()
             } label: {
+                // No container behind the glyph: the three controls read as one
+                // group of equal weight, the way Apple Music draws them.
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 32, weight: .bold))
-                    .frame(width: 76, height: 76)
-                    .foregroundStyle(.black)
-                    .background(.white, in: Circle())
-                    .overlay {
-                        Circle()
-                            .stroke(.black.opacity(0.08), lineWidth: 0.8)
-                    }
-                    .shadow(color: .black.opacity(0.24), radius: 18, y: 10)
+                    .foregroundStyle(settings.playerTextColor)
+                    .frame(width: 54, height: 54)
                     .contentTransition(.symbolEffect(.replace.downUp))
                     .animation(Motion.panel, value: player.isPlaying)
             }
@@ -368,6 +380,7 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(settings.playerTextColor)
                     .frame(width: 54, height: 54)
             }
         }
@@ -375,26 +388,27 @@ struct NowPlayingView: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: CGFloat(settings.playerActionSpacing)) {
+        HStack(spacing: Sp.xxl) {
             NowPlayingActionButton(
                 systemImage: "quote.bubble",
                 accessibilityLabel: "歌词",
-                isActive: activePanel == .lyrics,
-                size: CGFloat(settings.playerControlSize)
+                isActive: activePanel == .lyrics
             ) {
                 togglePanel(.lyrics)
             }
 
-            RoutePickerButton(size: CGFloat(settings.playerControlSize))
+            RoutePickerButton()
 
             NowPlayingActionButton(
                 systemImage: "list.bullet",
                 accessibilityLabel: "播放队列",
-                isActive: activePanel == .queue,
-                size: CGFloat(settings.playerControlSize)
+                isActive: activePanel == .queue
             ) {
                 togglePanel(.queue)
             }
+        }
+        .frame(maxWidth: .infinity)
+    }
         }
         .frame(maxWidth: .infinity)
     }
@@ -428,26 +442,35 @@ struct NowPlayingView: View {
 }
 
 private struct NowPlayingActionButton: View {
+    @Environment(AppSettings.self) private var settings
+
     let systemImage: String
     let accessibilityLabel: String
     let isActive: Bool
-    let size: CGFloat
     let action: () -> Void
+
+    /// Fixed glyph size. The tap area stays at the minimum comfortable size, but
+    /// the visual weight matches the transport controls rather than a big slab.
+    private static let glyphSize: CGFloat = 26
+    private static let frameSide: CGFloat = Hit.minimum
 
     var body: some View {
         let backgroundStyle = isActive
-            ? AnyShapeStyle(Color.white.opacity(0.16))
+            ? AnyShapeStyle(settings.playerTextColor.opacity(0.16))
             : AnyShapeStyle(Color.clear)
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: max(21, size * 0.30), weight: .semibold))
-                .frame(width: size, height: size)
-                .foregroundStyle(Color.white)
+                .font(.system(size: Self.glyphSize, weight: .semibold))
+                .foregroundStyle(settings.playerTextColor)
+                .frame(width: Self.frameSide, height: Self.frameSide)
                 .background(backgroundStyle, in: Circle())
-            .overlay {
-                Circle()
-                    .stroke(isActive ? Color.white.opacity(0.18) : Color.clear, lineWidth: 0.7)
-            }
+                .overlay {
+                    Circle()
+                        .stroke(
+                            isActive ? settings.playerTextColor.opacity(0.18) : Color.clear,
+                            lineWidth: 0.7
+                        )
+                }
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity)
@@ -456,7 +479,7 @@ private struct NowPlayingActionButton: View {
 }
 
 private struct RoutePickerButton: View {
-    let size: CGFloat
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
         // The real picker fills the whole slot so the tap area matches the other
@@ -465,12 +488,15 @@ private struct RoutePickerButton: View {
         // is why hiding the picker behind a fake icon never worked.)
         ZStack {
             RoutePickerRepresentable()
-                .frame(width: size, height: size)
+                .frame(width: NowPlayingActionButton.frameSide, height: NowPlayingActionButton.frameSide)
 
             Image(systemName: "airplayaudio")
-                .font(.system(size: max(21, size * 0.30), weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: size, height: size)
+                .font(.system(
+                    size: NowPlayingActionButton.glyphSize,
+                    weight: .semibold
+                ))
+                .foregroundStyle(settings.playerTextColor)
+                .frame(width: NowPlayingActionButton.frameSide, height: NowPlayingActionButton.frameSide)
                 .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity)

@@ -35,12 +35,15 @@ struct LyricsView: View {
                 }
             } else {
                 GeometryReader { geometry in
-                    let topPadding = CGFloat(settings.lyricsTopPadding)
-                    let bottomPadding = CGFloat(settings.lyricsBottomPadding)
-                    let visibleHeight = max(
-                        120,
-                        geometry.size.height - topPadding - bottomPadding
+                    // The visible band is deliberately narrow: about five to six
+                    // lines of lyrics at a time. A taller band makes the current
+                    // line feel lost, and the lines above and below must never be
+                    // clipped by the safe area or the player chrome.
+                    let visibleHeight = Self.visibleBandHeight(
+                        in: geometry.size.height,
+                        lineHeight: Self.lineHeight(fontSize: settings.lyricsFontSize)
                     )
+
                     ScrollViewReader { proxy in
                         ScrollView(.vertical) {
                             LazyVStack(spacing: 18) {
@@ -58,6 +61,11 @@ struct LyricsView: View {
                                 }
                             }
                             .padding(.horizontal, 20)
+                            // Half a band of padding on both ends. Combined with
+                            // the `.center` anchor, this keeps the first and last
+                            // lines reachable and fully visible instead of
+                            // stopping short against the edge.
+                            .padding(.vertical, visibleHeight / 2)
                         }
                         .scrollIndicators(.hidden)
                         .onChange(of: player.currentLyricIndex) { _, index in
@@ -86,11 +94,13 @@ struct LyricsView: View {
                         }
                     }
                     .frame(width: geometry.size.width, height: visibleHeight)
-                    .padding(.top, topPadding)
+                    // Centre the band in whatever space the player gives it, so
+                    // the lyrics sit in the optical middle rather than hugging
+                    // the bottom chrome.
                     .frame(
                         width: geometry.size.width,
                         height: geometry.size.height,
-                        alignment: .top
+                        alignment: .center
                     )
                 }
             }
@@ -154,6 +164,28 @@ struct LyricsView: View {
             }
         }
     }
+
+    /// Height of the lyric band.
+    /// Height of the lyric band.
+    ///
+    /// Targets four lyric rows — roughly five to six lines once the
+    /// translations are counted, which is what "a few lines" looks like on
+    /// screen. Fewer makes the current line feel lost; more turns the panel into
+    /// a wall of text. The band never exceeds the space offered, so it cannot
+    /// push the player chrome off screen.
+    static func visibleBandHeight(in availableHeight: CGFloat, lineHeight: CGFloat) -> CGFloat {
+        let rowHeight = lineHeight
+        let rowSpacing = rowHeight * 0.64
+        let targetRows = 4.0
+        let target = rowHeight * targetRows + rowSpacing * (targetRows - 1)
+        let minimum = rowHeight * 2 + rowSpacing
+        return min(max(minimum, target), max(minimum, availableHeight))
+    }
+
+    /// Height of one lyric row (original line, plus its translation when present).
+    static func lineHeight(fontSize: Double) -> CGFloat {
+        max(34, fontSize * 1.42)
+    }
 }
 
 private struct LyricLineView: View {
@@ -198,7 +230,7 @@ private struct LyricLineView: View {
                 textColor: settings.playerTextColor,
                 highlightColor: settings.playerTextColor
             )
-            .frame(height: max(34, settings.lyricsFontSize * 1.35))
+            .frame(height: LyricsView.lineHeight(fontSize: settings.lyricsFontSize))
         } else {
             Text(line.text)
                 .font(.system(

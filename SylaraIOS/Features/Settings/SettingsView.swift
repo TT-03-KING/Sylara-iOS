@@ -177,25 +177,6 @@ struct SettingsView: View {
                 selection: settings.translationFontWeight,
                 apply: { settings.translationFontWeight = $0 }
             )
-
-            layoutSlider(
-                title: "歌词页顶部下移",
-                value: $settings.playerHeaderYOffset,
-                range: 0...80,
-                suffix: "pt"
-            )
-            layoutSlider(
-                title: "歌词上留白",
-                value: $settings.lyricsTopPadding,
-                range: 0...180,
-                suffix: "pt"
-            )
-            layoutSlider(
-                title: "歌词下留白",
-                value: $settings.lyricsBottomPadding,
-                range: 0...180,
-                suffix: "pt"
-            )
         }
     }
 
@@ -306,15 +287,9 @@ struct SettingsView: View {
 
         return Section("播放器布局") {
             layoutSlider(
-                title: "控制按钮大小",
-                value: $settings.playerControlSize,
-                range: 52...76,
-                suffix: "pt"
-            )
-            layoutSlider(
-                title: "底部按钮间距",
-                value: $settings.playerActionSpacing,
-                range: 14...40,
+                title: "播放页顶部下移",
+                value: $settings.playerHeaderYOffset,
+                range: 0...80,
                 suffix: "pt"
             )
             layoutSlider(

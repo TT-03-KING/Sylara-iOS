@@ -42,12 +42,6 @@ final class AppSettings {
     var librarySort: LibrarySort {
         didSet { defaults.set(librarySort.rawValue, forKey: Keys.librarySort) }
     }
-    var playerControlSize: Double {
-        didSet { defaults.set(playerControlSize, forKey: Keys.playerControlSize) }
-    }
-    var playerActionSpacing: Double {
-        didSet { defaults.set(playerActionSpacing, forKey: Keys.playerActionSpacing) }
-    }
     var playerBottomSpacing: Double {
         didSet { defaults.set(playerBottomSpacing, forKey: Keys.playerBottomSpacing) }
     }
@@ -60,14 +54,10 @@ final class AppSettings {
     var playerTextWeight: Int {
         didSet { defaults.set(playerTextWeight, forKey: Keys.playerTextWeight) }
     }
+    /// Vertical inset under the dismiss control. Kept adjustable because the
+    /// top of the player sits right under the status bar on some devices.
     var playerHeaderYOffset: Double {
         didSet { defaults.set(playerHeaderYOffset, forKey: Keys.playerHeaderYOffset) }
-    }
-    var lyricsTopPadding: Double {
-        didSet { defaults.set(lyricsTopPadding, forKey: Keys.lyricsTopPadding) }
-    }
-    var lyricsBottomPadding: Double {
-        didSet { defaults.set(lyricsBottomPadding, forKey: Keys.lyricsBottomPadding) }
     }
     var animatedArtworkEnabled: Bool {
         didSet { defaults.set(animatedArtworkEnabled, forKey: Keys.animatedArtworkEnabled) }
@@ -97,15 +87,11 @@ final class AppSettings {
         artworkCornerRadius = defaults.object(forKey: Keys.artworkCornerRadius) as? Double ?? 10
         gridDensity = GridDensity(rawValue: defaults.string(forKey: Keys.gridDensity) ?? "") ?? .compact
         librarySort = Self.storedLibrarySort(defaults.string(forKey: Keys.librarySort))
-        playerControlSize = defaults.object(forKey: Keys.playerControlSize) as? Double ?? 75
-        playerActionSpacing = defaults.object(forKey: Keys.playerActionSpacing) as? Double ?? 28
         playerBottomSpacing = defaults.object(forKey: Keys.playerBottomSpacing) as? Double ?? 26
         miniPlayerHorizontalInset = defaults.object(forKey: Keys.miniPlayerHorizontalInset) as? Double ?? 14
         playerTextColorHex = defaults.string(forKey: Keys.playerTextColorHex) ?? "#FFFFFF"
         playerTextWeight = defaults.object(forKey: Keys.playerTextWeight) as? Int ?? 800
         playerHeaderYOffset = defaults.object(forKey: Keys.playerHeaderYOffset) as? Double ?? 33
-        lyricsTopPadding = defaults.object(forKey: Keys.lyricsTopPadding) as? Double ?? 70
-        lyricsBottomPadding = defaults.object(forKey: Keys.lyricsBottomPadding) as? Double ?? 64
         animatedArtworkEnabled = defaults.object(forKey: Keys.animatedArtworkEnabled) as? Bool ?? true
     }
 
@@ -123,15 +109,11 @@ final class AppSettings {
             artworkCornerRadius: artworkCornerRadius,
             gridDensity: gridDensity.rawValue,
             librarySort: librarySort.rawValue,
-            playerControlSize: playerControlSize,
-            playerActionSpacing: playerActionSpacing,
             playerBottomSpacing: playerBottomSpacing,
             miniPlayerHorizontalInset: miniPlayerHorizontalInset,
             playerTextColorHex: playerTextColorHex,
             playerTextWeight: playerTextWeight,
             playerHeaderYOffset: playerHeaderYOffset,
-            lyricsTopPadding: lyricsTopPadding,
-            lyricsBottomPadding: lyricsBottomPadding,
             animatedArtworkEnabled: animatedArtworkEnabled
         )
     }
@@ -149,15 +131,11 @@ final class AppSettings {
         artworkCornerRadius = min(28, max(0, snapshot.artworkCornerRadius))
         gridDensity = GridDensity(rawValue: snapshot.gridDensity) ?? gridDensity
         librarySort = LibrarySort(rawValue: snapshot.librarySort) ?? librarySort
-        playerControlSize = min(76, max(52, snapshot.playerControlSize ?? playerControlSize))
-        playerActionSpacing = min(40, max(14, snapshot.playerActionSpacing ?? playerActionSpacing))
         playerBottomSpacing = min(44, max(12, snapshot.playerBottomSpacing ?? playerBottomSpacing))
         miniPlayerHorizontalInset = min(24, max(0, snapshot.miniPlayerHorizontalInset ?? miniPlayerHorizontalInset))
         playerTextColorHex = snapshot.playerTextColorHex ?? playerTextColorHex
         playerTextWeight = min(900, max(300, snapshot.playerTextWeight ?? playerTextWeight))
         playerHeaderYOffset = min(80, max(0, snapshot.playerHeaderYOffset ?? playerHeaderYOffset))
-        lyricsTopPadding = min(180, max(0, snapshot.lyricsTopPadding ?? lyricsTopPadding))
-        lyricsBottomPadding = min(180, max(0, snapshot.lyricsBottomPadding ?? lyricsBottomPadding))
         animatedArtworkEnabled = snapshot.animatedArtworkEnabled ?? animatedArtworkEnabled
     }
 
@@ -316,14 +294,10 @@ private enum Keys {
     static let artworkCornerRadius = "sylara.ios.artworkCornerRadius"
     static let gridDensity = "sylara.ios.gridDensity"
     static let librarySort = "sylara.ios.librarySort"
-    static let playerControlSize = "sylara.ios.playerControlSize"
-    static let playerActionSpacing = "sylara.ios.playerActionSpacing"
     static let playerBottomSpacing = "sylara.ios.playerBottomSpacing"
     static let miniPlayerHorizontalInset = "sylara.ios.miniPlayerHorizontalInset"
     static let playerTextColorHex = "sylara.ios.playerTextColorHex"
     static let playerTextWeight = "sylara.ios.playerTextWeight"
     static let playerHeaderYOffset = "sylara.ios.playerHeaderYOffset"
-    static let lyricsTopPadding = "sylara.ios.lyricsTopPadding"
-    static let lyricsBottomPadding = "sylara.ios.lyricsBottomPadding"
     static let animatedArtworkEnabled = "sylara.ios.animatedArtworkEnabled"
 }
