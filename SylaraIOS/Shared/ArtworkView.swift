@@ -322,9 +322,15 @@ struct ArtworkView: View {
                     .foregroundStyle(.white.opacity(0.86))
             }
         }
+        // Order matters: the square is established first so the cover is sized
+        // by the space actually available. Applying `aspectRatio` to a view that
+        // already fills its container let SwiftUI pick a square as large as the
+        // container's longer side, so a non-square cover (e.g. a 3:2 scan) was
+        // clipped against the wrong box and rendered at a drifting ratio in any
+        // cell that was not exactly square.
+        .aspectRatio(1, contentMode: .fit)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
-        .aspectRatio(1, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .task(id: loadKey) {
             await loadArtwork()
