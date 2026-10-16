@@ -7,6 +7,25 @@ struct ImportProgressOverlay: View {
     @State private var artworkImage: UIImage?
 
     var body: some View {
+        ZStack {
+            // A visible scrim, so the block is explained. Previously the card
+            // floated over a fully interactive list with no backdrop: taps in the
+            // middle of the screen silently did nothing, which read as the app
+            // being frozen rather than as a deliberate modal state.
+            //
+            // The scrim is deliberately hit-testable: importing moves files and
+            // inserts rows, so letting taps through to start playback or delete a
+            // song mid-import is what caused the app to fight itself. Making the
+            // block visible is the fix; the block itself is intended.
+            Color.black.opacity(0.12)
+                .ignoresSafeArea()
+
+            card
+        }
+        .transition(.opacity)
+    }
+
+    private var card: some View {
         VStack(spacing: Sp.l) {
             if let artworkImage {
                 ImportingArtworkView(image: artworkImage)
@@ -43,9 +62,19 @@ struct ImportProgressOverlay: View {
         .shadow(color: .black.opacity(0.22), radius: 30, y: 16)
         // Decoding the cover inside `body` re-decoded a full-size image on every
         // redraw, on the main thread, for a 96pt thumbnail.
-        .task(id: progress.artworkData?.count) {
+        //
+        // Keyed on the title and the artwork length together: the byte count
+        // alone collides between two different covers of the same size, which
+        // left the previous song's artwork on screen for the whole next import.
+        .task(id: ArtworkDecodeKey(title: progress.title, byteCount: progress.artworkData?.count)) {
             await decodeArtwork()
         }
+    }
+
+    /// Identity for the artwork decode task.
+    private struct ArtworkDecodeKey: Equatable {
+        let title: String
+        let byteCount: Int?
     }
 
     private static let artworkSide: CGFloat = 96

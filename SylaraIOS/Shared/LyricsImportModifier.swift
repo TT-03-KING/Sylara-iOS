@@ -48,7 +48,7 @@ private struct LyricsImportModifier: ViewModifier {
                 if player.currentSong?.id == target.id {
                     player.refreshCurrentSong()
                 }
-                library.noticeMessage = "歌词已绑定到《\(target.title)》，将优先于文件内嵌歌词"
+                library.notify("歌词已绑定到《\(target.title)》，将优先于文件内嵌歌词")
             } catch {
                 library.errorPresentation = AppErrorPresentation(
                     title: "导入歌词失败",

@@ -95,6 +95,12 @@ struct LyricsView: View {
                     // Fade the edges instead of clipping them. Hard edges cut the
                     // top and bottom lines mid-glyph, which reads as a bug rather
                     // than as a design.
+                    //
+                    // The mask is only a visual fade, but a mask also governs hit
+                    // testing: the transparent bands at each end were refusing
+                    // touches, so the first and last 44pt of the lyric list could
+                    // not be tapped or dragged. `contentShape` restores the whole
+                    // rectangle as a gesture surface.
                     .mask(
                         VStack(spacing: 0) {
                             LinearGradient(
@@ -112,6 +118,7 @@ struct LyricsView: View {
                             .frame(height: Self.edgeFadeHeight)
                         }
                     )
+                    .contentShape(Rectangle())
                 }
             }
         }

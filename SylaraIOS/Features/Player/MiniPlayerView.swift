@@ -39,6 +39,11 @@ struct MiniPlayerView: View {
                 .frame(width: width, height: barHeight)
             }
             .frame(height: barHeight)
+            // A cancelled gesture never calls `onEnded`, whose `defer` is the only
+            // thing that clears the axis. Without this the axis could stay locked
+            // on `.vertical` and the page-turn strip became permanently
+            // unswipeable for the lifetime of the view.
+            .onDisappear { resetDragState() }
         }
     }
 
@@ -78,7 +83,11 @@ struct MiniPlayerView: View {
             }
             .buttonStyle(.plain)
             .minimumHitTarget()
-            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+            .accessibilityLabel(isCurrent && player.isPlaying ? "暂停" : "播放")
+            // The neighbouring cards are inert (see `allowsHitTesting` below), but
+            // they are still built, so without this VoiceOver could focus an
+            // off-screen "播放" button that does nothing.
+            .accessibilityHidden(!isCurrent)
         }
         .padding(7)
         .glassPanel(cornerRadius: Rd.card)
@@ -117,6 +126,12 @@ struct MiniPlayerView: View {
         return DragGesture(minimumDistance: 8)
             .onChanged { value in
                 if dragAxis == nil {
+                    // A previous gesture may have been cancelled mid-drag, before
+                    // its `onEnded` could settle the strip. Starting a new one from
+                    // whatever offset was left behind made the strip jump.
+                    if dragOffset != 0, value.translation == .zero {
+                        dragOffset = 0
+                    }
                     dragAxis = abs(value.translation.width) > abs(value.translation.height)
                         ? .horizontal
                         : .vertical
@@ -144,6 +159,11 @@ struct MiniPlayerView: View {
                     }
                 }
             }
+    }
+
+    private func resetDragState() {
+        dragAxis = nil
+        dragOffset = 0
     }
 
     /// Finishes the page turn: the neighbouring bar slides into place, and only

@@ -144,6 +144,10 @@ struct PlaybackQueueContent: View {
 
     @ViewBuilder
     private var queueSection: some View {
+        // Resolved once per redraw rather than once per access: `upcoming` builds
+        // a new array, and reading it in several places rebuilt it repeatedly.
+        let upcoming = player.upcomingQueue
+
         VStack(alignment: .leading, spacing: Sp.s + 2) {
             Text("接下来")
                 .font(.headline)
@@ -157,22 +161,40 @@ struct PlaybackQueueContent: View {
                     message: "从资料库选一首歌开始播放。",
                     compact: true
                 )
+            } else if upcoming.isEmpty {
+                // The queue is rotated so the current song is first; reaching its
+                // end means there is genuinely nothing left to play, not that the
+                // list failed to load.
+                EmptyStateView(
+                    icon: "checkmark.circle",
+                    title: "已是最后一首",
+                    message: "队列中后面没有其他歌曲了。",
+                    compact: true
+                )
             } else {
                 LazyVStack(spacing: Sp.xs + 2) {
-                    // Enumerating the queue built a fresh array of tuples on
-                    // every redraw, which destabilised row identity.
-                    ForEach(player.queue) { song in
-                        let index = player.queue.firstIndex { $0.id == song.id } ?? 0
-                        queueRow(song, index: index)
+                    ForEach(Array(upcoming.enumerated()), id: \.element.id) { offset, song in
+                        // The index has to address `player.queue`, not the slice,
+                        // so `playQueueIndex` lands on the row the user tapped.
+                        queueRow(song, index: queueOffset + offset)
                     }
                 }
             }
         }
     }
 
+    /// Offset of the first upcoming song inside `player.queue`.
+    private var queueOffset: Int {
+        (player.currentIndex ?? 0) + 1
+    }
+
+    /// A row in "接下来".
+    ///
+    /// It only ever renders songs that are still to come — the current song has
+    /// its own header above — so there is no current-row highlight or playing
+    /// indicator to draw here.
     private func queueRow(_ song: Song, index: Int) -> some View {
-        let isCurrent = player.currentSong?.id == song.id
-        return Button {
+        Button {
             player.playQueueIndex(index)
         } label: {
             HStack(spacing: LayoutMetrics.songRowSpacing) {
@@ -182,7 +204,7 @@ struct PlaybackQueueContent: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(song.title)
                         .font(Ty.rowTitle)
-                        .foregroundStyle(isCurrent ? textColor : textColor.opacity(0.82))
+                        .foregroundStyle(textColor.opacity(0.82))
                         .lineLimit(1)
                     Text(song.displayArtist)
                         .font(Ty.rowSubtitle)
@@ -191,18 +213,9 @@ struct PlaybackQueueContent: View {
                 }
 
                 Spacer()
-
-                if isCurrent {
-                    NowPlayingBarsView(isPlaying: player.isPlaying)
-                        .frame(width: 26, height: 18)
-                }
             }
             .padding(.vertical, Sp.xs)
             .padding(.horizontal, Sp.xs + 3)
-            .background(
-                isCurrent ? textColor.opacity(0.12) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
-            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

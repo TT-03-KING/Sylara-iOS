@@ -56,6 +56,11 @@ struct LoadingStateView: View {
     }
 }
 
+/// A floating confirmation banner.
+///
+/// It is decoration, never a control: it must not intercept touches, or the
+/// navigation bar and the top rows stay unresponsive for as long as it is on
+/// screen, and it must not be read as content that pushes other views around.
 struct ToastView: View {
     let message: String
 
@@ -63,6 +68,8 @@ struct ToastView: View {
         Text(message)
             .font(Ty.toast)
             .foregroundStyle(.primary)
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
             .padding(.horizontal, Sp.l + Sp.xxs)
             .padding(.vertical, Sp.m)
             .background(.regularMaterial, in: Capsule())
@@ -71,7 +78,13 @@ struct ToastView: View {
                     .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
             }
             .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
+            // Without this the capsule swallows taps on the toolbar underneath.
+            .allowsHitTesting(false)
             .accessibilityAddTraits(.isStaticText)
+            // A single announcement, so VoiceOver reads the notice once instead
+            // of treating it as ordinary on-screen text.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(message)
     }
 }
 

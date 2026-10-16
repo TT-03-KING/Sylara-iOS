@@ -6,11 +6,15 @@ struct SongGridCell: View {
     var isSelected = false
     var isCurrent = false
     var isPlaying = false
+    /// Corner radius for the cover. Threaded from the user's setting: the
+    /// "封面圆角" slider wrote `artworkCornerRadius` but nothing ever read it, so
+    /// dragging it had no effect anywhere in the app.
+    var cornerRadius: CGFloat = Rd.card
 
     var body: some View {
         VStack(alignment: .center, spacing: Sp.s) {
             ZStack(alignment: .topLeading) {
-                ArtworkView(song: song)
+                ArtworkView(song: song, cornerRadius: cornerRadius)
                     .overlay {
                         if isCurrent {
                             NowPlayingBarsView(isPlaying: isPlaying)

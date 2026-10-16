@@ -236,7 +236,11 @@ final class NowPlayingService {
     private func trimAnimatedArtworkCache(keeping songID: UUID) {
         let prefix = songID.uuidString
         let foreignKeys = animatedArtworkCache.keys.filter { !$0.hasPrefix(prefix) }
-        guard animatedArtworkCache.count - foreignKeys.count < Self.animatedArtworkCacheLimit else {
+        // Compare the *foreign* entries against the limit. The previous version
+        // compared the current song's own entry count (at most two, one per
+        // aspect) against the limit, so it always returned early and the map never
+        // shrank — precisely the unbounded growth this is meant to prevent.
+        guard foreignKeys.count > Self.animatedArtworkCacheLimit else {
             return
         }
         // Keep only the current song's entries once the map is over its limit.

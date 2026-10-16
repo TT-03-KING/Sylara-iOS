@@ -84,6 +84,9 @@ struct SettingsView: View {
                     .font(Ty.caption)
                     .foregroundStyle(.secondary)
             }
+            // 封面密度 and 封面圆角 are cover appearance, so they live together
+            // here. 封面密度 used to also appear in 资料库, bound to the same
+            // setting: changing either one silently changed the other.
             Picker("封面密度", selection: $settings.gridDensity) {
                 ForEach(GridDensity.allCases) { density in
                     Text(density.title).tag(density)
@@ -299,12 +302,6 @@ struct SettingsView: View {
             Picker("默认排序", selection: $settings.librarySort) {
                 ForEach(LibrarySort.allCases) { sort in
                     Label(sort.title, systemImage: sort.icon).tag(sort)
-                }
-            }
-
-            Picker("封面密度", selection: $settings.gridDensity) {
-                ForEach(GridDensity.allCases) { density in
-                    Text(density.title).tag(density)
                 }
             }
 

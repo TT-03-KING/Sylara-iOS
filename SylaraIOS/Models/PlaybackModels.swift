@@ -99,3 +99,19 @@ struct AppErrorPresentation: Identifiable, Equatable {
     var title: String
     var message: String
 }
+
+/// A short-lived confirmation shown as a toast.
+///
+/// The identity matters as much as the text: the toast's auto-dismiss is driven
+/// by a `.task(id:)`, which only restarts when the id *changes*. A plain
+/// `String?` therefore broke in a very visible way — importing the same number
+/// of songs twice produced an identical string, the id never changed, the
+/// dismiss task never restarted, and the old toast stayed on screen forever.
+/// A fresh `id` per notice guarantees every notice gets its own timer, and
+/// `token` lets the view tell a genuine repeat apart from a redraw.
+struct NoticeMessage: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+    /// Incremented per notice so a repeated message still counts as new.
+    let token: Int
+}

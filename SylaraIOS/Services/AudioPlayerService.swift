@@ -30,6 +30,17 @@ final class AudioPlayerService {
     private(set) var lyricsDocument: LyricsDocument = .empty
     private(set) var lyricsState: LyricsLoadState = .loading
     private(set) var lyricsOffset: TimeInterval = 0
+
+    /// The songs still to come, in play order, with the current song excluded.
+    ///
+    /// `queue` is rotated so the current song is first, so the upcoming part is
+    /// everything after `currentIndex` and nothing before it.
+    var upcomingQueue: [Song] {
+        guard let currentIndex, queue.indices.contains(currentIndex) else { return queue }
+        let start = queue.index(after: currentIndex)
+        guard start < queue.endIndex else { return [] }
+        return Array(queue[start...])
+    }
     var playbackMode: PlaybackMode {
         didSet {
             UserDefaults.standard.set(playbackMode.rawValue, forKey: Keys.playbackMode)
@@ -53,7 +64,13 @@ final class AudioPlayerService {
     @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
     @ObservationIgnored private var systemTimer: Timer?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
-    @ObservationIgnored private var currentIndex: Int?
+    /// Position of `currentSong` inside `queue`.
+    ///
+    /// Deliberately observable: views need it to tell the already-played part of
+    /// the queue from the upcoming part. `queue` is rotated so the current song
+    /// sits first, so without this a "接下来" list rendering the whole array also
+    /// showed the current song and everything already played before it.
+    private(set) var currentIndex: Int?
     @ObservationIgnored private var pendingNext: (index: Int, songID: UUID?, revision: Int)?
     @ObservationIgnored private var pendingPrevious: (index: Int, songID: UUID?, revision: Int)?
     @ObservationIgnored private var queueRevision = 0

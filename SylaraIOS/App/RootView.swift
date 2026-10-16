@@ -5,6 +5,7 @@ struct RootView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
+    @Environment(LyricsService.self) private var lyricsService
     @AppStorage("sylara.ios.selectedTab") private var selectedTab: AppTab = .library
     @State private var showsNowPlaying = false
 
@@ -67,19 +68,24 @@ struct RootView: View {
         // ZStack, which used to put the TabView into the same transaction.
         .animation(Motion.sheet, value: showsNowPlaying)
         .overlay(alignment: .top) {
-            if let message = library.noticeMessage {
-                ToastView(message: message)
+            if let notice = library.notice {
+                ToastView(message: notice.text)
                     .padding(.top, Sp.m)
                     .transition(.move(edge: .top).combined(with: .opacity))
-                    .animation(Motion.toast, value: library.noticeMessage != nil)
-                    .task(id: message) {
+                    // Keyed on the notice's own id, so a repeated message gets a
+                    // fresh timer instead of inheriting the previous one.
+                    .task(id: notice.id) {
                         try? await Task.sleep(nanoseconds: 2_200_000_000)
+                        guard !Task.isCancelled else { return }
                         withAnimation(Motion.toast) {
-                            library.noticeMessage = nil
+                            library.dismissNotice(token: notice.token)
                         }
                     }
             }
         }
+        // Scoped to the toast instead of living inside the overlay, so it also
+        // animates the dismissal and never joins a parent transaction.
+        .animation(Motion.toast, value: library.notice?.id)
         .alert(item: errorBinding) { error in
             Alert(
                 title: Text(error.title),
@@ -92,6 +98,11 @@ struct RootView: View {
                 player.persistCurrentState()
             } else {
                 player.refreshPlaybackState()
+                // Coming back to the foreground is the moment a sidecar `.lrc`
+                // the user just added, or an iCloud download that finished, can
+                // change the answer for a song that previously had no lyrics.
+                lyricsService.invalidateNegativeResults()
+                player.refreshCurrentSong()
             }
         }
     }

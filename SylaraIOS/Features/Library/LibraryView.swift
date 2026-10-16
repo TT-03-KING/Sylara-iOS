@@ -154,12 +154,11 @@ struct LibraryView: View {
                         showsDeleteConfirmation = true
                     }
                 )
-                // Keep the action bar above the mini player instead of letting
-                // it sit underneath.
-                .padding(
-                    .bottom,
-                    player.hasCurrentSong ? LayoutMetrics.miniPlayerTotalHeight : 0
-                )
+                // No manual mini-player offset here: this inset is applied inside
+                // the one RootView already installs for the mini player, so the
+                // bar is stacked above it automatically. Adding
+                // `miniPlayerTotalHeight` on top left a dead gap the height of the
+                // player and reserved that space twice in `listBottomPadding`.
             }
         }
         .sheet(isPresented: $showsImporter) {
@@ -282,8 +281,13 @@ struct LibraryView: View {
     }
 
     /// Clears the mini player, and the selection bar when it is showing.
+    ///
+    /// The scrolling content sits *inside* the safe-area insets that RootView and
+    /// this view install, so it only has to clear the height of the chrome that
+    /// the insets do not already account for — the mini player is contributed by
+    /// the inset and must not be counted a second time here.
     private var listBottomPadding: CGFloat {
-        var inset = LayoutMetrics.miniPlayerTotalHeight + Sp.l
+        var inset = Sp.l
         if isSelecting, !selectedIDs.isEmpty {
             inset += LayoutMetrics.miniPlayerTotalHeight
         }
@@ -296,7 +300,8 @@ struct LibraryView: View {
             isSelecting: isSelecting,
             isSelected: selectedIDs.contains(song.id),
             isCurrent: player.currentSong?.id == song.id,
-            isPlaying: player.isPlaying
+            isPlaying: player.isPlaying,
+            cornerRadius: CGFloat(settings.artworkCornerRadius)
         )
         .contextMenu {
             songContextMenu(for: song)

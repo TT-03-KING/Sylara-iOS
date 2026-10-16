@@ -105,6 +105,20 @@ final class LyricsService {
         }
     }
 
+    /// Drops the negative ("no lyrics") results but keeps the positive ones.
+    ///
+    /// A negative result is only a snapshot of what was on disk when it was
+    /// taken. The user can add a `.lrc` next to the audio file, or an iCloud file
+    /// can finish downloading, while the app is backgrounded — without this the
+    /// song kept reporting "无歌词" until the 300 s window happened to expire, and
+    /// `lyrics(for:)` is only called again when the song changes.
+    func invalidateNegativeResults() {
+        for (songID, document) in memoryCache where document.lines.isEmpty {
+            memoryCache.removeValue(forKey: songID)
+        }
+        emptyCacheDates.removeAll()
+    }
+
     func attachExternalLyrics(_ source: String, to song: Song) throws {
         try AppDirectories.prepare()
         let destination = boundLyricsURL(for: song)

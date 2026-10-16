@@ -10,7 +10,10 @@ final class LibraryStore {
     let container: ModelContainer
     var importProgress: ImportProgress?
     var errorPresentation: AppErrorPresentation?
-    var noticeMessage: String?
+    /// The current toast. Always set through `notify(_:)` so every notice gets a
+    /// unique identity and therefore its own auto-dismiss timer.
+    private(set) var notice: NoticeMessage?
+    @ObservationIgnored private var noticeToken = 0
     /// Bumped whenever a stored value that participates in song ordering
     /// changes. Views observe it to rebuild their cached sort without having to
     /// re-sort on every redraw.
@@ -136,14 +139,18 @@ final class LibraryStore {
                 // Reads the filesystem for every imported song, so it runs off
                 // the launch path. The store notifies the views through
                 // `sortRevision` once it is done.
-                UserDefaults.standard.set(
-                    Self.sortMigrationVersion,
-                    forKey: Self.sortMigrationKey
-                )
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.migrateSortTimestamps(in: (try? self.fetchSongs()) ?? [])
                     try? self.save()
+                    // Recorded only once the work is actually done. Setting the
+                    // flag before the task ran meant a kill in between left it
+                    // claiming success with the ordering still arbitrary, and
+                    // nothing could ever retrigger the repair.
+                    UserDefaults.standard.set(
+                        Self.sortMigrationVersion,
+                        forKey: Self.sortMigrationKey
+                    )
                 }
             }
             try save()
@@ -307,9 +314,10 @@ final class LibraryStore {
                     AppLog.log("Repaired tags for \(song.title)")
                 }
             }
-            if repaired > 0 {
-                sortRevision += 1
-            }
+            // Note: the `sortRevision` bump is deliberately *outside* this loop.
+            // `repaired` is cumulative, so bumping here re-invalidated every
+            // cached sort on every chunk once a single tag had been repaired —
+            // hundreds of redundant full re-sorts during a large sweep.
 
             try? save()
             importProgress = ImportProgress(
@@ -318,6 +326,9 @@ final class LibraryStore {
                 total: total,
                 artworkData: importProgress?.artworkData
             )
+        }
+        if repaired > 0 {
+            sortRevision += 1
         }
         AppLog.log("Tag verification finished, checked=\(checked), repaired=\(repaired)")
     }
@@ -572,15 +583,22 @@ final class LibraryStore {
             }
 
             if failedCount > 0 {
-                noticeMessage = "已导入 \(importedCount) 首，跳过 \(failedCount) 个无法读取的文件"
+                notify("已导入 \(importedCount) 首，跳过 \(failedCount) 个无法读取的文件")
             } else {
-                noticeMessage = importedCount > 0
-                    ? "已导入 \(importedCount) 首歌曲"
-                    : "所选歌曲都已在资料库中"
+                notify(
+                    importedCount > 0
+                        ? "已导入 \(importedCount) 首歌曲"
+                        : "所选歌曲都已在资料库中"
+                )
             }
             if importedCount > 0 {
                 sortRevision += 1
             }
+            // The other two import paths already did this; without it a locally
+            // imported file never had its tags verified or its artwork
+            // backfilled, so mojibake from a GBK-encoded tag stayed on screen
+            // until the user happened to run a system-library sync.
+            await runPostImportMaintenance()
         } catch {
             AppLog.log("Local import aborted: \(error.localizedDescription)")
             present(error, title: "导入歌曲失败")
@@ -591,17 +609,25 @@ final class LibraryStore {
         AppLog.log("System media library import requested")
         importBatchStart = Date()
         importProgress = ImportProgress(title: "正在请求媒体库权限", completed: 0, total: 0)
+        // One defer for the whole method. Previously the overlay was only
+        // guaranteed to clear after the *second* assignment, so cancelling while
+        // the permission alert was up (the task can suspend there for 20s) left
+        // no feedback at all: the overlay simply vanished.
+        defer { importProgress = nil }
+
         do {
             try await MediaLibraryService.requestAuthorization()
+        } catch is CancellationError {
+            AppLog.log("System media library import cancelled while requesting authorization")
+            notify("已取消导入")
+            return
         } catch {
-            importProgress = nil
             AppLog.log("System media library authorization failed: \(error.localizedDescription)")
             present(error, title: "无法访问媒体库")
             return
         }
 
         importProgress = ImportProgress(title: "正在扫描系统音乐", completed: 0, total: 0)
-        defer { importProgress = nil }
 
         let candidates = await MediaLibraryService.fetchSongs()
         AppLog.log("System media library scan returned \(candidates.count) songs")
@@ -654,9 +680,11 @@ final class LibraryStore {
             }
 
             try save()
-            noticeMessage = importedCount > 0
-                ? "已从系统媒体库导入 \(importedCount) 首歌曲"
-                : "媒体库中的歌曲已经全部导入"
+            notify(
+                importedCount > 0
+                    ? "已从系统媒体库导入 \(importedCount) 首歌曲"
+                    : "媒体库中的歌曲已经全部导入"
+            )
             if importedCount > 0 {
                 sortRevision += 1
             }
@@ -737,9 +765,11 @@ final class LibraryStore {
         playlist.updatedAt = Date()
         do {
             try save()
-            noticeMessage = inserted > 0
-                ? "已加入 \(inserted) 首歌曲"
-                : "这些歌曲已经在歌单中"
+            notify(
+                inserted > 0
+                    ? "已加入 \(inserted) 首歌曲"
+                    : "这些歌曲已经在歌单中"
+            )
         } catch {
             present(error, title: "加入歌单失败")
         }
@@ -749,16 +779,21 @@ final class LibraryStore {
         AppLog.log("System media library sync requested")
         importBatchStart = Date()
         importProgress = ImportProgress(title: "正在请求媒体库权限", completed: 0, total: 0)
+        // Same single-defer shape as the import path above.
+        defer { importProgress = nil }
+
         do {
             try await MediaLibraryService.requestAuthorization()
+        } catch is CancellationError {
+            AppLog.log("System media library sync cancelled while requesting authorization")
+            notify("已取消同步")
+            return
         } catch {
-            importProgress = nil
             present(error, title: "无法访问媒体库")
             return
         }
 
         importProgress = ImportProgress(title: "正在扫描系统音乐", completed: 0, total: 0)
-        defer { importProgress = nil }
         let candidates = await MediaLibraryService.fetchSongs()
         let candidateIDs = Set(candidates.compactMap(\.mediaLibraryID))
 
@@ -837,9 +872,11 @@ final class LibraryStore {
                 }
             }
             try save()
-            noticeMessage = removedSongs.isEmpty
-                ? "新增 \(importedCount) 首，更新 \(updatedCount) 首"
-                : "新增 \(importedCount) 首，更新 \(updatedCount) 首，移除 \(removedSongs.count) 首"
+            notify(
+                removedSongs.isEmpty
+                    ? "新增 \(importedCount) 首，更新 \(updatedCount) 首"
+                    : "新增 \(importedCount) 首，更新 \(updatedCount) 首，移除 \(removedSongs.count) 首"
+            )
             if importedCount > 0 || updatedCount > 0 || !removedSongs.isEmpty {
                 sortRevision += 1
             }
@@ -1003,12 +1040,16 @@ final class LibraryStore {
     }
 
     func removePlaylistItems(_ items: [PlaylistItem], from playlist: Playlist) {
+        // Only touch items that really belong to this playlist. The check was
+        // missing, so passing items from another playlist deleted them outright —
+        // `context.delete` removes the object from the store regardless of which
+        // playlist's array it was removed from.
         let ids = Set(items.map(\.id))
-        for item in items {
+        let owned = playlist.items.filter { ids.contains($0.id) }
+        for item in owned {
             playlist.items.removeAll { $0.id == item.id }
             context.delete(item)
         }
-        _ = ids
         normalizePositions(in: playlist)
         playlist.updatedAt = Date()
         try? save()
@@ -1104,7 +1145,7 @@ final class LibraryStore {
             let existingSongs = try fetchSongs()
             let matched = match(tracks: envelope.favorites ?? [], in: existingSongs)
             setFavorite(matched, favorite: true)
-            noticeMessage = "已合并 \(matched.count) 首喜爱歌曲，未找到的歌曲已跳过"
+            notify("已合并 \(matched.count) 首喜爱歌曲，未找到的歌曲已跳过")
             return matched.count
         } catch {
             present(error, title: "导入喜爱歌单失败")
@@ -1140,7 +1181,7 @@ final class LibraryStore {
             }
 
             try save()
-            noticeMessage = "已合并 \(importedPlaylistCount) 个歌单，未找到的歌曲已跳过"
+            notify("已合并 \(importedPlaylistCount) 个歌单，未找到的歌曲已跳过")
             return importedPlaylistCount
         } catch {
             present(error, title: "导入歌单失败")
@@ -1161,15 +1202,30 @@ final class LibraryStore {
         do {
             let envelope = try TransferService.decode(SettingsTransferEnvelope.self, from: data)
             settings.apply(envelope.settings)
-            noticeMessage = "设置已导入"
+            notify("设置已导入")
         } catch {
             present(error, title: "导入设置失败")
         }
     }
 
+    /// Shows a toast. The single entry point for every transient confirmation,
+    /// so the identity/token bookkeeping cannot be forgotten at a call site.
+    func notify(_ text: String) {
+        noticeToken += 1
+        notice = NoticeMessage(text: text, token: noticeToken)
+    }
+
+    /// Hides the toast, but only if it is still the one the caller was showing.
+    /// Without the token check, a timer from an older notice could dismiss a
+    /// newer one that replaced it — the newer toast would vanish early.
+    func dismissNotice(token: Int) {
+        guard notice?.token == token else { return }
+        notice = nil
+    }
+
     func clearNotices() {
         errorPresentation = nil
-        noticeMessage = nil
+        notice = nil
     }
 
     /// Builds a song row from an import candidate.

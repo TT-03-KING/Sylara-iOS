@@ -67,8 +67,12 @@ actor AnimatedArtworkService {
             )
         }
         generationTasks[key] = task
+        // `defer`, not a plain assignment: if this caller is cancelled while
+        // awaiting, the line after the await would never run, leaving a finished
+        // task in the map and pinning its captured cover image for the rest of
+        // the session.
+        defer { generationTasks[key] = nil }
         let url = await task.value
-        generationTasks[key] = nil
         if let url {
             generatedURLs[key] = url
         }

@@ -222,7 +222,8 @@ struct FavoritesView: View {
                             isSelecting: isSelecting,
                             isSelected: selectedIDs.contains(song.id),
                             isCurrent: player.currentSong?.id == song.id,
-                            isPlaying: player.isPlaying
+                            isPlaying: player.isPlaying,
+                            cornerRadius: CGFloat(settings.artworkCornerRadius)
                         )
                         .contextMenu {
                             contextMenu(for: song)
