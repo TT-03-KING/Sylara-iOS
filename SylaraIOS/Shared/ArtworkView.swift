@@ -307,34 +307,47 @@ struct ArtworkView: View {
     @State private var artworkKey: String?
 
     var body: some View {
-        ZStack {
-            placeholder
-            if let displayed {
-                Image(uiImage: displayed)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                // Sized from the artwork box rather than a measured container:
-                // a `GeometryReader` per cell added a layout pass for every
-                // visible cover just to compute one glyph size.
-                Image(systemName: "music.note")
-                    .font(.system(size: 30 * (symbolScale / 0.28), weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.86))
+        // The square is declared first, on an empty flexible area, so nothing
+        // inside can influence the artwork's size. `Image` + `.scaledToFill()`
+        // does not report a stable ideal size: it forwards the image's own aspect
+        // ratio to its parent. Inside an adaptive `LazyVGrid` that let a
+        // non-square cover (e.g. a 3:2 scan) request extra width, widening its own
+        // column, and the corner-radius clip then followed that oversized frame —
+        // which is why only such covers looked stretched and unclipped while
+        // square covers in the same row stayed correct.
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // The cover is drawn as an overlay, and clipped inside this overlay,
+            // so it is cut to the square that was already decided instead of
+            // proposing a size of its own.
+            .overlay {
+                ZStack {
+                    placeholder
+                    if let displayed {
+                        Image(uiImage: displayed)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        // Sized from the artwork box rather than a measured
+                        // container: a `GeometryReader` per cell added a layout
+                        // pass for every visible cover just to compute one glyph
+                        // size.
+                        Image(systemName: "music.note")
+                            .font(.system(size: 30 * (symbolScale / 0.28), weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.86))
+                    }
+                }
+                // Clipping here bounds the fill overflow to the square. Without
+                // it a cover could paint over the neighbouring cell even though
+                // the corner radius below still looked correct.
+                .clipped()
             }
-        }
-        // Order matters: the square is established first so the cover is sized
-        // by the space actually available. Applying `aspectRatio` to a view that
-        // already fills its container let SwiftUI pick a square as large as the
-        // container's longer side, so a non-square cover (e.g. a 3:2 scan) was
-        // clipped against the wrong box and rendered at a drifting ratio in any
-        // cell that was not exactly square.
-        .aspectRatio(1, contentMode: .fit)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: loadKey) {
-            await loadArtwork()
-        }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .task(id: loadKey) {
+                await loadArtwork()
+            }
     }
 
     /// Never draws a cover that belongs to another song, and prefers the cached
