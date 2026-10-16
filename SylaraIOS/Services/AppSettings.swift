@@ -328,19 +328,28 @@ enum FavoritesSort: String, Codable, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .followLibrary: return "arrow.triangle.2.circlepath"
-        default: return resolved.icon
+        case .recent: return LibrarySort.recent.icon
+        case .title: return LibrarySort.title.icon
+        case .artist: return LibrarySort.artist.icon
+        case .album: return LibrarySort.album.icon
+        case .playCount: return LibrarySort.playCount.icon
         }
     }
 
-    /// The library sort this maps to, or `nil` when it defers to the library.
+    /// The library sort this maps to. `.followLibrary` resolves to `.recent`,
+    /// which is only a placeholder — callers check for `.followLibrary` and use
+    /// the library's own setting instead.
+    ///
+    /// Every case is spelled `LibrarySort.<case>` because `FavoritesSort` defines
+    /// cases with the same names.
     var resolved: LibrarySort {
         switch self {
-        case .followLibrary: return .recent
-        case .recent: return .recent
-        case .title: return .title
-        case .artist: return .artist
-        case .album: return .album
-        case .playCount: return .playCount
+        case .followLibrary: return LibrarySort.recent
+        case .recent: return LibrarySort.recent
+        case .title: return LibrarySort.title
+        case .artist: return LibrarySort.artist
+        case .album: return LibrarySort.album
+        case .playCount: return LibrarySort.playCount
         }
     }
 }
@@ -374,19 +383,29 @@ enum PlaylistSort: String, Codable, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .manual: return "list.number"
-        default: return resolved.icon
+        // `resolved` is optional because `.manual` has no library sort behind it,
+        // and that case is already handled above.
+        case .recent: return LibrarySort.recent.icon
+        case .title: return LibrarySort.title.icon
+        case .artist: return LibrarySort.artist.icon
+        case .album: return LibrarySort.album.icon
+        case .playCount: return LibrarySort.playCount.icon
         }
     }
 
     /// `nil` for `.manual`, meaning "keep the playlist's own order".
+    ///
+    /// Every case is spelled `LibrarySort.<case>` on purpose: `PlaylistSort` has
+    /// cases with the same names, and a bare `.recent` here would be resolved
+    /// against the enum being defined rather than the one being returned.
     var resolved: LibrarySort? {
         switch self {
         case .manual: return nil
-        case .recent: return .recent
-        case .title: return .title
-        case .artist: return .artist
-        case .album: return .album
-        case .playCount: return .playCount
+        case .recent: return LibrarySort.recent
+        case .title: return LibrarySort.title
+        case .artist: return LibrarySort.artist
+        case .album: return LibrarySort.album
+        case .playCount: return LibrarySort.playCount
         }
     }
 }

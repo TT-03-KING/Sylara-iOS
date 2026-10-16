@@ -17,7 +17,7 @@ struct PlaylistCoverPickerSheet: View {
     /// The playlist's own songs, alphabetically. A picker reads best sorted, and
     /// the shared comparator keeps the order total so rows never flicker.
     private var songs: [Song] {
-        let ordered = SongSorting.sort(playlist.orderedSongs, by: .title)
+        let ordered = SongSorting.sort(playlist.orderedSongs, by: LibrarySort.title)
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return ordered }
         return ordered.filter {

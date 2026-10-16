@@ -44,15 +44,22 @@ struct FavoritesView: View {
                     || $0.album.localizedCaseInsensitiveContains(query)
             }
         }
-        // `.followLibrary` resolves to the library's own choice, which is what
-        // this tab used to do unconditionally.
-        let sort: LibrarySort = settings.favoritesSort == .followLibrary
-            ? settings.librarySort
-            : settings.favoritesSort.resolved
-        let sorted = SongSorting.sort(source, by: sort)
+        // `.followLibrary` uses the library's own choice, which is what this tab
+        // used to do unconditionally.
+        let sorted = SongSorting.sort(source, by: resolvedSort)
         if sorted.map(\.id) != displayedSongs.map(\.id) {
             displayedSongs = sorted
         }
+    }
+
+    /// This tab's effective sort.
+    ///
+    /// `.followLibrary` is the default and reproduces the previous behaviour,
+    /// where the tab simply mirrored the library setting.
+    private var resolvedSort: LibrarySort {
+        settings.favoritesSort == .followLibrary
+            ? settings.librarySort
+            : settings.favoritesSort.resolved
     }
 
     private var selectedSongs: [Song] {
@@ -348,11 +355,16 @@ struct FavoritesView: View {
                 selectedIDs.insert(song.id)
             }
         } else {
-            let queue = displayedSongs.isEmpty
-                ? SongSorting.sort(favorites, by: settings.librarySort)
-                : displayedSongs
+            // The queue has to match the order the user is looking at, which is
+            // this tab's own sort rather than the library's.
+            let queue = displayedSongs.isEmpty ? sortedFavorites : displayedSongs
             player.play(song: song, in: queue, title: "喜爱")
         }
+    }
+
+    /// `favorites` in this tab's chosen order.
+    private var sortedFavorites: [Song] {
+        SongSorting.sort(favorites, by: resolvedSort)
     }
 
     private func exportFavorites() {
@@ -422,7 +434,7 @@ private struct AddFavoritesSheet: View {
             }
         // A picker reads best alphabetically, but still through the shared
         // comparator so the order is total and never flickers.
-        return SongSorting.sort(source, by: .title)
+        return SongSorting.sort(source, by: LibrarySort.title)
     }
 
     var body: some View {

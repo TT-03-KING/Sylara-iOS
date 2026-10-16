@@ -26,7 +26,7 @@ struct PlaylistDetailView: View {
 
     private var songs: [Song] {
         // `.manual` leaves the playlist's own hand-built order untouched.
-        let ordered = SongSorting.sort(playlist.orderedSongs, by: settings.playlistSort)
+        let ordered = SongSorting.sortPlaylist(playlist.orderedSongs, by: settings.playlistSort)
         guard !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return ordered
         }
@@ -352,7 +352,7 @@ private struct AddSongsToPlaylistSheet: View {
             }
         // A picker reads best alphabetically, but still through the shared
         // comparator so the order is total and never flickers.
-        return SongSorting.sort(source, by: .title)
+        return SongSorting.sort(source, by: LibrarySort.title)
     }
 
     var body: some View {

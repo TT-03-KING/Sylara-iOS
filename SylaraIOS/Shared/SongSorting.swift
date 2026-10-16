@@ -29,10 +29,15 @@ enum SongSorting {
 
     /// Sorts a playlist's songs.
     ///
-    /// A `nil` sort means "keep the playlist's own order", which is the order the
-    /// user assembled by hand (`PlaylistItem.position`). That order is already
-    /// total, so it is returned untouched rather than re-sorted.
-    static func sort(_ songs: [Song], by sort: PlaylistSort) -> [Song] {
+    /// Deliberately *not* an overload of `sort(_:by:)`: with two overloads taking
+    /// different enums, a bare `.title` at a call site matches both `LibrarySort`
+    /// and `PlaylistSort` and fails to compile as ambiguous. A distinct name
+    /// keeps every call site unambiguous.
+    ///
+    /// `.manual` keeps the playlist's own order — the sequence the user assembled
+    /// by hand in `PlaylistItem.position` — which is already total, so it is
+    /// returned untouched rather than re-sorted.
+    static func sortPlaylist(_ songs: [Song], by sort: PlaylistSort) -> [Song] {
         guard let resolved = sort.resolved else { return songs }
         return self.sort(songs, by: resolved)
     }
