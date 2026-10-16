@@ -12,6 +12,7 @@ struct PlaylistsView: View {
     @State private var playlistToRename: Playlist?
     @State private var renameText = ""
     @State private var playlistToDelete: Playlist?
+    @State private var coverPickerPlaylist: Playlist?
     @State private var transferDocument: TransferDocument?
     @State private var showsExporter = false
     @State private var showsImporter = false
@@ -130,6 +131,21 @@ struct PlaylistsView: View {
         } message: {
             Text(transferError ?? "未知错误")
         }
+        // A `Bool` + optional pair rather than `.sheet(item:)`: `Playlist` declares
+        // its own `id`, and SwiftData's `PersistentModel` supplies `Identifiable`
+        // too, so relying on that conformance is ambiguous.
+        .sheet(isPresented: coverPickerBinding) {
+            if let playlist = coverPickerPlaylist {
+                PlaylistCoverPickerSheet(playlist: playlist)
+            }
+        }
+    }
+
+    private var coverPickerBinding: Binding<Bool> {
+        Binding(
+            get: { coverPickerPlaylist != nil },
+            set: { if !$0 { coverPickerPlaylist = nil } }
+        )
     }
 
     @ViewBuilder
@@ -192,6 +208,11 @@ struct PlaylistsView: View {
             renameText = playlist.name
         } label: {
             Label("重命名", systemImage: "pencil")
+        }
+        Button {
+            coverPickerPlaylist = playlist
+        } label: {
+            Label("选择封面", systemImage: "photo.on.rectangle")
         }
         Button {
             export(playlist)
@@ -277,8 +298,8 @@ private struct PlaylistRow: View {
                 Text("\(playlist.items.count) 首歌曲")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
-                if let first = playlist.coverSong {
-                    Text("\(first.displayArtist) · \(first.displayAlbum)")
+                if let cover = playlist.coverSong {
+                    Text("\(cover.displayArtist) · \(cover.displayAlbum)")
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)

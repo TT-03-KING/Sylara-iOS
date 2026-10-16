@@ -41,6 +41,10 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var artworkCornerRadius: Double
     var gridDensity: String
     var librarySort: String
+    /// Optional so a settings file exported before these existed still decodes;
+    /// a missing value leaves the current setting alone.
+    var favoritesSort: String?
+    var playlistSort: String?
     var playerBottomSpacing: Double?
     var miniPlayerHorizontalInset: Double?
     var playerTextColorHex: String?
@@ -62,6 +66,8 @@ struct AppSettingsSnapshot: Codable, Equatable {
         artworkCornerRadius: Double,
         gridDensity: String,
         librarySort: String,
+        favoritesSort: String? = nil,
+        playlistSort: String? = nil,
         playerBottomSpacing: Double?,
         miniPlayerHorizontalInset: Double?,
         playerTextColorHex: String?,
@@ -82,6 +88,8 @@ struct AppSettingsSnapshot: Codable, Equatable {
         self.artworkCornerRadius = artworkCornerRadius
         self.gridDensity = gridDensity
         self.librarySort = librarySort
+        self.favoritesSort = favoritesSort
+        self.playlistSort = playlistSort
         self.playerBottomSpacing = playerBottomSpacing
         self.miniPlayerHorizontalInset = miniPlayerHorizontalInset
         self.playerTextColorHex = playerTextColorHex
@@ -105,6 +113,8 @@ struct AppSettingsSnapshot: Codable, Equatable {
         artworkCornerRadius = try container.decode(Double.self, forKey: .artworkCornerRadius)
         gridDensity = try container.decode(String.self, forKey: .gridDensity)
         librarySort = try container.decode(String.self, forKey: .librarySort)
+        favoritesSort = try container.decodeIfPresent(String.self, forKey: .favoritesSort)
+        playlistSort = try container.decodeIfPresent(String.self, forKey: .playlistSort)
         playerBottomSpacing = try container.decodeIfPresent(Double.self, forKey: .playerBottomSpacing)
         miniPlayerHorizontalInset = try container.decodeIfPresent(Double.self, forKey: .miniPlayerHorizontalInset)
         playerTextColorHex = try container.decodeIfPresent(String.self, forKey: .playerTextColorHex)

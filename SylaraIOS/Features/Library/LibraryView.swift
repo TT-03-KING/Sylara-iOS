@@ -182,18 +182,24 @@ struct LibraryView: View {
         }
         .lyricsImporter(target: $lyricsTarget, isPresented: $showsLyricsImporter)
         .alert(
-            "删除所选歌曲？",
+            "移除所选歌曲？",
             isPresented: $showsDeleteConfirmation
         ) {
-            Button("删除 \(selectedIDs.count) 首歌曲", role: .destructive) {
-                player.handleDeletedSongs(selectedSongs)
-                library.deleteSongs(selectedSongs)
+            Button("移除 \(selectedIDs.count) 首歌曲", role: .destructive) {
+                // Captured before the selection is cleared below.
+                let songs = selectedSongs
+                let removedFiles = songs.filter(\.ownsAudioFile).count
+                player.handleDeletedSongs(songs)
+                library.deleteSongs(songs)
                 selectedIDs.removeAll()
                 isSelecting = false
+                library.notify(
+                    Self.removalSummary(count: songs.count, files: removedFiles)
+                )
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("导入的文件会同时从 Sylara 沙盒中移除。")
+            Text(selectedRemovalExplanation)
         }
         .overlay {
             if let progress = library.importProgress {
@@ -236,6 +242,34 @@ struct LibraryView: View {
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Explains the confirmation for a mixed selection.
+    ///
+    /// A selection can hold both kinds of song, and only one of them loses audio,
+    /// so the message names the split instead of promising a deletion that does
+    /// not apply to the whole selection. The all-one-kind cases reuse the model's
+    /// own wording so the menu and the dialog cannot drift apart.
+    private var selectedRemovalExplanation: String {
+        let files = selectedSongs.filter(\.ownsAudioFile)
+        let references = selectedSongs.count - files.count
+        if files.isEmpty {
+            return "只移除 Sylara 中的记录，不会删除系统音乐库里的原文件。"
+        }
+        if references == 0 {
+            return "同时从 Sylara 的沙盒中删除这些音频文件。"
+        }
+        return "\(files.count) 首会连同音频文件一起删除；其余 \(references) 首只移除 Sylara 中的记录，系统音乐库里的原文件会保留。"
+    }
+
+    /// Confirms what was actually removed, naming the split when it is mixed.
+    private static func removalSummary(count: Int, files: Int) -> String {
+        guard count > 0 else { return "没有移除任何歌曲" }
+        // `files == 0` is checked before `files < count` so a selection made
+        // entirely of references is not reported as "0 首的原文件已被删除".
+        guard files > 0 else { return "已移除 \(count) 首歌曲，原文件仍在系统音乐库" }
+        guard files < count else { return "已移除 \(count) 首歌曲" }
+        return "已移除 \(count) 首歌曲，其中 \(files) 首的音频文件已删除"
     }
 
     @ViewBuilder
@@ -376,9 +410,19 @@ struct LibraryView: View {
         Button(role: .destructive) {
             player.handleDeletedSongs([song])
             library.deleteSongs([song])
+            // Confirm what happened, since the effect differs by source and one
+            // of the two cases leaves the audio on the device.
+            library.notify(
+                song.ownsAudioFile
+                    ? "已从 Sylara 删除《\(song.title)》"
+                    : "已从 Sylara 移除《\(song.title)》，原文件仍在系统音乐库"
+            )
         } label: {
-            Label("从资料库删除", systemImage: "trash")
+            Label(song.removalActionTitle, systemImage: "trash")
         }
+        // The destination differs by source, so the consequence is announced too
+        // rather than left to the label alone.
+        .accessibilityHint(song.removalExplanation)
     }
 
     private func handleTap(_ song: Song) {

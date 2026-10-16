@@ -741,6 +741,19 @@ final class LibraryStore {
         try? save()
     }
 
+    /// Sets or clears a playlist's hand-picked cover.
+    ///
+    /// `nil` restores the automatic cover. Passing a song that is not in the
+    /// playlist is ignored, so a stale reference from a menu cannot leave the
+    /// playlist pointing at something it does not contain.
+    func setPlaylistCover(_ song: Song?, for playlist: Playlist) {
+        if let song {
+            guard playlist.items.contains(where: { $0.song?.id == song.id }) else { return }
+        }
+        playlist.setCoverSong(song)
+        try? save()
+    }
+
     func addSongs(_ songs: [Song], to playlist: Playlist) {
         var existingIDs = Set(playlist.items.compactMap { $0.song?.id })
         var nextPosition = (playlist.items.map(\.position).max() ?? -1) + 1
@@ -960,6 +973,14 @@ final class LibraryStore {
 
     private func migratePlaylistReferences(from duplicate: Song, to canonical: Song) throws {
         for playlist in try fetchPlaylists() {
+            // The hand-picked cover is migrated first and outside the guard below:
+            // a playlist can have its cover set to a song it no longer lists, and
+            // the guard skips playlists with no duplicate item.
+            if playlist.coverSongID == duplicate.id {
+                playlist.coverSongID = canonical.id
+                playlist.updatedAt = Date()
+            }
+
             let duplicateItems = playlist.items.filter { $0.song?.id == duplicate.id }
             guard !duplicateItems.isEmpty else { continue }
 
@@ -1034,6 +1055,11 @@ final class LibraryStore {
             playlist.items.removeAll { $0.id == item.id }
             context.delete(item)
         }
+        // The cover must be a song the playlist still contains, otherwise it falls
+        // back to the automatic cover on its own.
+        if let coverSongID = playlist.coverSongID, songIDs.contains(coverSongID) {
+            playlist.coverSongID = nil
+        }
         normalizePositions(in: playlist)
         playlist.updatedAt = Date()
         try? save()
@@ -1055,8 +1081,18 @@ final class LibraryStore {
         try? save()
     }
 
+    /// Removes songs from Sylara.
+    ///
+    /// Imported songs own their audio, so the file in the sandbox goes with them.
+    /// Media-library songs are references to content the system owns: iOS gives
+    /// third-party apps no way to delete from the user's library, so only the
+    /// reference is dropped and the original stays where it is. Callers word
+    /// their UI around that difference rather than promising a deletion.
     func deleteSongs(_ songs: [Song]) {
         let playlists = (try? fetchPlaylists()) ?? []
+        var deletedFiles = 0
+        var removedReferences = 0
+
         for song in songs {
             for playlist in playlists {
                 let matchingItems = playlist.items.filter { $0.song?.id == song.id }
@@ -1064,15 +1100,40 @@ final class LibraryStore {
                     playlist.items.removeAll { $0.id == item.id }
                     context.delete(item)
                 }
+                // A deleted song cannot stay the cover. Clearing the id lets the
+                // playlist fall back to its automatic cover instead of holding a
+                // reference that would never resolve again.
+                if playlist.coverSongID == song.id {
+                    playlist.coverSongID = nil
+                    playlist.updatedAt = Date()
+                }
                 normalizePositions(in: playlist)
             }
-            if let localURL = song.localURL {
-                try? FileManager.default.removeItem(at: localURL)
+
+            if song.ownsAudioFile, let localURL = song.localURL {
+                do {
+                    try FileManager.default.removeItem(at: localURL)
+                    deletedFiles += 1
+                } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                    // Already gone; the reference still has to go.
+                    AppLog.log("Audio file already absent for \(song.title)")
+                } catch {
+                    AppLog.log(
+                        "Failed to delete audio for \(song.title): \(error.localizedDescription)"
+                    )
+                }
+            } else {
+                removedReferences += 1
             }
+
             ArtworkImageCache.shared.remove(songID: song.id)
             context.delete(song)
         }
+
         try? save()
+        AppLog.log(
+            "Delete finished, removed=\(songs.count), files=\(deletedFiles), references=\(removedReferences)"
+        )
     }
 
     /// Playback progress is intentionally not stored anymore: every playback

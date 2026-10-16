@@ -8,6 +8,13 @@ final class Playlist {
     var createdAt: Date
     var updatedAt: Date
     @Relationship(deleteRule: .cascade, inverse: \PlaylistItem.playlist) var items: [PlaylistItem]
+    /// A cover the user picked by hand.
+    ///
+    /// Stored as a plain id rather than a relationship: the chosen song is
+    /// ordinary library content, and a relationship would make the playlist hold
+    /// a strong reference to a row that the user is free to delete. A missing id
+    /// simply falls back to the automatic cover.
+    var coverSongID: UUID?
 
     init(id: UUID = UUID(), name: String) {
         self.id = id
@@ -15,6 +22,7 @@ final class Playlist {
         self.createdAt = Date()
         self.updatedAt = Date()
         self.items = []
+        self.coverSongID = nil
     }
 
     var orderedItems: [PlaylistItem] {
@@ -30,8 +38,31 @@ final class Playlist {
         orderedItems.compactMap(\.song)
     }
 
+    /// The song shown as this playlist's cover.
+    ///
+    /// A hand-picked cover wins. Otherwise it is the *most recently added* song,
+    /// not the first: taking the oldest one meant the cover was frozen at
+    /// whatever was imported first and never changed as the playlist grew, so the
+    /// list of playlists looked stale no matter what the user added.
     var coverSong: Song? {
-        orderedSongs.first
+        if let coverSongID,
+           let picked = items.first(where: { $0.song?.id == coverSongID })?.song {
+            return picked
+        }
+        // `orderedItems` is a manual-position order, so the newest addition is the
+        // one with the highest position rather than the last array element.
+        return orderedItems.last?.song
+    }
+
+    /// True when the cover came from an explicit user choice.
+    var hasCustomCover: Bool {
+        guard let coverSongID else { return false }
+        return items.contains { $0.song?.id == coverSongID }
+    }
+
+    func setCoverSong(_ song: Song?) {
+        coverSongID = song?.id
+        updatedAt = Date()
     }
 }
 

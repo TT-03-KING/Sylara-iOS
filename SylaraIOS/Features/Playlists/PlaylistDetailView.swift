@@ -22,9 +22,11 @@ struct PlaylistDetailView: View {
     @State private var transferError: String?
     @State private var lyricsTarget: Song?
     @State private var showsLyricsImporter = false
+    @State private var showsCoverPicker = false
 
     private var songs: [Song] {
-        let ordered = playlist.orderedSongs
+        // `.manual` leaves the playlist's own hand-built order untouched.
+        let ordered = SongSorting.sort(playlist.orderedSongs, by: settings.playlistSort)
         guard !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return ordered
         }
@@ -100,6 +102,8 @@ struct PlaylistDetailView: View {
                 .disabled(isEmpty)
                 .accessibilityLabel("播放全部")
 
+                sortMenu
+
                 Menu {
                     Button {
                         showsAddSongs = true
@@ -111,6 +115,19 @@ struct PlaylistDetailView: View {
                         showsRename = true
                     } label: {
                         Label("重命名歌单", systemImage: "pencil")
+                    }
+                    Button {
+                        showsCoverPicker = true
+                    } label: {
+                        Label("选择封面", systemImage: "photo.on.rectangle")
+                    }
+                    if playlist.hasCustomCover {
+                        Button {
+                            library.setPlaylistCover(nil, for: playlist)
+                            library.notify("已恢复自动封面")
+                        } label: {
+                            Label("恢复自动封面", systemImage: "arrow.uturn.backward")
+                        }
                     }
                     Button {
                         exportPlaylist()
@@ -155,6 +172,9 @@ struct PlaylistDetailView: View {
         .sheet(isPresented: $showsPlaylistPicker) {
             PlaylistPickerSheet(songs: playlistPickerSongs)
         }
+        .sheet(isPresented: $showsCoverPicker) {
+            PlaylistCoverPickerSheet(playlist: playlist)
+        }
         .lyricsImporter(target: $lyricsTarget, isPresented: $showsLyricsImporter)
         .alert("重命名歌单", isPresented: $showsRename) {
             TextField("歌单名称", text: $renameText)
@@ -190,6 +210,21 @@ struct PlaylistDetailView: View {
         } message: {
             Text(transferError ?? "未知错误")
         }
+    }
+
+    private var sortMenu: some View {
+        @Bindable var settings = settings
+
+        return Menu {
+            Picker("排序方式", selection: $settings.playlistSort) {
+                ForEach(PlaylistSort.allCases) { option in
+                    Label(option.title, systemImage: option.icon).tag(option)
+                }
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+        }
+        .accessibilityLabel("排序方式")
     }
 
     private var grid: some View {

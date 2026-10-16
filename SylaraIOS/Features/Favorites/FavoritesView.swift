@@ -44,7 +44,12 @@ struct FavoritesView: View {
                     || $0.album.localizedCaseInsensitiveContains(query)
             }
         }
-        let sorted = SongSorting.sort(source, by: settings.librarySort)
+        // `.followLibrary` resolves to the library's own choice, which is what
+        // this tab used to do unconditionally.
+        let sort: LibrarySort = settings.favoritesSort == .followLibrary
+            ? settings.librarySort
+            : settings.favoritesSort.resolved
+        let sorted = SongSorting.sort(source, by: sort)
         if sorted.map(\.id) != displayedSongs.map(\.id) {
             displayedSongs = sorted
         }
@@ -100,6 +105,8 @@ struct FavoritesView: View {
                         .foregroundStyle(.primary)
                 }
                 .tint(.primary)
+
+                sortMenu
 
                 Menu {
                     Button {
@@ -197,9 +204,29 @@ struct FavoritesView: View {
         }
         .onAppear { refreshDisplayedSongs() }
         .onChange(of: searchText) { _, _ in refreshDisplayedSongs() }
+        // The library sort still matters even when this tab defers to it, so both
+        // settings have to trigger a rebuild.
         .onChange(of: settings.librarySort) { _, _ in refreshDisplayedSongs() }
+        .onChange(of: settings.favoritesSort) { _, _ in refreshDisplayedSongs() }
         .onChange(of: favorites.count) { _, _ in refreshDisplayedSongs() }
         .onChange(of: library.sortRevision) { _, _ in refreshDisplayedSongs() }
+    }
+
+    private var sortMenu: some View {
+        @Bindable var settings = settings
+
+        return Menu {
+            Picker("排序方式", selection: $settings.favoritesSort) {
+                ForEach(FavoritesSort.allCases) { option in
+                    Label(option.title, systemImage: option.icon).tag(option)
+                }
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+                .foregroundStyle(.primary)
+        }
+        .tint(.primary)
+        .accessibilityLabel("排序方式")
     }
 
     @ViewBuilder

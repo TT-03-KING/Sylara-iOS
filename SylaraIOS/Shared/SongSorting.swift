@@ -27,6 +27,16 @@ enum SongSorting {
         }
     }
 
+    /// Sorts a playlist's songs.
+    ///
+    /// A `nil` sort means "keep the playlist's own order", which is the order the
+    /// user assembled by hand (`PlaylistItem.position`). That order is already
+    /// total, so it is returned untouched rather than re-sorted.
+    static func sort(_ songs: [Song], by sort: PlaylistSort) -> [Song] {
+        guard let resolved = sort.resolved else { return songs }
+        return self.sort(songs, by: resolved)
+    }
+
     /// The time a song entered the collection, used by the "recently added"
     /// sort. It prefers the file's own timestamp and falls back to the moment
     /// the row was created, which is all that protected media-library items

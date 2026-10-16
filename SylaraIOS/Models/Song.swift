@@ -85,6 +85,36 @@ final class Song {
         return AppDirectories.musicDirectory.appendingPathComponent(localPath)
     }
 
+    /// Whether removing this song also deletes audio from disk.
+    ///
+    /// Only imported songs own a file: the file in the sandbox *is* the song.
+    /// A media-library song is a reference to something the system owns, and its
+    /// audio stays where it is.
+    var ownsAudioFile: Bool {
+        source == .imported && localPath?.isEmpty == false
+    }
+
+    /// Whether removing this song only removes Sylara's reference to it.
+    ///
+    /// iOS gives third-party apps no way to delete from the user's music library —
+    /// `MediaPlayer` can only read — so the wording has to say "remove" rather
+    /// than promise a deletion the platform does not permit.
+    var isReferenceOnly: Bool {
+        !ownsAudioFile
+    }
+
+    /// Menu label for removing this song, worded for what actually happens.
+    var removalActionTitle: String {
+        isReferenceOnly ? "从 Sylara 移除" : "从 Sylara 删除"
+    }
+
+    /// Confirmation text shown next to the removal action.
+    var removalExplanation: String {
+        isReferenceOnly
+            ? "只移除 Sylara 中的记录，不会删除系统音乐库里的原文件。"
+            : "同时从 Sylara 的沙盒中删除这个音频文件。"
+    }
+
     var displayArtist: String {
         artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知歌手" : artist
     }

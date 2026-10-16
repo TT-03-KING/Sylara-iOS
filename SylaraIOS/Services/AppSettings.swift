@@ -42,6 +42,17 @@ final class AppSettings {
     var librarySort: LibrarySort {
         didSet { defaults.set(librarySort.rawValue, forKey: Keys.librarySort) }
     }
+    /// Sort for the 喜爱 tab. `.followLibrary` keeps the previous behaviour where
+    /// the tab mirrored the library's order, so an existing user sees no change
+    /// until they deliberately pick something else.
+    var favoritesSort: FavoritesSort {
+        didSet { defaults.set(favoritesSort.rawValue, forKey: Keys.favoritesSort) }
+    }
+    /// Sort for a playlist's songs. `.manual` is the order the user added them in,
+    /// which is what the playlist used to always be.
+    var playlistSort: PlaylistSort {
+        didSet { defaults.set(playlistSort.rawValue, forKey: Keys.playlistSort) }
+    }
     /// Vertical rhythm of the player's bottom chrome. Still read by the player,
     /// but no longer exposed as a slider: the default suits every device and the
     /// control was noise.
@@ -105,6 +116,10 @@ final class AppSettings {
         artworkCornerRadius = defaults.object(forKey: Keys.artworkCornerRadius) as? Double ?? 10
         gridDensity = GridDensity(rawValue: defaults.string(forKey: Keys.gridDensity) ?? "") ?? .compact
         librarySort = Self.storedLibrarySort(defaults.string(forKey: Keys.librarySort))
+        favoritesSort = FavoritesSort(rawValue: defaults.string(forKey: Keys.favoritesSort) ?? "")
+            ?? .followLibrary
+        playlistSort = PlaylistSort(rawValue: defaults.string(forKey: Keys.playlistSort) ?? "")
+            ?? .manual
         playerBottomSpacing = defaults.object(forKey: Keys.playerBottomSpacing) as? Double ?? 26
         miniPlayerHorizontalInset = defaults.object(forKey: Keys.miniPlayerHorizontalInset) as? Double ?? 14
         playerTextColorHex = defaults.string(forKey: Keys.playerTextColorHex) ?? "#FFFFFF"
@@ -128,6 +143,8 @@ final class AppSettings {
             artworkCornerRadius: artworkCornerRadius,
             gridDensity: gridDensity.rawValue,
             librarySort: librarySort.rawValue,
+            favoritesSort: favoritesSort.rawValue,
+            playlistSort: playlistSort.rawValue,
             playerBottomSpacing: playerBottomSpacing,
             miniPlayerHorizontalInset: miniPlayerHorizontalInset,
             playerTextColorHex: playerTextColorHex,
@@ -151,6 +168,10 @@ final class AppSettings {
         artworkCornerRadius = min(28, max(0, snapshot.artworkCornerRadius))
         gridDensity = GridDensity(rawValue: snapshot.gridDensity) ?? gridDensity
         librarySort = LibrarySort(rawValue: snapshot.librarySort) ?? librarySort
+        favoritesSort = snapshot.favoritesSort
+            .flatMap(FavoritesSort.init(rawValue:)) ?? favoritesSort
+        playlistSort = snapshot.playlistSort
+            .flatMap(PlaylistSort.init(rawValue:)) ?? playlistSort
         playerBottomSpacing = min(44, max(12, snapshot.playerBottomSpacing ?? playerBottomSpacing))
         miniPlayerHorizontalInset = min(24, max(0, snapshot.miniPlayerHorizontalInset ?? miniPlayerHorizontalInset))
         playerTextColorHex = snapshot.playerTextColorHex ?? playerTextColorHex
@@ -278,6 +299,98 @@ enum GridDensity: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Sort for the 喜爱 tab.
+///
+/// It exists separately from `LibrarySort` so the tab can be given its own order.
+/// `.followLibrary` is the default and reproduces the old behaviour, where the
+/// tab had no order of its own and simply mirrored the library setting.
+enum FavoritesSort: String, Codable, CaseIterable, Identifiable {
+    case followLibrary
+    case recent
+    case title
+    case artist
+    case album
+    case playCount
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .followLibrary: return "跟随资料库"
+        case .recent: return "最近添加"
+        case .title: return "歌曲名称"
+        case .artist: return "歌手"
+        case .album: return "专辑"
+        case .playCount: return "播放次数"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .followLibrary: return "arrow.triangle.2.circlepath"
+        default: return resolved.icon
+        }
+    }
+
+    /// The library sort this maps to, or `nil` when it defers to the library.
+    var resolved: LibrarySort {
+        switch self {
+        case .followLibrary: return .recent
+        case .recent: return .recent
+        case .title: return .title
+        case .artist: return .artist
+        case .album: return .album
+        case .playCount: return .playCount
+        }
+    }
+}
+
+/// Sort for the songs inside a playlist.
+///
+/// `.manual` is the playlist's own stored order (`PlaylistItem.position`), which
+/// is what a playlist has always been. It leads the list because it is the
+/// meaningful default: a playlist is a sequence the user assembled by hand.
+enum PlaylistSort: String, Codable, CaseIterable, Identifiable {
+    case manual
+    case recent
+    case title
+    case artist
+    case album
+    case playCount
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .manual: return "添加顺序"
+        case .recent: return "最近添加"
+        case .title: return "歌曲名称"
+        case .artist: return "歌手"
+        case .album: return "专辑"
+        case .playCount: return "播放次数"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .manual: return "list.number"
+        default: return resolved.icon
+        }
+    }
+
+    /// `nil` for `.manual`, meaning "keep the playlist's own order".
+    var resolved: LibrarySort? {
+        switch self {
+        case .manual: return nil
+        case .recent: return .recent
+        case .title: return .title
+        case .artist: return .artist
+        case .album: return .album
+        case .playCount: return .playCount
+        }
+    }
+}
+
 enum LibrarySort: String, Codable, CaseIterable, Identifiable {
     case recent
     case title
@@ -323,6 +436,8 @@ private enum Keys {
     static let artworkCornerRadius = "sylara.ios.artworkCornerRadius"
     static let gridDensity = "sylara.ios.gridDensity"
     static let librarySort = "sylara.ios.librarySort"
+    static let favoritesSort = "sylara.ios.favoritesSort"
+    static let playlistSort = "sylara.ios.playlistSort"
     static let playerBottomSpacing = "sylara.ios.playerBottomSpacing"
     static let miniPlayerHorizontalInset = "sylara.ios.miniPlayerHorizontalInset"
     static let playerTextColorHex = "sylara.ios.playerTextColorHex"

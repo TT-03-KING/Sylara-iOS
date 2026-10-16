@@ -305,6 +305,21 @@ struct SettingsView: View {
                 }
             }
 
+            Picker("喜爱排序", selection: $settings.favoritesSort) {
+                ForEach(FavoritesSort.allCases) { sort in
+                    Label(sort.title, systemImage: sort.icon).tag(sort)
+                }
+            }
+
+            Picker("歌单排序", selection: $settings.playlistSort) {
+                ForEach(PlaylistSort.allCases) { sort in
+                    Label(sort.title, systemImage: sort.icon).tag(sort)
+                }
+            }
+            Text("歌单默认按添加顺序排列；封面默认取最后添加的歌曲，也可在歌单中手动指定。")
+                .font(Ty.caption)
+                .foregroundStyle(.secondary)
+
             ColorPicker(
                 "播放文字颜色",
                 selection: Binding(
