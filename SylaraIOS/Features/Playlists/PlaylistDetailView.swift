@@ -59,10 +59,6 @@ struct PlaylistDetailView: View {
         Group {
             if isPlaylistEmpty {
                 VStack(spacing: 0) {
-                    // The populated branch carries the header inside its scroll
-                    // view; the empty branch has nothing to scroll, so it gets one
-                    // here to keep the title visible in both states.
-                    header(isEmpty: true)
                     EmptyStateView(
                         icon: "music.note.badge.plus",
                         title: "请先添加歌曲",
@@ -74,7 +70,7 @@ struct PlaylistDetailView: View {
                 }
             } else if songs.isEmpty {
                 VStack(spacing: 0) {
-                    header(isEmpty: false)
+                    actionBar
                     EmptyStateView(
                         icon: "magnifyingglass",
                         title: "暂无相关歌曲",
@@ -86,61 +82,29 @@ struct PlaylistDetailView: View {
                 grid
             }
         }
-        // The title lives in the content, not the navigation bar. As a
-        // `.principal` toolbar item it shared the bar with a select button on one
-        // side and three icons on the other, which left roughly a third of the
-        // width for the name — "城市通勤" already clipped to "城市…".
+        // The title is back in the navigation bar, centred, and everything that
+        // acts on the whole playlist is folded into the trailing menu. A bar with
+        // a select button on one side and several icons on the other squeezed the
+        // name to a third of the width; a single menu leaves it the room it needs
+        // while keeping every action one tap away.
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if !isPlaylistEmpty {
-                    Button(isSelecting ? "完成" : "选择") {
-                        isSelecting.toggle()
-                        if !isSelecting {
-                            selectedIDs.removeAll()
-                        }
-                    }
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text(playlist.name)
+                        .font(Ty.sectionTitle)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("\(playlist.orderedSongs.count) 首歌曲")
+                        .font(Ty.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
                 }
+            }
 
-                Menu {
-                    Button {
-                        showsAddSongs = true
-                    } label: {
-                        Label("添加歌曲", systemImage: "plus")
-                    }
-                    Button {
-                        renameText = playlist.name
-                        showsRename = true
-                    } label: {
-                        Label("重命名歌单", systemImage: "pencil")
-                    }
-                    Button {
-                        showsCoverPicker = true
-                    } label: {
-                        Label("选择封面", systemImage: "photo.on.rectangle")
-                    }
-                    if playlist.hasCustomCover {
-                        Button {
-                            library.setPlaylistCover(nil, for: playlist)
-                            library.notify("已恢复自动封面")
-                        } label: {
-                            Label("恢复自动封面", systemImage: "arrow.uturn.backward")
-                        }
-                    }
-                    Button {
-                        exportPlaylist()
-                    } label: {
-                        Label("导出歌单", systemImage: "square.and.arrow.up")
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        showsDelete = true
-                    } label: {
-                        Label("删除歌单", systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
+            ToolbarItem(placement: .topBarTrailing) {
+                playlistActionsMenu(isEmpty: isPlaylistEmpty)
             }
         }
         .searchable(text: $searchText, prompt: "在歌单中搜索")
@@ -245,81 +209,120 @@ struct PlaylistDetailView: View {
         }
     }
 
-    /// Title, count and the actions that act on the whole playlist.
+    /// Play and sort, above the grid.
     ///
-    /// Laid out as its own band under the navigation bar: the name and count on
-    /// the left, the two actions aligned to the right on the same line.
-    ///
-    /// The actions are circular icon buttons rather than a wide capsule with a
-    /// word in it. A single pill on the left with one small glyph stranded on the
-    /// right left the row visually unbalanced; two matched circles at the trailing
-    /// edge give it a clear resting point and keep the title's line to itself.
-    private func header(isEmpty: Bool) -> some View {
-        HStack(alignment: .center, spacing: Sp.m) {
-            VStack(alignment: .leading, spacing: Sp.xxs) {
-                Text(playlist.name)
-                    .font(Ty.pageTitle)
-                    // Two lines is enough for any reasonable name and still
-                    // leaves the grid most of the screen.
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .accessibilityAddTraits(.isHeader)
-                // `playlist.items.count` would count entries whose song was
-                // deleted; the resolved count is what the grid actually shows.
-                Text("\(playlist.orderedSongs.count) 首歌曲")
-                    .font(Ty.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+    /// Only these two stay out of the menu: they act on the songs being looked at
+    /// and are worth a tap, whereas renaming or deleting a playlist is rare. The
+    /// name and count moved back to the navigation bar, so this row no longer has
+    /// to share its line with a title.
+    private var actionBar: some View {
+        HStack(spacing: Sp.s) {
+            // Primary action: filled, and the only accent-coloured control here.
+            Button {
+                // The player picks the opening song from the current playback
+                // mode, and queues the whole playlist rather than the search
+                // results.
+                player.playAll(in: orderedSongs, title: playlist.name)
+            } label: {
+                Image(systemName: playGlyph)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(Color.accentColor, in: Circle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(.plain)
+            .accessibilityLabel(playButtonTitle)
 
-            if !isEmpty {
-                HStack(spacing: Sp.s) {
-                    // Primary action: filled, and the only accent-coloured control
-                    // in the row.
-                    Button {
-                        // The player picks the opening song from the current
-                        // playback mode, and queues the whole playlist rather than
-                        // the search results.
-                        player.playAll(in: orderedSongs, title: playlist.name)
-                    } label: {
-                        Image(systemName: playGlyph)
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 46, height: 46)
-                            .background(Color.accentColor, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(playButtonTitle)
+            sortMenu
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 46, height: 46)
+                .background(Color.primary.opacity(0.06), in: Circle())
+                // `contentShape` so the whole circle is tappable; a bare Image
+                // only hit-tests its own glyph bounds.
+                .contentShape(Circle())
 
-                    sortMenu
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 46, height: 46)
-                        .background(Color.primary.opacity(0.06), in: Circle())
-                        // `contentShape` so the whole circle is tappable; a bare
-                        // Image only hit-tests its own glyph bounds.
-                        .contentShape(Circle())
-                }
-            }
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, Sp.gutter)
         .padding(.top, Sp.s)
-        .padding(.bottom, Sp.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Matches the grid behind it so the band does not read as a separate
-        // panel floating over the list.
-        .background(Color(uiColor: .systemGroupedBackground))
+        .padding(.bottom, Sp.xs)
+    }
+
+    /// Everything that acts on the whole playlist, in one trailing menu.
+    ///
+    /// Items are ordered by label length — shortest first — so the list reads as a
+    /// tidy ramp instead of an arbitrary jumble. The destructive action sits alone
+    /// at the bottom behind a divider regardless of its length.
+    @ViewBuilder
+    private func playlistActionsMenu(isEmpty: Bool) -> some View {
+        Menu {
+            if !isEmpty {
+                Button {
+                    isSelecting.toggle()
+                    if !isSelecting {
+                        selectedIDs.removeAll()
+                    }
+                } label: {
+                    Label(isSelecting ? "完成" : "选择", systemImage: "checkmark.circle")
+                }
+            }
+            // 4 characters.
+            Button {
+                exportPlaylist()
+            } label: {
+                Label("导出歌单", systemImage: "square.and.arrow.up")
+            }
+            // 4 characters.
+            Button {
+                showsAddSongs = true
+            } label: {
+                Label("添加歌曲", systemImage: "plus")
+            }
+            // 5 characters.
+            Button {
+                showsCoverPicker = true
+            } label: {
+                Label("选择封面", systemImage: "photo.on.rectangle")
+            }
+            if playlist.hasCustomCover {
+                // 6 characters.
+                Button {
+                    library.setPlaylistCover(nil, for: playlist)
+                    library.notify("已恢复自动封面")
+                } label: {
+                    Label("恢复自动封面", systemImage: "arrow.uturn.backward")
+                }
+            }
+            // 6 characters.
+            Button {
+                renameText = playlist.name
+                showsRename = true
+            } label: {
+                Label("重命名歌单", systemImage: "pencil")
+            }
+
+            Divider()
+
+            // Destructive last, and always below the divider.
+            Button(role: .destructive) {
+                showsDelete = true
+            } label: {
+                Label("删除歌单", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .accessibilityLabel("歌单操作")
     }
 
     private var grid: some View {
         ScrollView {
             VStack(spacing: 0) {
-                // The header scrolls with the content instead of being pinned by
-                // `safeAreaInset`. As a pinned inset it was applied to a `Group`,
-                // which has no size of its own to inset, so the grid was laid out
-                // below it and left a tall empty band between the buttons and the
-                // first row.
-                header(isEmpty: playlist.orderedSongs.isEmpty)
+                // Scrolls with the grid rather than being pinned: as a pinned
+                // `safeAreaInset` on the enclosing `Group` — which has no size of
+                // its own — it pushed the grid down and left a tall empty band.
+                actionBar
 
                 LazyVGrid(
                     columns: [
@@ -335,6 +338,7 @@ struct PlaylistDetailView: View {
                     }
                 }
                 .padding(.horizontal, Sp.gutter)
+                .padding(.top, Sp.xs)
                 .padding(.bottom, LayoutMetrics.miniPlayerTotalHeight + Sp.l)
                 .animation(Motion.cell, value: songs.map(\.id))
             }

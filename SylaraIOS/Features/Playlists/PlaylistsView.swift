@@ -17,17 +17,11 @@ struct PlaylistsView: View {
     @State private var showsExporter = false
     @State private var showsImporter = false
     @State private var transferError: String?
-    /// Colour sampled from the first playlist's cover, used for the soft wash at
-    /// the top of the page. `nil` until it resolves, which simply means no wash.
-    @State private var headerTint: Color?
     @AppStorage("sylara.ios.playlistsViewStyle") private var viewStyle: PlaylistViewStyle = .list
 
     var body: some View {
         Group {
             if playlists.isEmpty {
-                // The empty state had no background of its own, so it fell back to
-                // the system default while the populated list is grouped grey —
-                // the page changed colour as soon as the first playlist existed.
                 EmptyStateView(
                     icon: "rectangle.stack.badge.plus",
                     title: "还没有歌单",
@@ -35,36 +29,9 @@ struct PlaylistsView: View {
                     actionTitle: "新建歌单",
                     action: { showsCreatePlaylist = true }
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(uiColor: .systemGroupedBackground))
             } else {
                 playlistContent
             }
-        }
-        // A wash of the first cover's colour behind the top of the list, fading
-        // out downwards.
-        //
-        // `background`, not `overlay`: as an overlay it painted *on top of* the
-        // rows and tinted the covers themselves. Behind them it only colours the
-        // surface, which is the intent. It is still one colour underneath, so the
-        // horizontal seam the unified background removed does not come back.
-        .background(alignment: .top) {
-            if let headerTint {
-                LinearGradient(
-                    colors: [headerTint.opacity(0.22), headerTint.opacity(0.0)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 240)
-                .allowsHitTesting(false)
-                .ignoresSafeArea()
-            }
-        }
-        // Re-samples when the first playlist's cover changes, not only when a
-        // different playlist becomes first: adding a song or picking a cover
-        // changes the colour while the playlist id stays the same.
-        .task(id: headerTintKey) {
-            await loadHeaderTint()
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -196,20 +163,17 @@ struct PlaylistsView: View {
                 // screen edge while the row content is inset by the gutter, which
                 // made it read as a misaligned table rule rather than a divider.
                 .listRowSeparator(.hidden)
-                // `.listRowBackground(Color.clear)` is what actually unifies the
-                // page. `.scrollContentBackground(.hidden)` below only clears the
-                // scroll view's own backdrop; every row still painted an opaque
-                // `.systemBackground`, so the list stayed white while the area
-                // past the last row showed the grouped colour — the hard
-                // horizontal step this was meant to remove.
-                .listRowBackground(Color.clear)
                 .contextMenu {
                     playlistMenu(playlist)
                 }
             }
             .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(Color(uiColor: .systemGroupedBackground))
+            // Left to the system. Painting a background here cannot unify the page
+            // by itself: `.scrollContentBackground` only clears the scroll view's
+            // backdrop, while each row keeps an opaque one, so the list and the
+            // area past its last row still met at a hard edge. Rather than fight
+            // that, the default surface is used and only the separators are
+            // suppressed, which is what actually removed the harsh rule.
             .animation(Motion.cell, value: playlists.map(\.id))
 
         case .grid:
@@ -284,31 +248,6 @@ struct PlaylistsView: View {
         )
     }
 
-    /// Identity for the header tint: the first playlist and the cover it resolves
-    /// to. Keying on the playlist id alone missed the common case of adding a song
-    /// to the playlist that happens to be first, which changes its cover without
-    /// changing its id.
-    private var headerTintKey: String {
-        guard let playlist = playlists.first else { return "none" }
-        let coverID = playlist.coverSong?.id.uuidString ?? "no-cover"
-        return "\(playlist.id.uuidString)-\(coverID)"
-    }
-
-    /// Samples the first cover's dominant colour for the header wash.
-    ///
-    /// The first playlist is the anchor: the list is ordered, so the top row is
-    /// the one the eye lands on first. Sampling every row would turn the page into
-    /// a patchwork and make the colour jump on every scroll.
-    private func loadHeaderTint() async {
-        guard let cover = playlists.first?.coverSong else {
-            headerTint = nil
-            return
-        }
-        let sampled = await ArtworkImageCache.shared.colorAsync(for: cover)
-        guard !Task.isCancelled else { return }
-        headerTint = sampled.map(Color.init(uiColor:))
-    }
-
     private func exportAll() {
         do {
             transferDocument = TransferDocument(data: try library.exportPlaylists())
@@ -375,9 +314,10 @@ private struct PlaylistRow: View {
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(.tertiary)
         }
-        // More generous than before: with the separators gone, this padding is
-        // the only thing separating one playlist from the next.
-        .padding(.vertical, Sp.s + 2)
+        // Back to the original row padding: the separators are gone, but the
+        // previous gap was comfortable and the extra space only made the list feel
+        // emptier.
+        .padding(.vertical, 7)
         .contentShape(Rectangle())
     }
 }
