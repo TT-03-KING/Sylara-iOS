@@ -58,19 +58,30 @@ struct PlaylistDetailView: View {
 
         Group {
             if isPlaylistEmpty {
-                EmptyStateView(
-                    icon: "music.note.badge.plus",
-                    title: "请先添加歌曲",
-                    message: "点击右上角加号，从资料库中选择歌曲加入这个歌单。",
-                    actionTitle: "添加歌曲",
-                    action: { showsAddSongs = true }
-                )
+                VStack(spacing: 0) {
+                    // The populated branch carries the header inside its scroll
+                    // view; the empty branch has nothing to scroll, so it gets one
+                    // here to keep the title visible in both states.
+                    header(isEmpty: true)
+                    EmptyStateView(
+                        icon: "music.note.badge.plus",
+                        title: "请先添加歌曲",
+                        message: "点击右上角加号，从资料库中选择歌曲加入这个歌单。",
+                        actionTitle: "添加歌曲",
+                        action: { showsAddSongs = true }
+                    )
+                    Spacer(minLength: 0)
+                }
             } else if songs.isEmpty {
-                EmptyStateView(
-                    icon: "magnifyingglass",
-                    title: "暂无相关歌曲",
-                    message: "换个搜索词试试呢~"
-                )
+                VStack(spacing: 0) {
+                    header(isEmpty: false)
+                    EmptyStateView(
+                        icon: "magnifyingglass",
+                        title: "暂无相关歌曲",
+                        message: "换个搜索词试试呢~"
+                    )
+                    Spacer(minLength: 0)
+                }
             } else {
                 grid
             }
@@ -79,9 +90,6 @@ struct PlaylistDetailView: View {
         // `.principal` toolbar item it shared the bar with a select button on one
         // side and three icons on the other, which left roughly a third of the
         // width for the name — "城市通勤" already clipped to "城市…".
-        .safeAreaInset(edge: .top, spacing: 0) {
-            header(isEmpty: isPlaylistEmpty)
-        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -217,23 +225,37 @@ struct PlaylistDetailView: View {
         .accessibilityLabel("排序方式")
     }
 
-    /// Label for the primary play button, worded for what it will actually do.
+    /// Glyph for the primary play button, reflecting what it will do.
     ///
-    /// In a shuffled mode the button starts on a random song, so calling it
-    /// "播放" would be misleading — it says "随机播放" there instead.
+    /// The button is icon-only, so the mode is carried by the symbol rather than
+    /// by a word. A shuffled mode shows the shuffle glyph — a plain triangle would
+    /// look like "play in order" while it actually starts on a random song.
+    private var playGlyph: String {
+        switch player.playbackMode {
+        case .sequential: return "play.fill"
+        case .trueRandom, .stableRandom: return "shuffle"
+        }
+    }
+
+    /// Spoken label for the play button.
     private var playButtonTitle: String {
         switch player.playbackMode {
-        case .sequential: return "播放"
-        case .trueRandom, .stableRandom: return "随机播放"
+        case .sequential: return "播放全部"
+        case .trueRandom, .stableRandom: return "随机播放全部"
         }
     }
 
     /// Title, count and the actions that act on the whole playlist.
     ///
-    /// Laid out as its own band under the navigation bar so the name gets the
-    /// full width and wraps rather than being truncated to make room for icons.
+    /// Laid out as its own band under the navigation bar: the name and count on
+    /// the left, the two actions aligned to the right on the same line.
+    ///
+    /// The actions are circular icon buttons rather than a wide capsule with a
+    /// word in it. A single pill on the left with one small glyph stranded on the
+    /// right left the row visually unbalanced; two matched circles at the trailing
+    /// edge give it a clear resting point and keep the title's line to itself.
     private func header(isEmpty: Bool) -> some View {
-        VStack(alignment: .leading, spacing: Sp.s) {
+        HStack(alignment: .center, spacing: Sp.m) {
             VStack(alignment: .leading, spacing: Sp.xxs) {
                 Text(playlist.name)
                     .font(Ty.pageTitle)
@@ -248,42 +270,41 @@ struct PlaylistDetailView: View {
                     .font(Ty.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if !isEmpty {
                 HStack(spacing: Sp.s) {
+                    // Primary action: filled, and the only accent-coloured control
+                    // in the row.
                     Button {
-                        // Delegated to the player, which chooses the opening song
-                        // from the current playback mode: sequential starts at the
-                        // top, the shuffled modes start on a random song.
-                        //
-                        // Plays the whole playlist, not the search results: the
-                        // button is labelled for the playlist, and queueing only
-                        // what happens to match the search box would be a silence
-                        // trap once the user clears it.
+                        // The player picks the opening song from the current
+                        // playback mode, and queues the whole playlist rather than
+                        // the search results.
                         player.playAll(in: orderedSongs, title: playlist.name)
                     } label: {
-                        Label(playButtonTitle, systemImage: "play.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, Sp.m)
-                            .padding(.vertical, Sp.xs + 2)
-                            .background(Color.accentColor, in: Capsule())
+                        Image(systemName: playGlyph)
+                            .font(.system(size: 17, weight: .bold))
                             .foregroundStyle(.white)
+                            .frame(width: 46, height: 46)
+                            .background(Color.accentColor, in: Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(playButtonTitle)
 
-                    Spacer(minLength: Sp.xs)
-
                     sortMenu
-                        // `contentShape` so the whole 44pt square is tappable; a
-                        // bare Image only hit-tests its own glyph bounds.
-                        .minimumHitTarget()
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 46, height: 46)
+                        .background(Color.primary.opacity(0.06), in: Circle())
+                        // `contentShape` so the whole circle is tappable; a bare
+                        // Image only hit-tests its own glyph bounds.
+                        .contentShape(Circle())
                 }
             }
         }
         .padding(.horizontal, Sp.gutter)
-        .padding(.top, Sp.xs)
-        .padding(.bottom, Sp.s)
+        .padding(.top, Sp.s)
+        .padding(.bottom, Sp.m)
         .frame(maxWidth: .infinity, alignment: .leading)
         // Matches the grid behind it so the band does not read as a separate
         // panel floating over the list.
@@ -292,63 +313,75 @@ struct PlaylistDetailView: View {
 
     private var grid: some View {
         ScrollView {
-            LazyVGrid(
-                columns: [
-                    GridItem(
-                        .adaptive(minimum: gridMinimum),
-                        spacing: gridSpacing
-                    )
-                ],
-                spacing: gridSpacing
-            ) {
-                ForEach(songs) { song in
-                    SongGridCell(
-                        song: song,
-                        isSelecting: isSelecting,
-                        isSelected: selectedIDs.contains(song.id),
-                        isCurrent: player.currentSong?.id == song.id,
-                        isPlaying: player.isPlaying,
-                        cornerRadius: CGFloat(settings.artworkCornerRadius)
-                    )
-                    .contextMenu {
-                        Button {
-                            library.toggleFavorite(song)
-                        } label: {
-                            Label(
-                                song.isFavorite ? "取消喜爱" : "加入喜爱",
-                                systemImage: song.isFavorite ? "heart.slash" : "heart"
-                            )
-                        }
-                        Button {
-                            playlistPickerSongs = [song]
-                            showsPlaylistPicker = true
-                        } label: {
-                            Label("加入其他歌单", systemImage: "text.badge.plus")
-                        }
-                        Button {
-                            lyricsTarget = song
-                            showsLyricsImporter = true
-                        } label: {
-                            Label("导入歌词", systemImage: "captions.bubble")
-                        }
-                        Divider()
-                        Button(role: .destructive) {
-                            library.removeSongs([song], from: playlist)
-                        } label: {
-                            Label("从歌单移除", systemImage: "minus.circle")
-                        }
+            VStack(spacing: 0) {
+                // The header scrolls with the content instead of being pinned by
+                // `safeAreaInset`. As a pinned inset it was applied to a `Group`,
+                // which has no size of its own to inset, so the grid was laid out
+                // below it and left a tall empty band between the buttons and the
+                // first row.
+                header(isEmpty: playlist.orderedSongs.isEmpty)
+
+                LazyVGrid(
+                    columns: [
+                        GridItem(
+                            .adaptive(minimum: gridMinimum),
+                            spacing: gridSpacing
+                        )
+                    ],
+                    spacing: gridSpacing
+                ) {
+                    ForEach(songs) { song in
+                        songCell(song)
                     }
-                    .onTapGesture {
-                        handleTap(song)
-                    }
-                    .transition(.scale(scale: 0.96).combined(with: .opacity))
                 }
+                .padding(.horizontal, Sp.gutter)
+                .padding(.bottom, LayoutMetrics.miniPlayerTotalHeight + Sp.l)
+                .animation(Motion.cell, value: songs.map(\.id))
             }
-            .padding(.horizontal, Sp.gutter)
-            .padding(.top, Sp.s)
-            .padding(.bottom, LayoutMetrics.miniPlayerTotalHeight + Sp.l)
-            .animation(Motion.cell, value: songs.map(\.id))
         }
+    }
+
+    private func songCell(_ song: Song) -> some View {
+        SongGridCell(
+            song: song,
+            isSelecting: isSelecting,
+            isSelected: selectedIDs.contains(song.id),
+            isCurrent: player.currentSong?.id == song.id,
+            isPlaying: player.isPlaying,
+            cornerRadius: CGFloat(settings.artworkCornerRadius)
+        )
+        .contextMenu {
+            Button {
+                library.toggleFavorite(song)
+            } label: {
+                Label(
+                    song.isFavorite ? "取消喜爱" : "加入喜爱",
+                    systemImage: song.isFavorite ? "heart.slash" : "heart"
+                )
+            }
+            Button {
+                playlistPickerSongs = [song]
+                showsPlaylistPicker = true
+            } label: {
+                Label("加入其他歌单", systemImage: "text.badge.plus")
+            }
+            Button {
+                lyricsTarget = song
+                showsLyricsImporter = true
+            } label: {
+                Label("导入歌词", systemImage: "captions.bubble")
+            }
+            Divider()
+            Button(role: .destructive) {
+                library.removeSongs([song], from: playlist)
+            } label: {
+                Label("从歌单移除", systemImage: "minus.circle")
+            }
+        }
+        .onTapGesture {
+            handleTap(song)
+        }
+        .transition(.scale(scale: 0.96).combined(with: .opacity))
     }
 
     private var errorBinding: Binding<Bool> {

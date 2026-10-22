@@ -196,16 +196,19 @@ struct PlaylistsView: View {
                 // screen edge while the row content is inset by the gutter, which
                 // made it read as a misaligned table rule rather than a divider.
                 .listRowSeparator(.hidden)
+                // `.listRowBackground(Color.clear)` is what actually unifies the
+                // page. `.scrollContentBackground(.hidden)` below only clears the
+                // scroll view's own backdrop; every row still painted an opaque
+                // `.systemBackground`, so the list stayed white while the area
+                // past the last row showed the grouped colour — the hard
+                // horizontal step this was meant to remove.
+                .listRowBackground(Color.clear)
                 .contextMenu {
                     playlistMenu(playlist)
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            // One surface for the list and the empty area below it. The list used
-            // to paint `.systemBackground` (white in light mode) while this
-            // background was grouped grey, so the boundary where the last row
-            // ended showed as a hard horizontal step.
             .background(Color(uiColor: .systemGroupedBackground))
             .animation(Motion.cell, value: playlists.map(\.id))
 
@@ -353,7 +356,9 @@ private struct PlaylistRow: View {
                 Text(playlist.name)
                     .font(.system(size: 17, weight: .semibold))
                     .lineLimit(1)
-                Text("\(playlist.items.count) 首歌曲")
+                // Resolved count, matching the detail header: an item whose song
+                // was deleted would otherwise be counted here but not shown there.
+                Text("\(playlist.orderedSongs.count) 首歌曲")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
                 if let cover = playlist.coverSong {
@@ -370,7 +375,9 @@ private struct PlaylistRow: View {
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(.tertiary)
         }
-        .padding(.vertical, 7)
+        // More generous than before: with the separators gone, this padding is
+        // the only thing separating one playlist from the next.
+        .padding(.vertical, Sp.s + 2)
         .contentShape(Rectangle())
     }
 }
