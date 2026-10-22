@@ -17,11 +17,17 @@ struct PlaylistsView: View {
     @State private var showsExporter = false
     @State private var showsImporter = false
     @State private var transferError: String?
+    /// Colour sampled from the first playlist's cover, used for the soft wash at
+    /// the top of the page. `nil` until it resolves, which simply means no wash.
+    @State private var headerTint: Color?
     @AppStorage("sylara.ios.playlistsViewStyle") private var viewStyle: PlaylistViewStyle = .list
 
     var body: some View {
         Group {
             if playlists.isEmpty {
+                // The empty state had no background of its own, so it fell back to
+                // the system default while the populated list is grouped grey —
+                // the page changed colour as soon as the first playlist existed.
                 EmptyStateView(
                     icon: "rectangle.stack.badge.plus",
                     title: "还没有歌单",
@@ -29,9 +35,36 @@ struct PlaylistsView: View {
                     actionTitle: "新建歌单",
                     action: { showsCreatePlaylist = true }
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(uiColor: .systemGroupedBackground))
             } else {
                 playlistContent
             }
+        }
+        // A wash of the first cover's colour behind the top of the list, fading
+        // out downwards.
+        //
+        // `background`, not `overlay`: as an overlay it painted *on top of* the
+        // rows and tinted the covers themselves. Behind them it only colours the
+        // surface, which is the intent. It is still one colour underneath, so the
+        // horizontal seam the unified background removed does not come back.
+        .background(alignment: .top) {
+            if let headerTint {
+                LinearGradient(
+                    colors: [headerTint.opacity(0.22), headerTint.opacity(0.0)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 240)
+                .allowsHitTesting(false)
+                .ignoresSafeArea()
+            }
+        }
+        // Re-samples when the first playlist's cover changes, not only when a
+        // different playlist becomes first: adding a song or picking a cover
+        // changes the colour while the playlist id stays the same.
+        .task(id: headerTintKey) {
+            await loadHeaderTint()
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -158,21 +191,21 @@ struct PlaylistsView: View {
                 } label: {
                     PlaylistRow(playlist: playlist)
                 }
-                // Rows used to hide both their separator and their background,
-                // which left this list without the separators every other list
-                // has.
-                .listRowSeparator(.visible)
-                // `.separator` is a `HierarchicalShapeStyle`, not a `Color`, so
-                // it has to be resolved before it can be used as a tint.
-                .listRowSeparatorTint(Color(uiColor: .separator))
+                // No separators: each row already carries a 72pt cover and plenty
+                // of padding, so a hairline adds nothing. It also ran from the
+                // screen edge while the row content is inset by the gutter, which
+                // made it read as a misaligned table rule rather than a divider.
+                .listRowSeparator(.hidden)
                 .contextMenu {
                     playlistMenu(playlist)
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            // A scrolling material background re-samples its blur every frame;
-            // a static surface keeps scrolling smooth and matches the other tabs.
+            // One surface for the list and the empty area below it. The list used
+            // to paint `.systemBackground` (white in light mode) while this
+            // background was grouped grey, so the boundary where the last row
+            // ended showed as a hard horizontal step.
             .background(Color(uiColor: .systemGroupedBackground))
             .animation(Motion.cell, value: playlists.map(\.id))
 
@@ -246,6 +279,31 @@ struct PlaylistsView: View {
             get: { transferError != nil },
             set: { if !$0 { transferError = nil } }
         )
+    }
+
+    /// Identity for the header tint: the first playlist and the cover it resolves
+    /// to. Keying on the playlist id alone missed the common case of adding a song
+    /// to the playlist that happens to be first, which changes its cover without
+    /// changing its id.
+    private var headerTintKey: String {
+        guard let playlist = playlists.first else { return "none" }
+        let coverID = playlist.coverSong?.id.uuidString ?? "no-cover"
+        return "\(playlist.id.uuidString)-\(coverID)"
+    }
+
+    /// Samples the first cover's dominant colour for the header wash.
+    ///
+    /// The first playlist is the anchor: the list is ordered, so the top row is
+    /// the one the eye lands on first. Sampling every row would turn the page into
+    /// a patchwork and make the colour jump on every scroll.
+    private func loadHeaderTint() async {
+        guard let cover = playlists.first?.coverSong else {
+            headerTint = nil
+            return
+        }
+        let sampled = await ArtworkImageCache.shared.colorAsync(for: cover)
+        guard !Task.isCancelled else { return }
+        headerTint = sampled.map(Color.init(uiColor:))
     }
 
     private func exportAll() {

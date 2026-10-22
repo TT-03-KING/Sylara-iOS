@@ -159,6 +159,33 @@ final class AudioPlayerService {
         playCurrent(startAt: 0, autoplay: true)
     }
 
+    /// Plays a whole collection, choosing the opening song from the play mode.
+    ///
+    /// The caller used to hand `songs.first` to `play(song:in:title:)`, and
+    /// because `orderedQueue` keeps the song it is given at the front and only
+    /// shuffles the rest, that made a shuffled mode open on the first track
+    /// anyway — the queue order was random but the *starting* song never was.
+    /// Picking the opening song here keeps the rule next to `playbackMode`
+    /// instead of repeating it in every screen that offers a "play all" button.
+    func playAll(in songs: [Song], title: String) {
+        let normalized = Song.uniqueList(songs)
+        guard let start = startingSong(in: normalized) else { return }
+        play(song: start, in: normalized, title: title)
+    }
+
+    /// The song a "play all" should begin with.
+    private func startingSong(in songs: [Song]) -> Song? {
+        switch playbackMode {
+        case .sequential:
+            // An ordered mode starts where the list does.
+            return songs.first
+        case .trueRandom, .stableRandom:
+            // Both shuffled modes still place the given song first and shuffle the
+            // remainder, so the opening track has to be chosen here.
+            return songs.randomElement()
+        }
+    }
+
     func togglePlayPause() {
         guard currentSong != nil else { return }
         isPlaying ? pause() : resume()

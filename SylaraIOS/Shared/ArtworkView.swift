@@ -61,8 +61,36 @@ final class ArtworkImageCache {
     }
 
     /// Cache hit without any decoding work, for views that render immediately.
+    ///
+    /// Falls back to a larger cached rendition of the same cover. Sizes are cached
+    /// separately — the player's large artwork is 900pt and its compact header is
+    /// 220pt — so without this, switching panels missed the 220 cache, drew the
+    /// placeholder for a frame, and only then decoded. Any larger entry is
+    /// visually identical once SwiftUI scales it down, and using it is what makes
+    /// the transition seamless.
     func cachedImage(for song: Song, maxSide: CGFloat) -> UIImage? {
-        images.object(forKey: imageKey(for: song, maxSide: maxSide))
+        let key = imageKey(for: song, maxSide: maxSide)
+        if let exact = images.object(forKey: key) {
+            return exact
+        }
+        return largerCachedImage(for: song, atLeast: maxSide)
+    }
+
+    /// The smallest cached rendition that is at least `maxSide` wide.
+    ///
+    /// Segmented rather than exhaustive: the app only ever asks for a handful of
+    /// sizes, and walking them in ascending order finds the closest one that is
+    /// big enough before the much larger player artwork.
+    private func largerCachedImage(for song: Song, atLeast maxSide: CGFloat) -> UIImage? {
+        // Every size the app actually requests, ascending. Smaller sizes are
+        // filtered out: scaling one up would look worse than the placeholder.
+        let candidateSides: [CGFloat] = [220, 320, 420, 480, 600, 900]
+        for side in candidateSides where side > maxSide {
+            if let image = images.object(forKey: imageKey(for: song, maxSide: side)) {
+                return image
+            }
+        }
+        return nil
     }
 
     private func imageKey(for song: Song, maxSide: CGFloat) -> NSString {
@@ -333,9 +361,13 @@ struct ArtworkView: View {
                         // container: a `GeometryReader` per cell added a layout
                         // pass for every visible cover just to compute one glyph
                         // size.
+                        //
+                        // `.secondary` rather than white: the placeholder is a
+                        // light grey fill, so a white glyph was nearly invisible
+                        // on it in light mode.
                         Image(systemName: "music.note")
                             .font(.system(size: 30 * (symbolScale / 0.28), weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.86))
+                            .foregroundStyle(.secondary)
                     }
                 }
                 // Clipping here bounds the fill overflow to the square. Without
@@ -387,29 +419,15 @@ struct ArtworkView: View {
         artworkKey = loadKey
     }
 
+    /// Shown for the moment before a cover is ready.
+    ///
+    /// Deliberately neutral. This used to be a gradient whose hue came from
+    /// hashing the song's title/artist/album, so most songs got a colour that had
+    /// no relationship to their actual cover — and songs that hashed into the
+    /// green range flashed a very obvious green while switching between the player
+    /// panels. A grey placeholder is invisible when the real cover follows, which
+    /// is the point.
     private var placeholder: some View {
-        LinearGradient(
-            colors: placeholderColors,
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-
-    private var placeholderColors: [Color] {
-        guard let song else {
-            return [Color.gray.opacity(0.42), Color.gray.opacity(0.18)]
-        }
-        let seed = stableSeed(song.title + song.artist + song.album)
-        let hue = Double(seed % 360) / 360
-        return [
-            Color(hue: hue, saturation: 0.48, brightness: 0.78),
-            Color(hue: (hue + 0.12).truncatingRemainder(dividingBy: 1), saturation: 0.34, brightness: 0.42)
-        ]
-    }
-
-    private func stableSeed(_ value: String) -> Int {
-        value.unicodeScalars.reduce(7) { partial, scalar in
-            (partial * 31 + Int(scalar.value)) & 0x7FFF_FFFF
-        }
+        Color(uiColor: .secondarySystemFill)
     }
 }

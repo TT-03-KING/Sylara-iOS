@@ -24,9 +24,17 @@ struct PlaylistDetailView: View {
     @State private var showsLyricsImporter = false
     @State private var showsCoverPicker = false
 
+    /// The whole playlist in the user's chosen order, ignoring the search box.
+    ///
+    /// `songs` is the filtered view; "play all" and the queue both need the full
+    /// list, so the two are kept as separate properties rather than one being
+    /// derived from the other.
+    private var orderedSongs: [Song] {
+        SongSorting.sortPlaylist(playlist.orderedSongs, by: settings.playlistSort)
+    }
+
     private var songs: [Song] {
-        // `.manual` leaves the playlist's own hand-built order untouched.
-        let ordered = SongSorting.sortPlaylist(playlist.orderedSongs, by: settings.playlistSort)
+        let ordered = orderedSongs
         guard !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return ordered
         }
@@ -42,13 +50,14 @@ struct PlaylistDetailView: View {
     }
 
     var body: some View {
-        // `orderedSongs` sorts the playlist's items on every access; computing it
-        // once per body evaluation keeps a single sort instead of eight.
-        let ordered = playlist.orderedSongs
-        let isEmpty = ordered.isEmpty
+        // Based on the resolved songs, not `items.count`: an item whose song
+        // relationship is nil (the song was deleted) leaves `items` non-empty
+        // while there is nothing left to play, and the empty state should key off
+        // what can actually be shown.
+        let isPlaylistEmpty = playlist.orderedSongs.isEmpty
 
         Group {
-            if isEmpty {
+            if isPlaylistEmpty {
                 EmptyStateView(
                     icon: "music.note.badge.plus",
                     title: "请先添加歌曲",
@@ -66,10 +75,17 @@ struct PlaylistDetailView: View {
                 grid
             }
         }
+        // The title lives in the content, not the navigation bar. As a
+        // `.principal` toolbar item it shared the bar with a select button on one
+        // side and three icons on the other, which left roughly a third of the
+        // width for the name — "城市通勤" already clipped to "城市…".
+        .safeAreaInset(edge: .top, spacing: 0) {
+            header(isEmpty: isPlaylistEmpty)
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarLeading) {
-                if !isEmpty {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !isPlaylistEmpty {
                     Button(isSelecting ? "完成" : "选择") {
                         isSelecting.toggle()
                         if !isSelecting {
@@ -77,32 +93,6 @@ struct PlaylistDetailView: View {
                         }
                     }
                 }
-            }
-
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    PageTitle(title: playlist.name)
-                    Text("\(playlist.items.count) 首")
-                        .font(Ty.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    guard let first = ordered.first else { return }
-                    player.play(
-                        song: first,
-                        in: ordered,
-                        title: playlist.name
-                    )
-                } label: {
-                    Image(systemName: "play.fill")
-                }
-                .disabled(isEmpty)
-                .accessibilityLabel("播放全部")
-
-                sortMenu
 
                 Menu {
                     Button {
@@ -227,6 +217,79 @@ struct PlaylistDetailView: View {
         .accessibilityLabel("排序方式")
     }
 
+    /// Label for the primary play button, worded for what it will actually do.
+    ///
+    /// In a shuffled mode the button starts on a random song, so calling it
+    /// "播放" would be misleading — it says "随机播放" there instead.
+    private var playButtonTitle: String {
+        switch player.playbackMode {
+        case .sequential: return "播放"
+        case .trueRandom, .stableRandom: return "随机播放"
+        }
+    }
+
+    /// Title, count and the actions that act on the whole playlist.
+    ///
+    /// Laid out as its own band under the navigation bar so the name gets the
+    /// full width and wraps rather than being truncated to make room for icons.
+    private func header(isEmpty: Bool) -> some View {
+        VStack(alignment: .leading, spacing: Sp.s) {
+            VStack(alignment: .leading, spacing: Sp.xxs) {
+                Text(playlist.name)
+                    .font(Ty.pageTitle)
+                    // Two lines is enough for any reasonable name and still
+                    // leaves the grid most of the screen.
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .accessibilityAddTraits(.isHeader)
+                // `playlist.items.count` would count entries whose song was
+                // deleted; the resolved count is what the grid actually shows.
+                Text("\(playlist.orderedSongs.count) 首歌曲")
+                    .font(Ty.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            if !isEmpty {
+                HStack(spacing: Sp.s) {
+                    Button {
+                        // Delegated to the player, which chooses the opening song
+                        // from the current playback mode: sequential starts at the
+                        // top, the shuffled modes start on a random song.
+                        //
+                        // Plays the whole playlist, not the search results: the
+                        // button is labelled for the playlist, and queueing only
+                        // what happens to match the search box would be a silence
+                        // trap once the user clears it.
+                        player.playAll(in: orderedSongs, title: playlist.name)
+                    } label: {
+                        Label(playButtonTitle, systemImage: "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, Sp.m)
+                            .padding(.vertical, Sp.xs + 2)
+                            .background(Color.accentColor, in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(playButtonTitle)
+
+                    Spacer(minLength: Sp.xs)
+
+                    sortMenu
+                        // `contentShape` so the whole 44pt square is tappable; a
+                        // bare Image only hit-tests its own glyph bounds.
+                        .minimumHitTarget()
+                }
+            }
+        }
+        .padding(.horizontal, Sp.gutter)
+        .padding(.top, Sp.xs)
+        .padding(.bottom, Sp.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Matches the grid behind it so the band does not read as a separate
+        // panel floating over the list.
+        .background(Color(uiColor: .systemGroupedBackground))
+    }
+
     private var grid: some View {
         ScrollView {
             LazyVGrid(
@@ -303,9 +366,13 @@ struct PlaylistDetailView: View {
                 selectedIDs.insert(song.id)
             }
         } else {
+            // Queue what the user is looking at, in the order shown. Passing the
+            // raw `playlist.orderedSongs` ignored the chosen sort, so tapping a
+            // song in a title-sorted playlist queued the manual order instead.
+            let queue = songs.isEmpty ? orderedSongs : songs
             player.play(
                 song: song,
-                in: playlist.orderedSongs,
+                in: queue,
                 title: playlist.name
             )
         }
