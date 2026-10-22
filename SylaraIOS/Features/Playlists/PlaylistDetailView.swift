@@ -70,7 +70,6 @@ struct PlaylistDetailView: View {
                 }
             } else if songs.isEmpty {
                 VStack(spacing: 0) {
-                    actionBar
                     EmptyStateView(
                         icon: "magnifyingglass",
                         title: "暂无相关歌曲",
@@ -174,19 +173,16 @@ struct PlaylistDetailView: View {
         }
     }
 
-    private var sortMenu: some View {
-        @Bindable var settings = settings
-
-        return Menu {
-            Picker("排序方式", selection: $settings.playlistSort) {
-                ForEach(PlaylistSort.allCases) { option in
-                    Label(option.title, systemImage: option.icon).tag(option)
-                }
-            }
-        } label: {
-            Image(systemName: "arrow.up.arrow.down")
-        }
-        .accessibilityLabel("排序方式")
+    /// Two-way binding to the playlist sort setting.
+    ///
+    /// Needed because `settings` is an environment object, so the menu's `Picker`
+    /// cannot take `$settings.playlistSort` directly the way a `@Bindable` local
+    /// would allow.
+    private var sortBinding: Binding<PlaylistSort> {
+        Binding(
+            get: { settings.playlistSort },
+            set: { settings.playlistSort = $0 }
+        )
     }
 
     /// Glyph for the primary play button, reflecting what it will do.
@@ -209,55 +205,34 @@ struct PlaylistDetailView: View {
         }
     }
 
-    /// Play and sort, above the grid.
-    ///
-    /// Only these two stay out of the menu: they act on the songs being looked at
-    /// and are worth a tap, whereas renaming or deleting a playlist is rare. The
-    /// name and count moved back to the navigation bar, so this row no longer has
-    /// to share its line with a title.
-    private var actionBar: some View {
-        HStack(spacing: Sp.s) {
-            // Primary action: filled, and the only accent-coloured control here.
-            Button {
-                // The player picks the opening song from the current playback
-                // mode, and queues the whole playlist rather than the search
-                // results.
-                player.playAll(in: orderedSongs, title: playlist.name)
-            } label: {
-                Image(systemName: playGlyph)
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
-                    .background(Color.accentColor, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(playButtonTitle)
-
-            sortMenu
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 46, height: 46)
-                .background(Color.primary.opacity(0.06), in: Circle())
-                // `contentShape` so the whole circle is tappable; a bare Image
-                // only hit-tests its own glyph bounds.
-                .contentShape(Circle())
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, Sp.gutter)
-        .padding(.top, Sp.s)
-        .padding(.bottom, Sp.xs)
-    }
-
     /// Everything that acts on the whole playlist, in one trailing menu.
     ///
-    /// Items are ordered by label length — shortest first — so the list reads as a
-    /// tidy ramp instead of an arbitrary jumble. The destructive action sits alone
-    /// at the bottom behind a divider regardless of its length.
+    /// Play and sort lead the menu: they are the two most frequent actions, so
+    /// they sit at the top where the thumb lands first. The rest follow in
+    /// ascending label length, and the destructive action sits alone at the
+    /// bottom behind a divider.
     @ViewBuilder
     private func playlistActionsMenu(isEmpty: Bool) -> some View {
         Menu {
             if !isEmpty {
+                // Play, then sort. Both act on the songs in view rather than on
+                // the playlist itself, so they come before the management items.
+                Button {
+                    player.playAll(in: orderedSongs, title: playlist.name)
+                } label: {
+                    Label(playButtonTitle, systemImage: playGlyph)
+                }
+
+                // A `Picker` inside the menu renders as the current choice with a
+                // checkmark, which is clearer than a second-level submenu.
+                Picker("排序方式", selection: sortBinding) {
+                    ForEach(PlaylistSort.allCases) { option in
+                        Label(option.title, systemImage: option.icon).tag(option)
+                    }
+                }
+
+                Divider()
+
                 Button {
                     isSelecting.toggle()
                     if !isSelecting {
@@ -318,30 +293,23 @@ struct PlaylistDetailView: View {
 
     private var grid: some View {
         ScrollView {
-            VStack(spacing: 0) {
-                // Scrolls with the grid rather than being pinned: as a pinned
-                // `safeAreaInset` on the enclosing `Group` — which has no size of
-                // its own — it pushed the grid down and left a tall empty band.
-                actionBar
-
-                LazyVGrid(
-                    columns: [
-                        GridItem(
-                            .adaptive(minimum: gridMinimum),
-                            spacing: gridSpacing
-                        )
-                    ],
-                    spacing: gridSpacing
-                ) {
-                    ForEach(songs) { song in
-                        songCell(song)
-                    }
+            LazyVGrid(
+                columns: [
+                    GridItem(
+                        .adaptive(minimum: gridMinimum),
+                        spacing: gridSpacing
+                    )
+                ],
+                spacing: gridSpacing
+            ) {
+                ForEach(songs) { song in
+                    songCell(song)
                 }
-                .padding(.horizontal, Sp.gutter)
-                .padding(.top, Sp.xs)
-                .padding(.bottom, LayoutMetrics.miniPlayerTotalHeight + Sp.l)
-                .animation(Motion.cell, value: songs.map(\.id))
             }
+            .padding(.horizontal, Sp.gutter)
+            .padding(.top, Sp.s)
+            .padding(.bottom, LayoutMetrics.miniPlayerTotalHeight + Sp.l)
+            .animation(Motion.cell, value: songs.map(\.id))
         }
     }
 

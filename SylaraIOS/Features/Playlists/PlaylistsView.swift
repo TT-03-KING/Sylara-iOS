@@ -288,8 +288,8 @@ private struct PlaylistRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            ArtworkView(song: playlist.coverSong, cornerRadius: 13)
-                .frame(width: 72, height: 72)
+            ArtworkView(song: playlist.coverSong, cornerRadius: 11)
+                .frame(width: 60, height: 60)
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(playlist.name)
@@ -314,10 +314,10 @@ private struct PlaylistRow: View {
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(.tertiary)
         }
-        // Back to the original row padding: the separators are gone, but the
-        // previous gap was comfortable and the extra space only made the list feel
-        // emptier.
-        .padding(.vertical, 7)
+        // Tight row padding. With the separators gone and the cover reduced, this
+        // is what sets the rhythm between rows; the previous value left each
+        // playlist floating with a wide band above and below it.
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
     }
 }
