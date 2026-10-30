@@ -97,6 +97,12 @@ final class ArtworkImageCache {
         "image-\(song.id.uuidString)-\(song.artworkCacheKey)-\(Int(maxSide))" as NSString
     }
 
+    /// Puts an already decoded cover into the cache under the same key
+    /// `imageAsync` would have produced, so later synchronous lookups hit.
+    func store(_ image: UIImage, for song: Song, maxSide: CGFloat) {
+        images.setObject(image, forKey: imageKey(for: song, maxSide: maxSide))
+    }
+
     func colorAsync(for song: Song) async -> UIColor? {
         let key = "color-\(song.id.uuidString)-\(song.artworkCacheKey)" as NSString
         if let cached = colors.object(forKey: key) {

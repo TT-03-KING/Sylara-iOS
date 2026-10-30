@@ -23,6 +23,9 @@ struct PlaylistDetailView: View {
     @State private var lyricsTarget: Song?
     @State private var showsLyricsImporter = false
     @State private var showsCoverPicker = false
+    /// Whether the playlist is shown as a draggable list. Edit mode is how a
+    /// playlist gets reordered: a grid has no natural "drag a row" gesture.
+    @State private var isEditingOrder = false
 
     /// The whole playlist in the user's chosen order, ignoring the search box.
     ///
@@ -81,6 +84,9 @@ struct PlaylistDetailView: View {
                 grid
             }
         }
+        // A manual order is the playlist's own order, so a drag only means
+        // something while the sort is `.manual` and nothing is filtered out.
+        .environment(\.editMode, .constant(isEditingOrder ? .active : .inactive))
         // The title is back in the navigation bar, centred, and everything that
         // acts on the whole playlist is folded into the trailing menu. A bar with
         // a select button on one side and several icons on the other squeezed the
@@ -103,7 +109,14 @@ struct PlaylistDetailView: View {
             }
 
             ToolbarItem(placement: .topBarTrailing) {
-                playlistActionsMenu(isEmpty: isPlaylistEmpty)
+                if isEditingOrder {
+                    Button("完成") {
+                        isEditingOrder = false
+                    }
+                    .fontWeight(.semibold)
+                } else {
+                    playlistActionsMenu(isEmpty: isPlaylistEmpty)
+                }
             }
         }
         .searchable(text: $searchText, prompt: "在歌单中搜索")
@@ -231,6 +244,15 @@ struct PlaylistDetailView: View {
                     }
                 }
 
+                // Dragging rows is how the manual order is edited, so the entry
+                // point lives right below the sort it depends on.
+                Button {
+                    settings.playlistSort = .manual
+                    isEditingOrder = true
+                } label: {
+                    Label("调整顺序", systemImage: "arrow.up.arrow.down")
+                }
+
                 Divider()
 
                 Button {
@@ -292,6 +314,57 @@ struct PlaylistDetailView: View {
     }
 
     private var grid: some View {
+        Group {
+            if isEditingOrder {
+                reorderList
+            } else {
+                songGrid
+            }
+        }
+    }
+
+    /// The playlist as an editable list, used only while the user arranges it.
+    ///
+    /// `onMove` writes the new order straight back to the playlist's manual
+    /// positions. The sort is pinned to `.manual` when editing starts, so the list
+    /// on screen and the order being written cannot disagree.
+    private var reorderList: some View {
+        List {
+            ForEach(orderedSongs) { song in
+                HStack(spacing: LayoutMetrics.songRowSpacing) {
+                    ArtworkView(song: song, cornerRadius: 9)
+                        .frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.title)
+                            .font(Ty.rowTitle)
+                            .lineLimit(1)
+                        Text(song.displayArtist)
+                            .font(Ty.rowSubtitle)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .listRowInsets(EdgeInsets(
+                    top: Sp.xs,
+                    leading: Sp.gutter,
+                    bottom: Sp.xs,
+                    trailing: Sp.gutter
+                ))
+            }
+            .onMove { source, destination in
+                var reordered = orderedSongs
+                reordered.move(fromOffsets: source, toOffset: destination)
+                library.moveSongs(in: playlist, toOrder: reordered.map(\.id))
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Color.clear.frame(height: LayoutMetrics.miniPlayerTotalHeight + Sp.l)
+        }
+    }
+
+    private var songGrid: some View {
         ScrollView {
             LazyVGrid(
                 columns: [

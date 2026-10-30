@@ -183,3 +183,57 @@ struct PageTitle: View {
             .accessibilityAddTraits(.isHeader)
     }
 }
+
+/// A settings row built from plain strings.
+///
+/// `LabeledContent` with a custom label gives every row the same shape — title on
+/// the left, value on the right — which the old settings screen did not: it mixed
+/// verbatim toggles, sliders, menus and colour swatches, so no two rows lined up.
+struct SettingsRow<Value: View>: View {
+    let title: String
+    var detail: String?
+    @ViewBuilder var value: () -> Value
+
+    var body: some View {
+        LabeledContent {
+            value()
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let detail {
+                    Text(detail)
+                        .font(Ty.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+extension SettingsRow where Value == Text {
+    /// A row whose value is read-only text, e.g. the version number.
+    init(title: String, detail: String? = nil, text: String) {
+        self.init(title: title, detail: detail) {
+            Text(text).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The summary a settings entry shows before it is opened.
+///
+/// `NavigationLink` has no slot for a trailing value, so the current choice is
+/// folded into the title's second line instead of being hidden one level down.
+struct SettingsLinkRow: View {
+    let title: String
+    var summary: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(summary)
+                .font(Ty.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+}

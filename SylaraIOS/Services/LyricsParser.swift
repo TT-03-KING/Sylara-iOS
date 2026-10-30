@@ -254,6 +254,77 @@ enum LyricsParser {
         return LyricsDocument(metadata: metadata, lines: lines)
     }
 
+    /// Whether a parsed line carries timing that came from the file rather than
+    /// from this parser's estimate.
+    ///
+    /// `generatedWordTimings` spreads a line's duration evenly over its
+    /// characters, which is a guess: it looks like karaoke but never matches the
+    /// singing. Those lines are kept for word-level fallback, but they are not
+    /// treated as "word timed" for the purpose of showing a karaoke highlight.
+    static func hasExplicitWordTiming(_ line: LyricLine) -> Bool {
+        line.words.count > 1 && line.words.contains { word in
+            word.startTime > line.startTime + 0.001
+        }
+    }
+
+    /// Replaces a line's words with the explicit timings of the matching line in
+    /// the timed copy, keeping everything else from `lines`.
+    ///
+    /// Matching is content-first then position-aware. A chorus repeats the same
+    /// text, so a plain first-match would give the third repetition the timing of
+    /// the first one. For each line the nearest timed line with the same text is
+    /// taken, measured in line order, and the comparison tolerates a timed copy
+    /// that carries a different set of lines.
+    static func adoptingWordTimings(
+        from timedDocument: LyricsDocument,
+        into lines: [LyricLine]
+    ) -> [LyricLine] {
+        let timed = timedDocument.lines.filter { hasExplicitWordTiming($0) }
+        guard !timed.isEmpty, !lines.isEmpty else { return lines }
+
+        let timedKeys = timed.map { normalizedKey($0.text) }
+        var lastMatched = -1
+        return lines.enumerated().map { position, line in
+            let key = normalizedKey(line.text)
+            guard !key.isEmpty else { return line }
+
+            // Where this line sits in the timed copy, by proportion. The two lists
+            // describe the same song, so this is a good starting point even when
+            // one of them has an extra credit line.
+            let expected = Double(position) / Double(max(1, lines.count - 1))
+                * Double(max(0, timed.count - 1))
+            var best: Int?
+            var bestDistance = Int.max
+
+            // A repeated line must not reuse a match that belongs to an earlier
+            // occurrence: search forward once the previous match is behind us.
+            let lowerBound = max(0, lastMatched)
+            for index in timedKeys.indices where timedKeys[index] == key {
+                let distance: Int
+                if index >= lowerBound {
+                    distance = abs(index - Int(expected.rounded())) + 1
+                } else {
+                    distance = abs(index - Int(expected.rounded())) + 1_000
+                }
+                if distance < bestDistance {
+                    bestDistance = distance
+                    best = index
+                }
+            }
+            guard let index = best else { return line }
+            lastMatched = index
+            var updated = line
+            updated.words = timed[index].words
+            return updated
+        }
+    }
+
+    private static func normalizedKey(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .filter { !$0.isWhitespace }
+    }
+
     private static func groupedLines(_ rawLines: [RawLine]) -> [[RawLine]] {
         let sorted = rawLines.sorted {
             if abs($0.startTime - $1.startTime) > 0.001 {

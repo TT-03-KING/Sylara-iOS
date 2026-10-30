@@ -79,67 +79,85 @@ struct PlaybackQueueContent: View {
         }
     }
 
+    /// The mode picker reads as a choice, not as four peer buttons.
+    ///
+    /// It used to live both here and in Settings under two different names
+    /// ("顺序/随机/固定" versus "顺序播放/真随机/固定随机"), which looked like two
+    /// settings. This is the one place that changes it; Settings shows it as the
+    /// default and follows along.
     private var modeControls: some View {
-        HStack(spacing: 9) {
-            ForEach(PlaybackMode.allCases) { mode in
-                modeButton(mode)
+        HStack(spacing: Sp.s) {
+            Menu {
+                Picker("播放模式", selection: binding(for: player.playbackMode)) {
+                    ForEach(PlaybackMode.allCases) { mode in
+                        Label(mode.title, systemImage: mode.icon).tag(mode)
+                    }
+                }
+            } label: {
+                controlLabel(
+                    icon: player.playbackMode.icon,
+                    title: playbackModeTitle,
+                    highlighted: player.playbackMode != .sequential
+                )
             }
-            repeatButton
+            .buttonStyle(.plain)
+
+            Button {
+                player.cycleRepeatMode()
+            } label: {
+                controlLabel(
+                    icon: player.repeatMode.icon,
+                    title: repeatModeTitle,
+                    highlighted: player.repeatMode != .off
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(player.repeatMode.title)
         }
     }
 
-    private func modeButton(_ mode: PlaybackMode) -> some View {
-        let isSelected = player.playbackMode == mode
-        return Button {
-            player.playbackMode = mode
-        } label: {
-            VStack(spacing: Sp.xs) {
-                Image(systemName: mode.icon)
-                    .font(.system(size: 18, weight: .semibold))
-                Text(mode.shortTitle)
-                    .font(Ty.caption2.weight(.medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .frame(maxWidth: .infinity, minHeight: 62)
-            .foregroundStyle(isSelected ? textColor : textColor.opacity(0.72))
-            .background(
-                isSelected
-                    ? textColor.opacity(0.16)
-                    : textColor.opacity(0.06),
-                in: RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
-            )
+    private var playbackModeTitle: String {
+        switch player.playbackMode {
+        case .sequential: return "按顺序"
+        case .trueRandom: return "随机"
+        case .stableRandom: return "固定随机"
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(mode.title)
-        .animation(Motion.panel, value: isSelected)
     }
 
-    private var repeatButton: some View {
-        let isSelected = player.repeatMode != .off
-        return Button {
-            player.cycleRepeatMode()
-        } label: {
-            VStack(spacing: Sp.xs) {
-                Image(systemName: player.repeatMode.icon)
-                    .font(.system(size: 18, weight: .semibold))
-                Text(player.repeatMode.shortTitle)
-                    .font(Ty.caption2.weight(.medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .frame(maxWidth: .infinity, minHeight: 62)
-            .foregroundStyle(isSelected ? textColor : textColor.opacity(0.72))
-            .background(
-                isSelected
-                    ? textColor.opacity(0.16)
-                    : textColor.opacity(0.06),
-                in: RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
-            )
+    private var repeatModeTitle: String {
+        switch player.repeatMode {
+        case .off: return "不循环"
+        case .all: return "列表循环"
+        case .one: return "单曲循环"
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(player.repeatMode.title)
-        .animation(Motion.panel, value: isSelected)
+    }
+
+    private func binding(for mode: PlaybackMode) -> Binding<PlaybackMode> {
+        Binding(
+            get: { mode },
+            set: { player.playbackMode = $0 }
+        )
+    }
+
+    private func controlLabel(icon: String, title: String, highlighted: Bool) -> some View {
+        HStack(spacing: Sp.xs + 2) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .semibold))
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .bold))
+                .opacity(0.6)
+        }
+        .padding(.horizontal, Sp.l)
+        .frame(maxWidth: .infinity, minHeight: 62)
+        .foregroundStyle(highlighted ? textColor : textColor.opacity(0.72))
+        .background(
+            highlighted ? textColor.opacity(0.16) : textColor.opacity(0.06),
+            in: RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
+        )
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder
@@ -222,15 +240,6 @@ struct PlaybackQueueContent: View {
     }
 }
 
-private extension PlaybackMode {
-    var shortTitle: String {
-        switch self {
-        case .sequential: return "顺序"
-        case .trueRandom: return "随机"
-        case .stableRandom: return "固定"
-        }
-    }
-}
 
 private extension RepeatMode {
     var shortTitle: String {

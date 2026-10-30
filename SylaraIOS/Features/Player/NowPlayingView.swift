@@ -61,6 +61,14 @@ struct NowPlayingView: View {
             // was searching right before.
             Self.endSearchEditing()
         }
+        // The player's mode control and the queue panel write `player.playbackMode`,
+        // and Settings shows the same value as the default. Copying it back keeps
+        // one entry point from silently disagreeing with the others.
+        .onChange(of: player.playbackMode) { _, mode in
+            if settings.defaultPlaybackMode != mode {
+                settings.defaultPlaybackMode = mode
+            }
+        }
     }
 
     /// Apple Music keeps the chrome out of the cover's way: the dismiss control
@@ -99,6 +107,8 @@ struct NowPlayingView: View {
             // Stacking them vertically cost 38pt of the lyric viewport, which the
             // panel inset below then had to account for.
             HStack(spacing: Sp.xs) {
+                optionsMenu
+
                 Button {
                     showsOffsetEditor = true
                 } label: {
@@ -132,6 +142,64 @@ struct NowPlayingView: View {
         // view, and pulling it up would collide with the status bar.
         .padding(.top, Self.compactHeaderTopPadding)
         .padding(.bottom, Sp.m)
+    }
+
+    /// Speed and sleep timer. Both are "how the song plays" rather than "where in
+    /// the song", so they sit beside the lyric offset instead of in the transport
+    /// row, which has no room left.
+    private var optionsMenu: some View {
+        Menu {
+            Section("播放速度") {
+                ForEach(Self.playbackRates, id: \.self) { value in
+                    Button {
+                        player.setRate(value)
+                    } label: {
+                        if abs(player.rate - value) < 0.001 {
+                            Label(Self.rateTitle(value), systemImage: "checkmark")
+                        } else {
+                            Text(Self.rateTitle(value))
+                        }
+                    }
+                }
+            }
+
+            Section("定时停止") {
+                ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                    Button("\(minutes) 分钟后") {
+                        player.setSleepTimer(minutes: minutes)
+                    }
+                }
+                if player.sleepTimerEndDate != nil {
+                    Button("取消定时", role: .destructive) {
+                        player.cancelSleepTimer()
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: optionsIcon)
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: 34, height: 34)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .minimumHitTarget()
+        .accessibilityLabel("播放速度与定时停止")
+    }
+
+    private var optionsIcon: String {
+        if player.sleepTimerEndDate != nil {
+            return "moon.zzz.fill"
+        }
+        if abs(player.rate - 1) > 0.001 {
+            return "gauge.with.dots.needle.33percent"
+        }
+        return "ellipsis"
+    }
+
+    private static let playbackRates: [Double] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+
+    private static func rateTitle(_ value: Double) -> String {
+        value == 1 ? "正常" : String(format: "%.2g×", value)
     }
 
     private var standardContent: some View {
@@ -441,13 +509,28 @@ struct NowPlayingView: View {
                 Text(timeText(isScrubbing ? scrubProgress * player.duration : player.currentTime))
                     .font(.system(size: Self.timeReadoutSize, weight: .semibold).monospacedDigit())
                 Spacer()
+                // A stalled buffer is not the same as a pause: saying so keeps the
+                // readout honest while the player catches up. It is an overlay so
+                // the row keeps exactly the same layout whether it shows or not;
+                // inserting it between the two times shifted them sideways.
                 Text(remainingTimeText(
                     isScrubbing ? scrubProgress * player.duration : player.currentTime,
                     duration: player.duration
                 ))
                 .font(.system(size: Self.timeReadoutSize, weight: .semibold).monospacedDigit())
+                .overlay(alignment: .center) {
+                    if player.isBuffering, !isScrubbing {
+                        Text("缓冲中…")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(settings.playerTextColor.opacity(0.62))
+                            .padding(.horizontal, Sp.s)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .transition(.opacity)
+                    }
+                }
             }
             .foregroundStyle(settings.playerTextColor.opacity(0.72))
+            .animation(Motion.toast, value: player.isBuffering)
         }
     }
 

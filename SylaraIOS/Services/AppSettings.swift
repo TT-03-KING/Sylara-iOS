@@ -16,7 +16,7 @@ final class AppSettings {
         didSet { defaults.set(showLaunchProgress, forKey: Keys.showLaunchProgress) }
     }
     var defaultPlaybackMode: PlaybackMode {
-        didSet { defaults.set(defaultPlaybackMode.rawValue, forKey: Keys.defaultPlaybackMode) }
+        didSet { defaults.set(defaultPlaybackMode.rawValue, forKey: Keys.playbackMode) }
     }
     var lyricsFontSize: Double {
         didSet { defaults.set(lyricsFontSize, forKey: Keys.lyricsFontSize) }
@@ -107,7 +107,9 @@ final class AppSettings {
         appearance = AppAppearance(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
         launchAnimationDuration = defaults.object(forKey: Keys.launchAnimationDuration) as? Double ?? 0.7
         showLaunchProgress = defaults.object(forKey: Keys.showLaunchProgress) as? Bool ?? false
-        defaultPlaybackMode = PlaybackMode(rawValue: defaults.string(forKey: Keys.defaultPlaybackMode) ?? "") ?? .stableRandom
+        defaultPlaybackMode = PlaybackMode(
+            rawValue: defaults.string(forKey: Keys.playbackMode) ?? ""
+        ) ?? .stableRandom
         lyricsFontSize = defaults.object(forKey: Keys.lyricsFontSize) as? Double ?? 22
         lyricsFontWeight = defaults.object(forKey: Keys.lyricsFontWeight) as? Int ?? 800
         translationFontSize = defaults.object(forKey: Keys.translationFontSize) as? Double ?? 16
@@ -442,26 +444,8 @@ enum LibrarySort: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-private enum Keys {
-    static let appearance = "sylara.ios.appearance"
-    static let launchAnimationDuration = "sylara.ios.launchAnimationDuration"
-    static let showLaunchProgress = "sylara.ios.showLaunchProgress"
-    static let defaultPlaybackMode = "sylara.ios.defaultPlaybackMode"
-    static let lyricsFontSize = "sylara.ios.lyricsFontSize"
-    static let lyricsFontWeight = "sylara.ios.lyricsFontWeight"
-    static let translationFontSize = "sylara.ios.translationFontSize"
-    static let translationFontWeight = "sylara.ios.translationFontWeight"
-    static let showTranslation = "sylara.ios.showTranslation"
-    static let artworkCornerRadius = "sylara.ios.artworkCornerRadius"
-    static let gridDensity = "sylara.ios.gridDensity"
-    static let librarySort = "sylara.ios.librarySort"
-    static let favoritesSort = "sylara.ios.favoritesSort"
-    static let playlistSort = "sylara.ios.playlistSort"
-    static let playerBottomSpacing = "sylara.ios.playerBottomSpacing"
-    static let miniPlayerHorizontalInset = "sylara.ios.miniPlayerHorizontalInset"
-    static let playerTextColorHex = "sylara.ios.playerTextColorHex"
-    static let playerTextWeight = "sylara.ios.playerTextWeight"
-    static let playerHeaderYOffset = "sylara.ios.playerHeaderYOffset"
-    static let animatedArtworkEnabled = "sylara.ios.animatedArtworkEnabled"
-    static let lockScreenFullScreenEffect = "sylara.ios.lockScreenFullScreenEffect"
-}
+/// Every key lives in `SettingKey`. The old `defaultPlaybackMode` key is read
+/// through `SettingKey.playbackMode`: both always described the same setting,
+/// and two names for one value meant the Playback section and the queue panel
+/// could disagree.
+private typealias Keys = SettingKey

@@ -71,6 +71,9 @@ final class AudioPlayerService {
     @ObservationIgnored private var itemStatusObservation: NSKeyValueObservation?
     @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
     @ObservationIgnored private var systemTimer: Timer?
+    /// Built once per lyrics document: the lock-screen lyrics field is a long
+    /// string and the now playing payload asks for it on every rebuild.
+    @ObservationIgnored private var cachedSystemLyrics: CachedSystemLyrics?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     /// Position of `currentSong` inside `queue`.
     ///
@@ -97,6 +100,15 @@ final class AudioPlayerService {
     /// jump — which has to land instantly — from a normal playback advance, which
     /// animates.
     private(set) var isPreviewingSeek = false
+    /// True while the player is waiting for its buffer instead of producing
+    /// sound. Kept apart from `isPlaying` so the interface can say "缓冲中"
+    /// rather than claiming a paused song is playing.
+    private(set) var isBuffering = false
+    /// Playback speed the user picked. 1 is normal.
+    private(set) var rate: Double = 1.0
+    /// Sleep timer, when one is armed.
+    private(set) var sleepTimerEndDate: Date?
+    @ObservationIgnored private var sleepTimer: Timer?
 
     /// Identifies the seek in flight, so the completion of a seek the user has
     /// already replaced cannot resettle the position.
@@ -217,8 +229,10 @@ final class AudioPlayerService {
 
         switch backend {
         case .avPlayer:
-            avPlayer?.play()
+            // Resume at the user's speed rather than at a hard-coded 1×.
+            avPlayer?.rate = Float(rate)
         case .systemPlayer:
+            // `MPMusicPlayerController` has no rate control; the row is disabled.
             systemPlayer.play()
         case .none:
             if currentSong != nil {
@@ -244,11 +258,74 @@ final class AudioPlayerService {
             break
         }
         isPlaying = false
+        isBuffering = false
         playbackAnchorDate = nil
         if recordPlayed {
             markCurrentSongPlayed()
         }
+        persistPlaybackPosition()
         updateNowPlaying()
+    }
+
+    /// Sets the playback speed. Takes effect immediately while playing.
+    func setRate(_ newRate: Double) {
+        let clamped = min(2.0, max(0.5, (newRate * 4).rounded() / 4))
+        rate = clamped
+        if isPlaying, backend == .avPlayer {
+            avPlayer?.rate = Float(clamped)
+        }
+        updateNowPlaying()
+    }
+
+    /// Arms (or clears, with `nil`) the sleep timer. When it fires the player
+    /// pauses and the timer disarms itself.
+    func setSleepTimer(minutes: Int?) {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        guard let minutes, minutes > 0 else {
+            sleepTimerEndDate = nil
+            return
+        }
+        let end = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        sleepTimerEndDate = end
+        let timer = Timer(timeInterval: TimeInterval(minutes * 60), repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.sleepTimer = nil
+                self.sleepTimerEndDate = nil
+                self.pause(recordPlayed: false)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        sleepTimer = timer
+    }
+
+    func cancelSleepTimer() {
+        setSleepTimer(minutes: nil)
+    }
+
+    /// Fades the current audio out and pauses.
+    ///
+    /// Stopping the audio outright on a pause click produces a click on the way
+    /// out; the sleep timer and the app leaving the foreground both want the
+    /// quieter version.
+    func pauseWithFade(duration: TimeInterval = 0.25) {
+        switch backend {
+        case .avPlayer:
+            guard let avPlayer, avPlayer.timeControlStatus == .playing else {
+                pause(recordPlayed: false)
+                return
+            }
+            avPlayer.setVolume(0, fadeDuration: duration)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+                guard let self else { return }
+                self.pause(recordPlayed: false)
+                self.avPlayer?.volume = 1
+            }
+        case .systemPlayer, .none:
+            pause(recordPlayed: false)
+        }
     }
 
     func next() {
@@ -294,7 +371,7 @@ final class AudioPlayerService {
         lyricsOffset = newOffset
         UserDefaults.standard.set(
             lyricsOffset,
-            forKey: Keys.lyricsOffsetPrefix + song.id.uuidString
+            forKey: SettingKey.lyricsOffset(songID: song.id)
         )
         lyricsDocument = shiftedDocument(lyricsDocument, by: delta)
         updateLyricIndex()
@@ -431,9 +508,17 @@ final class AudioPlayerService {
         seekTarget = nil
         switch backend {
         case .avPlayer:
-            isPlaying = avPlayer?.timeControlStatus == .playing
+            handleTimeControlStatus(avPlayer?.timeControlStatus ?? .paused, forced: true)
+            // The wall-clock extrapolation below drifts across a suspension, so
+            // the real position is re-read once the app is active again.
+            if let seconds = avPlayer?.currentTime().seconds, seconds.isFinite {
+                currentTime = max(0, seconds)
+                updateLyricIndex()
+                positionRevision += 1
+            }
         case .systemPlayer:
             isPlaying = systemPlayer.playbackState == .playing
+            isBuffering = false
         case .none:
             break
         }
@@ -459,6 +544,9 @@ final class AudioPlayerService {
 
     func persistCurrentState() {
         markCurrentSongPlayed()
+        // Leaving the foreground is the last chance to remember where the user
+        // was: an iOS app that is killed in the background never gets another.
+        persistPlaybackPosition()
         if let song = currentSong {
             UserDefaults.standard.set(song.id.uuidString, forKey: Keys.lastSongID)
         }
@@ -529,7 +617,11 @@ final class AudioPlayerService {
         }
         lyricsOffset = storedLyricsOffset(for: song.id)
         duration = max(song.duration, 0)
-        currentTime = min(max(0, startAt), max(duration - 0.1, 0))
+        // Resuming a song picks up where it was left off. A fresh track, a
+        // repeat-one restart and a queue advance all pass `startAt == 0` and have
+        // already cleared the stored position by then.
+        let resumeAt = startAt > 0.25 ? startAt : resumablePosition(for: song)
+        currentTime = min(max(0, resumeAt), max(duration - 0.1, 0))
         syncPlaybackAnchor()
         // Lyrics of the previous song would otherwise be matched against this
         // song's position until the new document loads.
@@ -586,20 +678,15 @@ final class AudioPlayerService {
             }
         }
         let player = AVPlayer(playerItem: item)
+        // Keeps the output quiet, so a new track can fade in instead of starting
+        // with a click on the very first sample.
+        player.volume = 1
         timeControlObservation = player.observe(
             \.timeControlStatus,
             options: [.initial, .new]
         ) { [weak self] player, _ in
             Task { @MainActor in
-                let playing = player.timeControlStatus == .playing
-                guard self?.isPlaying != playing else { return }
-                self?.isPlaying = playing
-                if playing {
-                    self?.syncPlaybackAnchor()
-                } else {
-                    self?.playbackAnchorDate = nil
-                }
-                self?.updateNowPlaying()
+                self?.handleTimeControlStatus(player.timeControlStatus)
             }
         }
         player.actionAtItemEnd = .pause
@@ -627,9 +714,7 @@ final class AudioPlayerService {
         if autoplay {
             do {
                 try activateAudioSession()
-                player.play()
-                isPlaying = true
-                syncPlaybackAnchor()
+                startPlaybackWithFade()
             } catch {
                 isPlaying = false
                 AppLog.log("AVPlayer start failed: \(error.localizedDescription)")
@@ -640,6 +725,59 @@ final class AudioPlayerService {
             }
         } else {
             isPlaying = false
+        }
+    }
+
+    /// Starts (or restarts) the audio with a short fade-in.
+    ///
+    /// `play()` begins at full volume on the first sample of whatever the decoder
+    /// produces, which is audible as a faint click on loud masters and after a
+    /// pause; a 90 ms ramp removes it without making the start feel slow.
+    private func startPlaybackWithFade() {
+        guard let avPlayer else { return }
+        let target = Float(rate)
+        avPlayer.volume = 0
+        avPlayer.rate = target
+        avPlayer.setVolume(1, fadeDuration: 0.09)
+        isPlaying = true
+        isBuffering = avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        syncPlaybackAnchor()
+    }
+
+    /// Single source of truth for `isPlaying` on the AVPlayer path.
+    ///
+    /// The flag used to be assigned by hand in four places as well as from this
+    /// observer, so a stalled buffer could leave the interface claiming a song
+    /// was playing. `timeControlStatus` is the player's own answer.
+    private func handleTimeControlStatus(
+        _ status: AVPlayer.TimeControlStatus,
+        forced: Bool = false
+    ) {
+        switch status {
+        case .playing:
+            isBuffering = false
+            if !isPlaying || forced {
+                isPlaying = true
+                syncPlaybackAnchor()
+                updateNowPlaying()
+            } else {
+                syncPlaybackAnchor()
+            }
+        case .waitingToPlayAtSpecifiedRate:
+            // Still "playing" as far as the user is concerned, but no sound yet.
+            isBuffering = true
+            if !isPlaying {
+                isPlaying = true
+                updateNowPlaying()
+            }
+        case .paused:
+            isBuffering = false
+            guard isPlaying || forced else { return }
+            isPlaying = false
+            playbackAnchorDate = nil
+            updateNowPlaying()
+        @unknown default:
+            break
         }
     }
 
@@ -660,15 +798,34 @@ final class AudioPlayerService {
             return resolved[id]
         }
         let collectionItems = orderedItems.isEmpty ? [item] : orderedItems
-        systemPlayer.setQueue(with: MPMediaItemCollection(items: collectionItems))
-        systemPlayer.prepareToPlay()
-        systemPlayer.currentPlaybackTime = max(0, startAt)
+        let startTime = max(0, startAt)
+
+        // Rebuilding the system queue for every song used to drop playback for a
+        // moment and made the lock screen's queue disagree with ours. When the
+        // system queue already holds exactly the songs this queue wants, only
+        // move the play head; a rebuild is reserved for a queue that really
+        // changed.
+        let desiredIDs = collectionItems.map(\.persistentID)
+        let existingIDs = systemPlayer.items().map(\.persistentID)
+        if !desiredIDs.isEmpty, existingIDs == desiredIDs {
+            if let targetIndex = desiredIDs.firstIndex(of: item.persistentID),
+               targetIndex != systemPlayer.indexOfNowPlayingItem {
+                systemPlayer.nowPlayingItem = collectionItems[targetIndex]
+            }
+            systemPlayer.currentPlaybackTime = startTime
+            systemPlayer.prepareToPlay()
+        } else {
+            systemPlayer.setQueue(with: MPMediaItemCollection(items: collectionItems))
+            systemPlayer.prepareToPlay()
+            systemPlayer.currentPlaybackTime = startTime
+        }
 
         if autoplay {
             do {
                 try activateAudioSession()
                 systemPlayer.play()
                 isPlaying = true
+                isBuffering = systemPlayer.playbackState == .stopped
                 syncPlaybackAnchor()
             } catch {
                 isPlaying = false
@@ -779,6 +936,7 @@ final class AudioPlayerService {
             currentTime = time
         }
         isPlaying = systemPlayer.playbackState == .playing
+        isBuffering = false
         if !isPreviewingSeek {
             syncPlaybackAnchor()
         }
@@ -792,6 +950,7 @@ final class AudioPlayerService {
             updateLyricIndex()
         }
         updateNowPlayingElapsed()
+        checkSystemPlaybackEnd(at: time)
     }
 
     private func syncSystemNowPlayingItem(_ item: MPMediaItem) {
@@ -800,11 +959,42 @@ final class AudioPlayerService {
               currentIndex != index else {
             return
         }
+        // The song the system moved away from is saved before the switch, so a
+        // long track left halfway is resumed where it was.
+        persistPlaybackPosition()
         currentIndex = index
         currentSong = queue[index]
         duration = max(queue[index].duration, 0)
+        currentTime = 0
+        syncPlaybackAnchor()
+        updateLyricIndex()
+        positionRevision += 1
         Task {
             await loadLyrics(for: queue[index])
+        }
+    }
+
+    /// The system player advances the queue on its own, so the end of a song has
+    /// to be observed rather than requested.
+    ///
+    /// Without this, "列表循环" and "单曲循环" never applied to media-library songs:
+    /// the system queue simply ran out and playback stopped.
+    private func checkSystemPlaybackEnd(at time: TimeInterval) {
+        guard let song = currentSong, duration > 0 else { return }
+        guard time.isFinite, time >= duration - 0.6 else { return }
+        guard systemPlayer.playbackState == .playing else { return }
+        switch repeatMode {
+        case .off:
+            return
+        case .one:
+            library.updatePlaybackState(for: song, completed: true)
+            systemPlayer.currentPlaybackTime = 0
+            currentTime = 0
+            syncPlaybackAnchor()
+            updateLyricIndex()
+            positionRevision += 1
+        case .all:
+            library.updatePlaybackState(for: song, completed: true)
         }
     }
 
@@ -860,10 +1050,7 @@ final class AudioPlayerService {
             ) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.repeatMode == .one else { return }
-                    self.avPlayer?.play()
-                    self.isPlaying = true
-                    self.syncPlaybackAnchor()
-                    self.updateNowPlaying()
+                    self.startPlaybackWithFade()
                 }
             }
         case .systemPlayer:
@@ -1006,14 +1193,32 @@ final class AudioPlayerService {
         let document = await lyricsService.lyrics(for: song)
         guard currentSong?.id == song.id else { return }
         lyricsOffset = storedLyricsOffset(for: song.id)
-        lyricsDocument = shiftedDocument(document, by: lyricsOffset)
-        lyricsState = document.lines.isEmpty ? .unavailable : .available
+        var resolved = shiftedDocument(document, by: lyricsOffset)
+        // Most LRC files only stamp whole lines. When the audio file also carries
+        // word-level timing, prefer that version so the karaoke highlight follows
+        // the singing instead of spreading one line's time evenly across its
+        // characters. Only words are taken from it; the line texts, translations
+        // and offset of the document above stay as they are.
+        if let timed = await lyricsService.wordTimedLyricsIfAvailable(for: song),
+           currentSong?.id == song.id {
+            let timedDocument = shiftedDocument(
+                LyricsParser.parse(timed, duration: song.duration),
+                by: lyricsOffset
+            )
+            resolved = LyricsDocument(
+                metadata: resolved.metadata,
+                lines: LyricsParser.adoptingWordTimings(from: timedDocument, into: resolved.lines)
+            )
+        }
+        guard currentSong?.id == song.id else { return }
+        lyricsDocument = resolved
+        lyricsState = resolved.lines.isEmpty ? .unavailable : .available
         updateLyricIndex()
         updateNowPlaying()
     }
 
     private func storedLyricsOffset(for songID: UUID) -> TimeInterval {
-        UserDefaults.standard.double(forKey: Keys.lyricsOffsetPrefix + songID.uuidString)
+        UserDefaults.standard.double(forKey: SettingKey.lyricsOffset(songID: songID))
     }
 
     private func shiftedDocument(
@@ -1047,6 +1252,35 @@ final class AudioPlayerService {
         library.markPlayed(song)
     }
 
+    /// Stores where the current song was left, and remembers it in the library
+    /// database so the next launch can resume it.
+    ///
+    /// Only called on the transitions that matter — pause, song switch, leaving
+    /// the foreground — so the store is not written on every player tick.
+    func persistPlaybackPosition() {
+        guard let song = currentSong, duration > 0 else { return }
+        library.recordPlaybackPosition(
+            for: song,
+            position: currentTime,
+            duration: duration
+        )
+    }
+
+    /// A saved position that is still valid for starting this song.
+    private func resumablePosition(for song: Song) -> TimeInterval {
+        let recorded = song.lastPosition
+        guard recorded.isFinite, recorded > 5 else { return 0 }
+        let total = duration > 0 ? duration : song.duration
+        if total > 0, recorded >= total - 8 { return 0 }
+        return recorded
+    }
+
+    /// Playback rate published to the lock screen: zero while paused, so the
+    /// system's progress bar does not keep advancing.
+    private var nowPlayingRate: Float {
+        isPlaying ? Float(rate) : 0
+    }
+
     private func updateNowPlaying() {
         guard let song = currentSong else {
             nowPlayingService.clear()
@@ -1056,7 +1290,7 @@ final class AudioPlayerService {
             song: song,
             elapsed: currentTime,
             duration: duration,
-            rate: isPlaying ? 1 : 0,
+            rate: nowPlayingRate,
             lyrics: systemLyrics,
             subtitleLyric: currentLyricText
         )
@@ -1080,6 +1314,14 @@ final class AudioPlayerService {
            line.translation == song.displayArtist {
             return nil
         }
+        // Rebuilt once per document rather than on every payload call: the string
+        // is a few hundred lines long and the payload is compared against its
+        // signature on every tick.
+        if let cachedSystemLyrics,
+           cachedSystemLyrics.songID == song.id,
+           cachedSystemLyrics.document == lyricsDocument {
+            return cachedSystemLyrics.text
+        }
 
         let lines = lyricsDocument.lines.compactMap { line -> String? in
             let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1090,12 +1332,19 @@ final class AudioPlayerService {
             }
             return text
         }
-        guard !lines.isEmpty else { return nil }
-        return lines.joined(separator: "\n")
+        let text = lines.isEmpty ? nil : lines.joined(separator: "\n")
+        cachedSystemLyrics = (song.id, lyricsDocument, text)
+        return text
+    }
+
+    private struct CachedSystemLyrics {
+        var songID: UUID
+        var document: LyricsDocument
+        var text: String?
     }
 
     private func updateNowPlayingElapsed() {
-        nowPlayingService.updateElapsed(currentTime, rate: isPlaying ? 1 : 0)
+        nowPlayingService.updateElapsed(currentTime, rate: nowPlayingRate)
     }
 
     /// Prepares the playback audio session.
@@ -1258,12 +1507,6 @@ final class AudioPlayerService {
     }
 }
 
-private enum Keys {
-    static let playbackMode = "sylara.ios.playbackMode"
-    static let repeatMode = "sylara.ios.repeatMode"
-    static let lastSongID = "sylara.ios.lastSongID"
-    static let lastQueueIDs = "sylara.ios.lastQueueIDs"
-    static let lastSourceQueueIDs = "sylara.ios.lastSourceQueueIDs"
-    static let lastQueueTitle = "sylara.ios.lastQueueTitle"
-    static let lyricsOffsetPrefix = "sylara.ios.lyricsOffset."
-}
+/// Every persisted key is declared once in `SettingKey`; this local alias keeps
+/// the call sites reading as before without defining a second list of strings.
+private typealias Keys = SettingKey

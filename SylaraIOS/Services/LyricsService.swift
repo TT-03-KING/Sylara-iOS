@@ -35,6 +35,11 @@ final class LyricsService {
     /// on its own — an LRC that arrives later, or an iCloud file that finishes
     /// downloading — so it is not cached forever.
     @ObservationIgnored private var emptyCacheDates: [UUID: Date] = [:]
+    /// The instrumented (word-timed) lyrics text found for a song, or nil once the
+    /// search has come up empty. Checking for one means opening the audio file, so
+    /// the answer is kept for the session.
+    @ObservationIgnored private var wordTimedCache: [UUID: String] = [:]
+    @ObservationIgnored private var wordTimedMisses: Set<UUID> = []
     private static let emptyCacheLifetime: TimeInterval = 300
 
     func lyrics(for song: Song) async -> LyricsDocument {
@@ -99,9 +104,13 @@ final class LyricsService {
         if let songID {
             memoryCache.removeValue(forKey: songID)
             emptyCacheDates.removeValue(forKey: songID)
+            wordTimedCache.removeValue(forKey: songID)
+            wordTimedMisses.remove(songID)
         } else {
             memoryCache.removeAll()
             emptyCacheDates.removeAll()
+            wordTimedCache.removeAll()
+            wordTimedMisses.removeAll()
         }
     }
 
@@ -210,6 +219,60 @@ final class LyricsService {
         }
         return TextDecoding.repaired(lyrics)
     }
+
+    /// An instrumented LRC that came from the audio file itself, if there is one.
+    ///
+    /// Apple Music stores word-level timing as `[mm:ss.xx]<mm:ss.xx>word` lines in
+    /// the lyrics field. Neither of the sources `lyrics(for:)` reads is guaranteed
+    /// to carry that, and the plain `MPMediaItem.lyrics` iOS exposes is often the
+    /// same text without the tags. Reading the file's own metadata first is what
+    /// lets a karaoke-capable song actually animate word by word instead of falling
+    /// back to an evenly spread guess.
+    func wordTimedLyricsIfAvailable(for song: Song) async -> String? {
+        if let cached = wordTimedCache[song.id] { return cached }
+        if wordTimedMisses.contains(song.id) { return nil }
+
+        if let imported = instrumentedText(from: localLyricsCandidates(for: song)) {
+            wordTimedCache[song.id] = imported
+            return imported
+        }
+        // A media-library asset's `assetURL` is an `ipod-library://` pseudo URL,
+        // so only songs with a real file are worth opening.
+        let url: URL? = song.localURL ?? MediaLibraryService
+            .mediaItem(withPersistentID: song.mediaLibraryID ?? "")?
+            .assetURL
+        guard let url else {
+            wordTimedMisses.insert(song.id)
+            return nil
+        }
+        let asset = AVURLAsset(url: url)
+        guard let embedded = await FileImportService.embeddedLyrics(for: asset),
+              let timed = instrumentedText(from: [embedded]) else {
+            wordTimedMisses.insert(song.id)
+            return nil
+        }
+        wordTimedCache[song.id] = timed
+        return timed
+    }
+
+    private func localLyricsCandidates(for song: Song) -> [String] {
+        [boundLyrics(for: song), adjacentLyrics(for: song)]
+            .compactMap { $0 }
+    }
+
+    private func instrumentedText(from candidates: [String]) -> String? {
+        candidates.first { source in
+            let repaired = TextDecoding.repaired(source)
+            return repaired.contains("<") && Self.wordTimingRegex.firstMatch(
+                in: repaired,
+                range: NSRange(repaired.startIndex..<repaired.endIndex, in: repaired)
+            ) != nil
+        }
+    }
+
+    private static let wordTimingRegex = try! NSRegularExpression(
+        pattern: #"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>"#
+    )
 
     private func isUsableLyrics(_ document: LyricsDocument, for song: Song) -> Bool {
         let texts = document.lines

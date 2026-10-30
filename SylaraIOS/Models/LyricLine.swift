@@ -20,8 +20,15 @@ struct LyricLine: Codable, Hashable, Identifiable {
         max(0, endTime - startTime)
     }
 
+    /// The line is worth a karaoke highlight only when its words carry timing the
+    /// file itself provided.
+    ///
+    /// A single word spanning the whole line is not karaoke, and neither is the
+    /// evenly spread estimate the parser generates for lines without word
+    /// timestamps — the first word of that estimate starts exactly at the line's
+    /// start and the rest are interpolated. See `LyricsParser.hasExplicitWordTiming`.
     var isWordTimed: Bool {
-        words.count > 1
+        words.count > 1 && words.contains { $0.startTime > startTime + 0.001 }
     }
 }
 

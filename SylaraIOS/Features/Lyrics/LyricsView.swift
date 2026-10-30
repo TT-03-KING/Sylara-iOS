@@ -223,13 +223,7 @@ private struct LyricLineView: View {
     let line: LyricLine
     let isCurrent: Bool
     let isPast: Bool
-    let showTranslation: Bool
-
-    /// Height reserved for the karaoke canvas, which draws its own text and
-    /// therefore cannot report an intrinsic size.
-    static func karaokeLineHeight(fontSize: Double) -> CGFloat {
-        max(34, fontSize * 1.42)
-    }
+    let showTranslation
 
     var body: some View {
         VStack(spacing: translationSpacing) {
@@ -256,6 +250,8 @@ private struct LyricLineView: View {
     @ViewBuilder
     private var lyricText: some View {
         if isCurrent, line.isWordTimed {
+            // The karaoke row brackets its real height so the list does not
+            // reflow around it — see `KaraokeLyricUIView.intrinsicContentSize`.
             KaraokeLyricView(
                 player: player,
                 line: line,
@@ -264,8 +260,21 @@ private struct LyricLineView: View {
                 textColor: settings.playerTextColor,
                 highlightColor: settings.playerTextColor
             )
-            .frame(height: Self.karaokeLineHeight(fontSize: settings.lyricsFontSize))
+            // Bounded by the measured natural height instead of a guessed fixed
+            // one: the previous `max(34, size * 1.42)` clipped descenders and any
+            // line that wrapped onto a second row.
+            .frame(
+                height: KaraokeLyricUIView.naturalHeight(
+                    for: line.text,
+                    fontSize: settings.lyricsFontSize,
+                    weight: settings.fontWeight(settings.lyricsFontWeight)
+                )
+            )
         } else {
+            // A plain `Text`, not a fixed-size copy of the line, so Dynamic Type
+            // and the layout system keep working: the glyphs are measured by the
+            // same attributes the karaoke view draws with, so the switch between
+            // the two does not change the height.
             Text(line.text)
                 .font(.system(
                     size: settings.lyricsFontSize,
@@ -323,18 +332,7 @@ private struct KaraokeLyricView: UIViewRepresentable {
     }
 
     private func uiFontWeight(_ weight: Font.Weight) -> UIFont.Weight {
-        switch weight {
-        case .ultraLight: return .ultraLight
-        case .thin: return .thin
-        case .light: return .light
-        case .regular: return .regular
-        case .medium: return .medium
-        case .semibold: return .semibold
-        case .bold: return .bold
-        case .heavy: return .heavy
-        case .black: return .black
-        default: return .bold
-        }
+        KaraokeLyricUIView.uiFontWeight(weight)
     }
 }
 
@@ -360,6 +358,58 @@ private final class KaraokeLyricUIView: UIView {
     private var cachedBaseImageHeight: CGFloat = 0
     private var cachedBaseImageStartX: CGFloat = .nan
     private var cachedBaseImageBaselineY: CGFloat = .nan
+    /// Width the intrinsic height was last measured at, so a row only re-measures
+    /// when its width actually changes.
+    private var cachedIntrinsicWidth: CGFloat = -1
+    /// Gap between wrapped rows. Matches the plain `Text`'s `lineSpacing`, so the
+    /// row does not jump when it becomes the highlighted one.
+    private static let lineSpacing: CGFloat = 2
+
+    /// Height the row needs for `text` at the given style.
+    ///
+    /// A single row, because the row's width is not known until the list lays it
+    /// out; the view reports the wrapped height through `intrinsicContentSize`
+    /// once it does, and `draw(_:)` uses the same row measurement.
+    static func naturalHeight(
+        for text: String,
+        fontSize: Double,
+        weight: Font.Weight
+    ) -> CGFloat {
+        // A single row: the row's width is not known until the list lays it out.
+        // A wrapped line reports its real height through `intrinsicContentSize`,
+        // measured with the same rules `draw(_:)` uses.
+        UIFont.systemFont(ofSize: fontSize, weight: uiFontWeight(weight)).lineHeight
+    }
+
+    /// Number of visual rows the words occupy at `width`.
+    private static func rowCount(for text: String, font: UIFont, width: CGFloat) -> Int {
+        let label = UILabel()
+        label.attributedText = NSAttributedString(
+            string: text.isEmpty ? " " : text,
+            attributes: [.font: font]
+        )
+        label.numberOfLines = 0
+        label.lineBreakMode = .byWordWrapping
+        let measured = label.sizeThatFits(
+            CGSize(width: max(1, width), height: CGFloat.greatestFiniteMagnitude)
+        )
+        return max(1, Int((measured.height / max(font.lineHeight, 1)).rounded()))
+    }
+
+    static func uiFontWeight(_ weight: Font.Weight) -> UIFont.Weight {
+        switch weight {
+        case .ultraLight: return .ultraLight
+        case .thin: return .thin
+        case .light: return .light
+        case .regular: return .regular
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .bold: return .bold
+        case .heavy: return .heavy
+        case .black: return .black
+        default: return .bold
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -403,6 +453,7 @@ private final class KaraokeLyricUIView: UIView {
         cachedBaseImage = nil
         cachedBaseImageStartX = .nan
         cachedBaseImageBaselineY = .nan
+        invalidateIntrinsicContentSize()
         // Only drive the animation while there is something to animate.
         player.isPlaying ? startDisplayLink() : stopDisplayLink()
         setNeedsDisplay()
@@ -431,11 +482,28 @@ private final class KaraokeLyricUIView: UIView {
     }
 
     override func layoutSubviews() {
+        let widthChanged = abs(cachedIntrinsicWidth - bounds.width) > 0.5
         super.layoutSubviews()
         // Re-rendered lazily on the next `draw(_:)` rather than here: the row gets
         // its size after the first draw, and a cache pinned to that empty size
         // would have clipped the whole line.
         cachedBaseImage = nil
+        // A wrapped line measures a different number of rows once the row knows its
+        // width. Invalidating only on a width change keeps this out of the layout
+        // loop that an unconditional invalidation would enter.
+        if widthChanged {
+            cachedIntrinsicWidth = bounds.width
+            invalidateIntrinsicContentSize()
+        }
+    }
+
+    /// The height the row needs at its current width, from the real glyphs.
+    override var intrinsicContentSize: CGSize {
+        let width = bounds.width > 0 ? bounds.width : UIScreen.main.bounds.width
+        let rows = Self.rowCount(for: line?.text ?? "", font: font, width: width)
+        let height = CGFloat(rows) * font.lineHeight
+            + CGFloat(max(0, rows - 1)) * Self.lineSpacing
+        return CGSize(width: UIView.noIntrinsicMetric, height: max(1, height))
     }
 
     override func draw(_ rect: CGRect) {
@@ -454,31 +522,55 @@ private final class KaraokeLyricUIView: UIView {
         let startX = overflow > 0
             ? -overflow * lineProgress
             : (bounds.width - cachedTotalWidth) / 2
-        let baselineY = (bounds.height - font.lineHeight) / 2
+
+        // Multi-row layout. A line that wrapped in the plain text has to wrap in
+        // the karaoke row too, otherwise becoming the current line would change
+        // its shape.
+        let rowHeight = font.lineHeight + Self.lineSpacing
+        let rowCount = Self.rowCount(
+            for: line.text,
+            font: font,
+            width: max(bounds.width, cachedTotalWidth)
+        )
+        let textHeight = CGFloat(rowCount) * font.lineHeight
+            + CGFloat(rowCount - 1) * Self.lineSpacing
+        let firstBaselineY = max(0, (bounds.height - textHeight) / 2)
 
         // The dimmed text only changes when the row is resized or when the
         // overflow scroll puts it at a new offset, so the image is reused as long
         // as those two things hold. The offset is bucketed to whole points to keep
         // an overflowing line from re-rendering on every single frame.
-        let renderedStartX = overflow > 0 ? (startX * scale).rounded(.down) / scale : startX
+        let renderedStartX = overflow > 0 ? startX.rounded(.down) : startX
         if cachedBaseImage == nil
             || cachedBaseImageWidth != bounds.width
             || cachedBaseImageHeight != bounds.height
             || cachedBaseImageStartX != renderedStartX
-            || cachedBaseImageBaselineY != baselineY {
-            cachedBaseImage = renderBaseLayer(startX: renderedStartX, baselineY: baselineY)
+            || cachedBaseImageBaselineY != firstBaselineY {
+            cachedBaseImage = renderBaseLayer(
+                startX: renderedStartX,
+                firstBaselineY: firstBaselineY,
+                rowHeight: rowHeight,
+                rowCount: rowCount
+            )
             cachedBaseImageWidth = bounds.width
             cachedBaseImageHeight = bounds.height
             cachedBaseImageStartX = renderedStartX
-            cachedBaseImageBaselineY = baselineY
+            cachedBaseImageBaselineY = firstBaselineY
         }
         if let cachedBaseImage {
             cachedBaseImage.draw(in: bounds)
         }
 
         var cursorX = startX
+        var row = 0
         for (index, word) in line.words.enumerated() {
             let width = wordWidths[index]
+            // Wrap exactly where the label used to break the line.
+            if rowCount > 1, overflow <= 0, cursorX + width > bounds.width, cursorX > startX {
+                row = min(rowCount - 1, row + 1)
+                cursorX = startX
+            }
+            let wordTop = firstBaselineY + CGFloat(row) * rowHeight
             let wordProgress = player?.lyricProgress(
                 for: line,
                 word: word,
@@ -489,13 +581,13 @@ private final class KaraokeLyricUIView: UIView {
                 context.clip(
                     to: CGRect(
                         x: cursorX,
-                        y: baselineY,
+                        y: wordTop,
                         width: width * CGFloat(wordProgress),
                         height: font.lineHeight
                     )
                 )
                 (word.text as NSString).draw(
-                    at: CGPoint(x: cursorX, y: baselineY),
+                    at: CGPoint(x: cursorX, y: wordTop),
                     withAttributes: cachedHighlightAttributes
                 )
                 context.restoreGState()
@@ -505,7 +597,12 @@ private final class KaraokeLyricUIView: UIView {
     }
 
     /// Draws the dimmed text once into an image that later frames can blit.
-    private func renderBaseLayer(startX: CGFloat, baselineY: CGFloat) -> UIImage? {
+    private func renderBaseLayer(
+        startX: CGFloat,
+        firstBaselineY: CGFloat,
+        rowHeight: CGFloat,
+        rowCount: Int
+    ) -> UIImage? {
         guard let line else { return nil }
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 0
@@ -513,12 +610,21 @@ private final class KaraokeLyricUIView: UIView {
         let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
         return renderer.image { _ in
             var cursorX = startX
+            var row = 0
             for (index, word) in line.words.enumerated() {
+                let width = wordWidths[index]
+                if rowCount > 1, bounds.width > 0, cursorX + width > bounds.width, cursorX > startX {
+                    row = min(rowCount - 1, row + 1)
+                    cursorX = startX
+                }
                 (word.text as NSString).draw(
-                    at: CGPoint(x: cursorX, y: baselineY),
+                    at: CGPoint(
+                        x: cursorX,
+                        y: firstBaselineY + CGFloat(row) * rowHeight
+                    ),
                     withAttributes: cachedBaseAttributes
                 )
-                cursorX += wordWidths[index]
+                cursorX += width
             }
         }
     }
