@@ -553,17 +553,7 @@ struct NowPlayingView: View {
                 ))
                 .font(.system(size: Self.timeReadoutSize, weight: .semibold).monospacedDigit())
                 .overlay(alignment: .center) {
-                    if player.isPreparingMedia {
-                        // The media cache is transcoding this song to a local copy;
-                        // there is no audio yet, so say what is happening instead of
-                        // looking paused.
-                        Text("正在准备…")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(settings.playerTextColor.opacity(0.62))
-                            .padding(.horizontal, Sp.s)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .transition(.opacity)
-                    } else if player.isBuffering, !isScrubbing {
+                    if player.isBuffering, !isScrubbing {
                         Text("缓冲中…")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(settings.playerTextColor.opacity(0.62))
@@ -575,7 +565,6 @@ struct NowPlayingView: View {
             }
             .foregroundStyle(settings.playerTextColor.opacity(0.72))
             .animation(Motion.toast, value: player.isBuffering)
-            .animation(Motion.toast, value: player.isPreparingMedia)
         }
     }
 

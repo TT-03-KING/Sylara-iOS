@@ -37,7 +37,6 @@ enum SettingKey: String {
     case playbackMode = "sylara.ios.playbackMode"
     case repeatMode = "sylara.ios.repeatMode"
     case playbackRate = "sylara.ios.playbackRate"
-    case mediaCacheLimitGB = "sylara.ios.mediaCacheLimitGB"
     case lastSongID = "sylara.ios.lastSongID"
     case lastQueueIDs = "sylara.ios.lastQueueIDs"
     case lastSourceQueueIDs = "sylara.ios.lastSourceQueueIDs"

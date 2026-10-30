@@ -17,8 +17,6 @@ struct DataBackupView: View {
     @State private var exportContentType: UTType = .json
     @State private var showsImporter = false
     @State private var transferError: String?
-    /// Human-readable size of the exported song copies, or nil while loading.
-    @State private var mediaCacheSize: String?
 
     var body: some View {
         Form {
@@ -44,8 +42,6 @@ struct DataBackupView: View {
                 }
             }
 
-            mediaCacheSection
-
             Section("系统媒体库") {
                 Button {
                     Task {
@@ -69,9 +65,6 @@ struct DataBackupView: View {
         }
         .navigationTitle("数据与备份")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            await refreshMediaCacheSize()
-        }
         .fileExporter(
             isPresented: $showsExporter,
             document: transferDocument,
@@ -101,42 +94,6 @@ struct DataBackupView: View {
             get: { transferError != nil },
             set: { if !$0 { transferError = nil } }
         )
-    }
-
-    /// The local copies made from the system music library.
-    ///
-    /// They exist so library songs can be seeked exactly, and they are capped, but
-    /// the user should be able to see how much space they take and reclaim it.
-    @ViewBuilder
-    private var mediaCacheSection: some View {
-        Section {
-            SettingsRow(
-                title: "媒体缓存",
-                detail: "从系统音乐库导出的本地副本，用于精确拖动进度"
-            ) {
-                Text(mediaCacheSize ?? "计算中…")
-                    .foregroundStyle(.secondary)
-            }
-            Button(role: .destructive) {
-                Task {
-                    await MediaCacheService.shared.clearAll()
-                    await refreshMediaCacheSize()
-                }
-            } label: {
-                Label("清除缓存", systemImage: "trash")
-            }
-        } header: {
-            Text("媒体缓存")
-        } footer: {
-            Text("最多占用 4 GB，超出后自动清理最久未播放的副本。")
-        }
-    }
-
-    private func refreshMediaCacheSize() async {
-        let bytes = await MediaCacheService.shared.cachedSizeBytes()
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        mediaCacheSize = formatter.string(fromByteCount: bytes)
     }
 
     private func exportSettings() {

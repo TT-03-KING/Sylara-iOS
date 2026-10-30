@@ -26,16 +26,6 @@ enum AppDirectories {
         applicationSupport.appendingPathComponent("AnimatedArtwork", isDirectory: true)
     }
 
-    /// Lossless copies of media-library songs, ready for exact seeking.
-    ///
-    /// Songs in the system Music library are only reachable through an
-    /// `ipod-library://` URL, which `AVPlayer` cannot seek. They are exported here
-    /// once (FLAC → ALAC) and played as ordinary files from then on. The directory
-    /// is capped and pruned, so it never grows to the size of the whole library.
-    static var mediaCacheDirectory: URL {
-        applicationSupport.appendingPathComponent("MediaCache", isDirectory: true)
-    }
-
     static var logFileURL: URL {
         logsDirectory.appendingPathComponent("Sylara.log")
     }
@@ -47,15 +37,23 @@ enum AppDirectories {
             lyricsDirectory,
             transferDirectory,
             logsDirectory,
-            animatedArtworkDirectory,
-            mediaCacheDirectory
+            animatedArtworkDirectory
         ] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        // Reclaims the local song copies an earlier build kept so it could seek
+        // media-library files exactly. Precise timing on the asset made them
+        // unnecessary, and they could occupy gigabytes. Removing the directory here
+        // means the space comes back on the next launch without the user having to
+        // find a settings screen that no longer exists.
+        let legacyMediaCache = applicationSupport.appendingPathComponent("MediaCache", isDirectory: true)
+        if FileManager.default.fileExists(atPath: legacyMediaCache.path) {
+            try? FileManager.default.removeItem(at: legacyMediaCache)
         }
         // The audio files, the generated lock-screen videos and the log are all
         // reproducible or user-imported media. Backing them up to iCloud would
         // fill the user's quota for no reason, so all three are excluded.
-        for directory in [musicDirectory, animatedArtworkDirectory, logsDirectory, mediaCacheDirectory] {
+        for directory in [musicDirectory, animatedArtworkDirectory, logsDirectory] {
             var target = directory
             var values = URLResourceValues()
             values.isExcludedFromBackup = true

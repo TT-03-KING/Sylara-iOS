@@ -114,12 +114,6 @@ final class AudioPlayerService {
     /// jump — which has to land instantly — from a normal playback advance, which
     /// animates.
     private(set) var isPreviewingSeek = false
-    /// True while a media-library song is being exported to a local copy.
-    ///
-    /// The export is the only visible delay in the media-cache design; the player
-    /// has no sound to play until it finishes, so the interface says so instead of
-    /// showing a paused-looking transport.
-    private(set) var isPreparingMedia = false
     /// True while the player is waiting for its buffer instead of producing
     /// sound. Kept apart from `isPlaying` so the interface can say "缓冲中"
     /// rather than claiming a paused song is playing.
@@ -894,8 +888,6 @@ final class AudioPlayerService {
         }
         lyricsOffset = storedLyricsOffset(for: song.id)
         duration = max(song.duration, 0)
-        // A preparation started for the previous song no longer applies.
-        isPreparingMedia = false
         // The now-playing payload looks the cover up synchronously and cannot wait
         // for a decode, so anything not already cached is decoded now — while the
         // song is starting — and the payload is rebuilt when it lands.
@@ -932,21 +924,16 @@ final class AudioPlayerService {
         } else if let id = song.mediaLibraryID,
                   let item = MediaLibraryService.mediaItem(withPersistentID: id),
                   let assetURL = item.assetURL {
-            if Self.usesMediaCache {
-                // Export first, then play the local copy: exact seeking, at the
-                // cost of a few seconds before the first sound.
-                beginMediaLibraryPlayback(song: song, item: item, autoplay: autoplay)
-            } else {
-                // Play the library item directly. This is only acceptable because
-                // `prepareAVPlayer` now asks for precise timing on the asset; with
-                // approximate timing this path could not seek at all.
-                prepareAVPlayer(
-                    url: assetURL,
-                    song: song,
-                    startAt: currentTime,
-                    autoplay: autoplay
-                )
-            }
+            // The library item plays directly. `prepareAVPlayer` asks for precise
+            // duration and timing on the asset, which is what makes seeking exact;
+            // without it AVFoundation falls back to approximate random access and
+            // the clock moves while the decoder does not.
+            prepareAVPlayer(
+                url: assetURL,
+                song: song,
+                startAt: currentTime,
+                autoplay: autoplay
+            )
         } else if let id = song.mediaLibraryID,
                   let item = MediaLibraryService.mediaItem(withPersistentID: id) {
             prepareSystemPlayer(around: song, item: item, startAt: currentTime, autoplay: autoplay)
@@ -968,10 +955,6 @@ final class AudioPlayerService {
         library.preloadArtwork(for: song)
         updateLyricIndex()
         updateNowPlaying()
-
-        // Warm the next song's local copy while this one plays, so switching to it
-        // does not show the preparation step.
-        prefetchUpcomingMedia()
 
         Task {
             await loadLyrics(for: song)
@@ -1130,59 +1113,6 @@ final class AudioPlayerService {
     /// item, or one that is still only in iCloud — playback falls back to the
     /// `ipod-library://` URL, which at least produces sound even though seeking it
     /// is unreliable.
-    private func beginMediaLibraryPlayback(
-        song: Song,
-        item: MPMediaItem,
-        autoplay: Bool
-    ) {
-        guard let assetURL = item.assetURL else {
-            isPlaying = false
-            library.errorPresentation = AppErrorPresentation(
-                title: "无法播放",
-                message: "这首歌受版权保护或尚未下载到本机。"
-            )
-            return
-        }
-        let songID = song.id
-        let startAt = currentTime
-        teardownCurrentBackend()
-        isPlaying = false
-        isPreparingMedia = true
-        AppLog.log("Media cache: preparing \(song.title)")
-
-        Task { @MainActor [weak self] in
-            let localURL = await MediaCacheService.shared.localURL(
-                for: songID,
-                assetURL: assetURL
-            )
-            guard let self else { return }
-            // The user may have moved on while the export ran.
-            guard self.currentSong?.id == songID else {
-                AppLog.log("Media cache: prepared copy discarded, song changed")
-                return
-            }
-            self.isPreparingMedia = false
-            if let localURL {
-                AppLog.log("Media cache: playing local copy")
-                self.prepareAVPlayer(
-                    url: localURL,
-                    song: song,
-                    startAt: startAt,
-                    autoplay: autoplay
-                )
-            } else {
-                AppLog.log("Media cache: export failed, streaming the library item")
-                self.prepareAVPlayer(
-                    url: assetURL,
-                    song: song,
-                    startAt: startAt,
-                    autoplay: autoplay
-                )
-            }
-            self.prefetchUpcomingMedia()
-        }
-    }
-
     /// Decodes the cover ahead of the now-playing payload needing it.
     ///
     /// `NowPlayingService` cannot wait for a decode, so it publishes the payload
@@ -1213,34 +1143,6 @@ final class AudioPlayerService {
                 artworkKey: artworkKey,
                 image: image
             )
-        }
-    }
-
-    /// Exports the next song in the background so switching to it is instant.
-    ///
-    /// The export is the only visible delay in the media-cache design; doing it
-    /// while the current song plays hides it almost entirely.
-    private func prefetchUpcomingMedia() {
-        // Do not compete with an export that is already running: two concurrent
-        // transcodes would slow the song the user is actually waiting for.
-        guard !isPreparingMedia else { return }
-        // Two songs deep: with a four-second export and songs that last minutes,
-        // one track of look-ahead is enough in steady state, but skipping ahead
-        // one extra track then costs nothing.
-        for next in upcomingQueue.prefix(2)
-        where next.source == .mediaLibrary {
-            guard let id = next.mediaLibraryID,
-                  let item = MediaLibraryService.mediaItem(withPersistentID: id),
-                  let assetURL = item.assetURL else {
-                continue
-            }
-            let songID = next.id
-            Task.detached(priority: .utility) { [songID] in
-                _ = await MediaCacheService.shared.localURL(
-                    for: songID,
-                    assetURL: assetURL
-                )
-            }
         }
     }
 
@@ -1969,16 +1871,6 @@ final class AudioPlayerService {
     private var nowPlayingRate: Float {
         isPlaying ? Float(rate) : 0
     }
-
-    /// Whether media-library songs are copied to a local file before playing.
-    ///
-    /// `false` now that the player requests precise timing on the asset, which is
-    /// the documented control for exact time-based random access and removes the
-    /// reason the copy existed. The copy path is kept intact: if precise-timing
-    /// seeking turns out to be inexact on a given device or file, flipping this to
-    /// `true` restores the behaviour that was already verified to be exact, with no
-    /// other change.
-    private static let usesMediaCache = false
 
     private func updateNowPlaying() {
         guard let song = currentSong else {
