@@ -30,6 +30,14 @@ final class AudioPlayerService {
     private(set) var lyricsDocument: LyricsDocument = .empty
     private(set) var lyricsState: LyricsLoadState = .loading
     private(set) var lyricsOffset: TimeInterval = 0
+    /// Advances every time the position the audio is *actually* at changes on its
+    /// own: a seek the player performed, not one the user is dragging towards.
+    ///
+    /// Views that follow playback (the lyric list) watch this instead of
+    /// `currentLyricIndex`: a seek can land inside the line that is already
+    /// highlighted, in which case the index never changes, and nothing that only
+    /// listens to the index would bring the list back to the playing line.
+    private(set) var positionRevision = 0
 
     /// The songs still to come, in play order, with the current song excluded.
     ///
@@ -93,6 +101,9 @@ final class AudioPlayerService {
     /// Identifies the seek in flight, so the completion of a seek the user has
     /// already replaced cannot resettle the position.
     @ObservationIgnored private var seekToken = 0
+    /// Where the in-flight system-player seek is heading. The ticker reports the
+    /// old position until the player has actually moved there.
+    @ObservationIgnored private var seekTarget: TimeInterval?
     /// Last track end that was acted on, so the two end-of-track signals do not
     /// both advance the queue.
     @ObservationIgnored private var lastTrackEndHandled: (songID: UUID, at: Date)?
@@ -316,8 +327,15 @@ final class AudioPlayerService {
                 }
             }
         case .systemPlayer:
+            // The system player starts its own transition to the new position
+            // asynchronously and the timer keeps reporting the old one for up to
+            // half a second. Releasing the preview immediately let those reports
+            // overwrite `currentTime` (and the highlighted line) with the
+            // position being left. Only the timer can mark the arrival, because a
+            // second seek replaces this one.
+            isPreviewingSeek = true
+            seekTarget = target
             systemPlayer.currentPlaybackTime = target
-            isPreviewingSeek = false
         case .none:
             isPreviewingSeek = false
         }
@@ -337,6 +355,7 @@ final class AudioPlayerService {
         currentTime = max(0, seconds)
         syncPlaybackAnchor()
         updateLyricIndex()
+        positionRevision += 1
         updateNowPlayingElapsed()
     }
 
@@ -409,6 +428,7 @@ final class AudioPlayerService {
         // is cancelled without `seek(to:)` ever running, so the previewed
         // position would otherwise stay frozen for the rest of the song.
         isPreviewingSeek = false
+        seekTarget = nil
         switch backend {
         case .avPlayer:
             isPlaying = avPlayer?.timeControlStatus == .playing
@@ -511,9 +531,17 @@ final class AudioPlayerService {
         duration = max(song.duration, 0)
         currentTime = min(max(0, startAt), max(duration - 0.1, 0))
         syncPlaybackAnchor()
+        // Lyrics of the previous song would otherwise be matched against this
+        // song's position until the new document loads.
         lyricsDocument = .empty
         lyricsState = .loading
         currentLyricIndex = nil
+        // A seek belonging to the previous song must not bleed into this one.
+        isPreviewingSeek = false
+        seekTarget = nil
+        // The line context of the new song is new even when its index happens to
+        // be the same number as the old one's.
+        positionRevision += 1
 
         if song.source == .imported, let url = song.localURL {
             prepareAVPlayer(url: url, song: song, startAt: currentTime, autoplay: autoplay)
@@ -739,6 +767,14 @@ final class AudioPlayerService {
     private func handleSystemTimeUpdate() {
         guard backend == .systemPlayer else { return }
         let time = systemPlayer.currentPlaybackTime
+        // A dropped seek is announced by the player landing near its target, so
+        // the highlight is re-centre-able again. A timer that reports the old
+        // position for the rest of the song would leave `isPreviewingSeek` stuck.
+        if let target = seekTarget, time.isFinite, abs(time - target) < 0.5 {
+            seekTarget = nil
+            isPreviewingSeek = false
+            positionRevision += 1
+        }
         if !isPreviewingSeek, time.isFinite, time >= 0 {
             currentTime = time
         }
@@ -839,7 +875,10 @@ final class AudioPlayerService {
             playCurrent(startAt: 0, autoplay: true)
             return
         }
+        isPreviewingSeek = false
+        seekTarget = nil
         updateLyricIndex()
+        positionRevision += 1
     }
 
     /// Index that the next button, swipe and automatic advance will use. In

@@ -62,33 +62,42 @@ struct LyricsView: View {
                             .padding(.vertical, geometry.size.height / 2)
                         }
                         .scrollIndicators(.hidden)
+                        // Two triggers on purpose, because the list has to follow
+                        // two different events and they do not both show up as a
+                        // change of `currentLyricIndex`:
+                        //
+                        // * playback crossing into another line changes the index
+                        //   and is animated;
+                        // * a seek can land inside a long instrumental or a held
+                        //   line, so the index does not change at all — only
+                        //   `positionRevision` does. That jump has to be instant,
+                        //   and it is also what re-centres the list when the user
+                        //   drops the progress bar without leaving the line.
+                        //
+                        // Scrolling from `isPreviewingSeek` alone cannot cover
+                        // either case: it is already `true` while the finger
+                        // travels, so preview → commit is not a state change.
                         .onChange(of: player.currentLyricIndex) { _, index in
-                            guard let index else { return }
-                            // While a scrub is in progress the index changes on
-                            // every point of travel. Animating each of those showed
-                            // the list chasing its own tail, and it could settle on
-                            // a line that was not the one playing.
-                            scroll(
-                                to: index,
-                                in: proxy,
-                                animated: !player.isPreviewingSeek
-                            )
-                        }
-                        .onChange(of: player.isPreviewingSeek) { _, previewing in
-                            // The dropped position is only final once the player
-                            // has arrived at it, so re-centre on the playing line
-                            // when the scrub ends.
-                            guard !previewing, let index = player.currentLyricIndex else {
-                                return
-                            }
+                            guard let index, player.isPlaying else { return }
                             scroll(to: index, in: proxy, animated: true)
                         }
+                        .onChange(of: player.positionRevision) { _, _ in
+                            scrollToPlayingLine(in: proxy, animated: false)
+                        }
+                        .onChange(of: player.lyricsDocument) { _, _ in
+                            // Lyrics that finished loading after playback started
+                            // belong on screen straight away, not after the next
+                            // line boundary.
+                            scrollToPlayingLine(in: proxy, animated: false)
+                        }
+                        .onChange(of: player.isPlaying) { _, playing in
+                            // Pausing mid-scroll used to leave the list wherever
+                            // the drag was; resuming brought it back.
+                            guard playing else { return }
+                            scrollToPlayingLine(in: proxy, animated: true)
+                        }
                         .onAppear {
-                            guard let index = player.currentLyricIndex,
-                                  player.lyricsDocument.lines.indices.contains(index) else {
-                                return
-                            }
-                            scroll(to: index, in: proxy, animated: false)
+                            scrollToPlayingLine(in: proxy, animated: false)
                         }
                     }
                     .frame(width: geometry.size.width, height: geometry.size.height)
@@ -177,6 +186,16 @@ struct LyricsView: View {
     /// Tall enough to hide the glyph that is half in view, short enough that the
     /// neighbouring lines still read as context rather than as decoration.
     static let edgeFadeHeight: CGFloat = 44
+
+    /// Centres the line `currentLyricIndex` names. Used for every event except
+    /// playback crossing a line boundary.
+    private func scrollToPlayingLine(in proxy: ScrollViewProxy, animated: Bool) {
+        guard let index = player.currentLyricIndex,
+              player.lyricsDocument.lines.indices.contains(index) else {
+            return
+        }
+        scroll(to: index, in: proxy, animated: animated)
+    }
 
     /// Centres the given lyric line, animating only when the movement came from
     /// playback rather than from the user dragging the progress bar.
@@ -333,6 +352,14 @@ private final class KaraokeLyricUIView: UIView {
     private var cachedTotalWidth: CGFloat = 0
     /// The dimmed layer, drawn once per configured line and blitted afterwards.
     private var cachedBaseImage: UIImage?
+    /// The geometry `cachedBaseImage` was drawn for. While a line overflows its
+    /// row, the layer is shifted by the line's progress so the highlight stays
+    /// on the visible part; that shift has to be pre-rendered too, not applied to
+    /// the blit, or the dimmed text stays behind while the highlight scrolls.
+    private var cachedBaseImageWidth: CGFloat = 0
+    private var cachedBaseImageHeight: CGFloat = 0
+    private var cachedBaseImageStartX: CGFloat = .nan
+    private var cachedBaseImageBaselineY: CGFloat = .nan
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -374,6 +401,8 @@ private final class KaraokeLyricUIView: UIView {
         ]
         cachedTotalWidth = wordWidths.reduce(0, +)
         cachedBaseImage = nil
+        cachedBaseImageStartX = .nan
+        cachedBaseImageBaselineY = .nan
         // Only drive the animation while there is something to animate.
         player.isPlaying ? startDisplayLink() : stopDisplayLink()
         setNeedsDisplay()
@@ -401,6 +430,14 @@ private final class KaraokeLyricUIView: UIView {
         setNeedsDisplay()
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // Re-rendered lazily on the next `draw(_:)` rather than here: the row gets
+        // its size after the first draw, and a cache pinned to that empty size
+        // would have clipped the whole line.
+        cachedBaseImage = nil
+    }
+
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext(),
               let line,
@@ -419,11 +456,21 @@ private final class KaraokeLyricUIView: UIView {
             : (bounds.width - cachedTotalWidth) / 2
         let baselineY = (bounds.height - font.lineHeight) / 2
 
-        // The dimmed text never changes, so it is drawn once into an image and
-        // blitted. Redrawing every word's base glyph on each frame was most of
-        // the per-frame cost.
-        if cachedBaseImage == nil {
-            cachedBaseImage = renderBaseLayer(startX: startX, baselineY: baselineY)
+        // The dimmed text only changes when the row is resized or when the
+        // overflow scroll puts it at a new offset, so the image is reused as long
+        // as those two things hold. The offset is bucketed to whole points to keep
+        // an overflowing line from re-rendering on every single frame.
+        let renderedStartX = overflow > 0 ? (startX * scale).rounded(.down) / scale : startX
+        if cachedBaseImage == nil
+            || cachedBaseImageWidth != bounds.width
+            || cachedBaseImageHeight != bounds.height
+            || cachedBaseImageStartX != renderedStartX
+            || cachedBaseImageBaselineY != baselineY {
+            cachedBaseImage = renderBaseLayer(startX: renderedStartX, baselineY: baselineY)
+            cachedBaseImageWidth = bounds.width
+            cachedBaseImageHeight = bounds.height
+            cachedBaseImageStartX = renderedStartX
+            cachedBaseImageBaselineY = baselineY
         }
         if let cachedBaseImage {
             cachedBaseImage.draw(in: bounds)
