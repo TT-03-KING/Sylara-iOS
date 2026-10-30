@@ -430,6 +430,12 @@ final class AudioPlayerService {
             isPreviewingSeek = false
         }
         updateLyricIndex()
+        // A seek that needed no player work (no backend, or a paused system
+        // player) still has to move the list: the index alone is not enough when
+        // the drop point stayed inside the current line.
+        if !isPreviewingSeek {
+            positionRevision += 1
+        }
         updateNowPlaying()
     }
 
@@ -438,14 +444,26 @@ final class AudioPlayerService {
     /// the position that was asked for.
     private func finishSeeking(token: Int) {
         guard token == seekToken else { return }
+        // Released before any other check: a seek whose landed position cannot be
+        // read still ends the preview, and every early return below would leave
+        // `isPreviewingSeek` stuck and freeze the lyric list on the drop point.
         isPreviewingSeek = false
-        guard backend == .avPlayer else { return }
+        // Bumped unconditionally so the list re-centres even when the seek lands
+        // inside the line that is already highlighted (and therefore does not
+        // change `currentLyricIndex`), which is the common case.
+        positionRevision += 1
+        guard backend == .avPlayer else {
+            updateNowPlayingElapsed()
+            return
+        }
         let seconds = avPlayer?.currentTime().seconds ?? currentTime
-        guard seconds.isFinite else { return }
+        guard seconds.isFinite else {
+            updateNowPlayingElapsed()
+            return
+        }
         currentTime = max(0, seconds)
         syncPlaybackAnchor()
         updateLyricIndex()
-        positionRevision += 1
         updateNowPlayingElapsed()
     }
 
@@ -1218,31 +1236,46 @@ final class AudioPlayerService {
     }
 
     private func loadLyrics(for song: Song) async {
+        // The model is only read here, on the main actor. Everything after the
+        // first `await` compares and uses these values: a `@Model` that SwiftData
+        // invalidated mid-load (a save from the tag sweep, a background merge)
+        // would fault on the next property access.
+        let songID = song.id
+        let songDuration = song.duration
         let document = await lyricsService.lyrics(for: song)
-        guard currentSong?.id == song.id else { return }
-        lyricsOffset = storedLyricsOffset(for: song.id)
-        var resolved = shiftedDocument(document, by: lyricsOffset)
+        guard currentSong?.id == songID else { return }
+        let offset = storedLyricsOffset(for: songID)
+        lyricsOffset = offset
+        var resolved = shiftedDocument(document, by: offset)
         // Most LRC files only stamp whole lines. When the audio file also carries
         // word-level timing, prefer that version so the karaoke highlight follows
         // the singing instead of spreading one line's time evenly across its
         // characters. Only words are taken from it; the line texts, translations
         // and offset of the document above stay as they are.
-        if let timed = await lyricsService.wordTimedLyricsIfAvailable(for: song),
-           currentSong?.id == song.id {
+        if let timed = await wordTimedLyrics(forSongID: songID),
+           currentSong?.id == songID {
             let timedDocument = shiftedDocument(
-                LyricsParser.parse(timed, duration: song.duration),
-                by: lyricsOffset
+                LyricsParser.parse(timed, duration: songDuration),
+                by: offset
             )
             resolved = LyricsDocument(
                 metadata: resolved.metadata,
                 lines: LyricsParser.adoptingWordTimings(from: timedDocument, into: resolved.lines)
             )
         }
-        guard currentSong?.id == song.id else { return }
+        guard currentSong?.id == songID else { return }
         lyricsDocument = resolved
         lyricsState = resolved.lines.isEmpty ? .unavailable : .available
         updateLyricIndex()
         updateNowPlaying()
+    }
+
+    /// Asks the lyrics service for an instrumented copy without holding the model
+    /// across the `await`: the service needs the model only to find the file, and
+    /// it does that before suspending.
+    private func wordTimedLyrics(forSongID songID: UUID) async -> String? {
+        guard let song = currentSong, song.id == songID else { return nil }
+        return await lyricsService.wordTimedLyricsIfAvailable(for: song)
     }
 
     private func storedLyricsOffset(for songID: UUID) -> TimeInterval {

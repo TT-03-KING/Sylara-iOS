@@ -19,6 +19,15 @@ final class LibraryStore {
     /// re-sort on every redraw.
     private(set) var sortRevision = 0
 
+    /// True while a system media library sync is running.
+    ///
+    /// The sync is started from a button and takes tens of seconds on a large
+    /// library. Nothing stopped a second tap from starting a second concurrent
+    /// sync: the log showed four "sync requested" lines in two seconds, each one
+    /// re-walking the whole library and re-running tag verification. Only one sync
+    /// may run at a time, and the button reads this to show progress instead.
+    private(set) var isSyncingMediaLibrary = false
+
     /// Lets a settings screen tell the lists that their cached order is stale.
     ///
     /// The sort *mode* lives in `AppSettings`, which this store does not observe;
@@ -798,6 +807,17 @@ final class LibraryStore {
     }
 
     func syncSystemMediaLibrary() async {
+        // A second call while one is running returns immediately. The button used
+        // to be able to start several concurrent syncs, each re-inserting the
+        // library and re-running the tag sweep, which is what made leaving the
+        // settings screen feel stuck.
+        guard !isSyncingMediaLibrary else {
+            AppLog.log("System media library sync ignored, one is already running")
+            return
+        }
+        isSyncingMediaLibrary = true
+        defer { isSyncingMediaLibrary = false }
+
         AppLog.log("System media library sync requested")
         importBatchStart = Date()
         importProgress = ImportProgress(title: "正在请求媒体库权限", completed: 0, total: 0)

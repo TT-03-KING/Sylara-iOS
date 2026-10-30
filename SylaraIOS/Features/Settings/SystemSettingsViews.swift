@@ -140,8 +140,17 @@ struct MediaLibrarySyncView: View {
                         await library.syncSystemMediaLibrary()
                     }
                 } label: {
-                    Label("同步系统媒体库", systemImage: "arrow.triangle.2.circlepath")
+                    // A running sync cannot be started again (the store ignores a
+                    // second call), so the button shows that instead of looking
+                    // tappable while nothing happens.
+                    if library.isSyncingMediaLibrary {
+                        Label("正在同步…", systemImage: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label("同步系统媒体库", systemImage: "arrow.triangle.2.circlepath")
+                    }
                 }
+                .disabled(library.isSyncingMediaLibrary)
             } header: {
                 Text("同步")
             } footer: {

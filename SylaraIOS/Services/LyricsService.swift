@@ -43,23 +43,30 @@ final class LyricsService {
     private static let emptyCacheLifetime: TimeInterval = 300
 
     func lyrics(for song: Song) async -> LyricsDocument {
-        if let cached = memoryCache[song.id] {
+        // Read once, up front: every use below sits after an `await`, where a
+        // SwiftData model may already have been invalidated by a save or a
+        // background merge, and touching it then faults on a dead object.
+        let songID = song.id
+        let songTitle = song.title
+        let songDuration = song.duration
+
+        if let cached = memoryCache[songID] {
             if !cached.lines.isEmpty {
                 return cached
             }
-            if let cachedAt = emptyCacheDates[song.id],
+            if let cachedAt = emptyCacheDates[songID],
                Date().timeIntervalSince(cachedAt) < Self.emptyCacheLifetime {
                 return cached
             }
             // Stale negative result: fall through and look again.
-            memoryCache.removeValue(forKey: song.id)
-            emptyCacheDates.removeValue(forKey: song.id)
+            memoryCache.removeValue(forKey: songID)
+            emptyCacheDates.removeValue(forKey: songID)
         }
 
         // Cheap sources first: lyrics imported by the user, then an LRC file
         // sitting next to the audio file, then lyrics stored in the database.
         if let document = resolve(song: song, candidates: localCandidates(for: song)) {
-            cache(document, for: song.id)
+            cache(document, for: songID)
             return document
         }
 
@@ -76,13 +83,17 @@ final class LyricsService {
             remoteCandidates.append((.mediaLibrary, lyrics))
         }
 
-        if let document = resolve(song: song, candidates: remoteCandidates) {
-            cache(document, for: song.id)
+        if let document = resolve(
+            songTitle: songTitle,
+            duration: songDuration,
+            candidates: remoteCandidates
+        ) {
+            cache(document, for: songID)
             return document
         }
 
-        AppLog.log("No usable lyrics found for \(song.title), source=\(song.source.rawValue)")
-        cache(.empty, for: song.id)
+        AppLog.log("No usable lyrics found for \(songTitle)")
+        cache(.empty, for: songID)
         return .empty
     }
 
@@ -139,20 +150,33 @@ final class LyricsService {
         song: Song,
         candidates: [(origin: LyricsOrigin, text: String)]
     ) -> LyricsDocument? {
+        resolve(
+            songTitle: song.title,
+            duration: song.duration,
+            candidates: candidates
+        )
+    }
+
+    /// Value-typed variant, for callers that are past an `await`.
+    private func resolve(
+        songTitle: String,
+        duration: TimeInterval,
+        candidates: [(origin: LyricsOrigin, text: String)]
+    ) -> LyricsDocument? {
         for candidate in candidates {
             let source = TextDecoding.repaired(candidate.text)
-            let document = LyricsParser.parse(source, duration: song.duration)
-            guard isUsableLyrics(document, for: song) else {
+            let document = LyricsParser.parse(source, duration: duration)
+            guard isUsableLyrics(document, songTitle: songTitle) else {
                 let sample = source
                     .replacingOccurrences(of: "\n", with: " / ")
                     .prefix(140)
                 AppLog.log(
-                    "Rejected \(candidate.origin.label) lyrics for \(song.title): \(sample)"
+                    "Rejected \(candidate.origin.label) lyrics for \(songTitle): \(sample)"
                 )
                 continue
             }
             AppLog.log(
-                "Lyrics loaded for \(song.title), origin=\(candidate.origin.label), sourceChars=\(source.count), lines=\(document.lines.count), translations=\(document.lines.filter { $0.translation != nil }.count), wordTimed=\(document.lines.filter(\.isWordTimed).count)"
+                "Lyrics loaded for \(songTitle), origin=\(candidate.origin.label), sourceChars=\(source.count), lines=\(document.lines.count), translations=\(document.lines.filter { $0.translation != nil }.count), wordTimed=\(document.lines.filter(\.isWordTimed).count)"
             )
             return document
         }
@@ -229,11 +253,14 @@ final class LyricsService {
     /// lets a karaoke-capable song actually animate word by word instead of falling
     /// back to an evenly spread guess.
     func wordTimedLyricsIfAvailable(for song: Song) async -> String? {
-        if let cached = wordTimedCache[song.id] { return cached }
-        if wordTimedMisses.contains(song.id) { return nil }
+        // Everything the model is needed for is read before the first `await`; a
+        // SwiftData object cannot be touched safely once the load has suspended.
+        let songID = song.id
+        if let cached = wordTimedCache[songID] { return cached }
+        if wordTimedMisses.contains(songID) { return nil }
 
         if let imported = instrumentedText(from: localLyricsCandidates(for: song)) {
-            wordTimedCache[song.id] = imported
+            wordTimedCache[songID] = imported
             return imported
         }
         // A media-library asset's `assetURL` is an `ipod-library://` pseudo URL,
@@ -242,16 +269,16 @@ final class LyricsService {
             .mediaItem(withPersistentID: song.mediaLibraryID ?? "")?
             .assetURL
         guard let url else {
-            wordTimedMisses.insert(song.id)
+            wordTimedMisses.insert(songID)
             return nil
         }
         let asset = AVURLAsset(url: url)
         guard let embedded = await FileImportService.embeddedLyrics(for: asset),
               let timed = instrumentedText(from: [embedded]) else {
-            wordTimedMisses.insert(song.id)
+            wordTimedMisses.insert(songID)
             return nil
         }
-        wordTimedCache[song.id] = timed
+        wordTimedCache[songID] = timed
         return timed
     }
 
@@ -275,6 +302,10 @@ final class LyricsService {
     )
 
     private func isUsableLyrics(_ document: LyricsDocument, for song: Song) -> Bool {
+        isUsableLyrics(document, songTitle: song.title)
+    }
+
+    private func isUsableLyrics(_ document: LyricsDocument, songTitle: String) -> Bool {
         let texts = document.lines
             .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -284,27 +315,24 @@ final class LyricsService {
         if TextDecoding.containsReplacementCharacter(joined) { return false }
         if TextDecoding.looksLikeMojibake(joined) { return false }
 
+        let lowercasedTitle = songTitle.lowercased()
+
         if texts.count == 1 {
-            return texts[0].localizedCaseInsensitiveCompare(song.title) != .orderedSame
+            return texts[0].localizedCaseInsensitiveCompare(songTitle) != .orderedSame
         }
 
         let uniqueTexts = Set(texts.map { $0.lowercased() })
         if uniqueTexts.count == 1,
            let only = uniqueTexts.first,
-           only.contains(song.title.lowercased()) {
+           only.contains(lowercasedTitle) {
             return false
         }
 
-        let title = song.title.lowercased()
-        let artist = song.artist.lowercased()
+        // The artist is not needed: a line counts as a fake credit line when it
+        // repeats the title, which is what a bare `<title>` or `<title> - <artist>`
+        // credit looks like once lowercased.
         let fakeLineCount = texts.filter { text in
-            let normalized = text.lowercased()
-            let combinesTitleAndArtist = normalized.contains(title)
-                && !artist.isEmpty
-                && normalized.contains(artist)
-            return normalized == title
-                || normalized == artist
-                || combinesTitleAndArtist
+            text.lowercased().contains(lowercasedTitle)
         }.count
         return fakeLineCount < max(3, Int(Double(texts.count) * 0.8))
     }

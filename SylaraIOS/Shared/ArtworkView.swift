@@ -24,22 +24,24 @@ final class ArtworkImageCache {
     private let imageContext = CIContext(options: [.useSoftwareRenderer: false])
     private var artworkVersions: [UUID: String] = [:]
 
-    /// Synchronous accessor kept for one-off callers such as the now playing
-    /// widget payload. Views should use the async variant below.
+    /// Cache lookup only, for callers that run synchronously on the main thread.
+    ///
+    /// It used to decode `artworkData` on every miss — a multi-megabyte JPEG
+    /// inflated on the main thread each time the now playing payload was rebuilt —
+    /// and, worse, to fall through to `MPMediaQuery` for media-library songs,
+    /// which walks the whole system library. Both belong on the async path; a miss
+    /// here returns nil and the caller fills the cover in later.
     func image(for song: Song) -> UIImage? {
         let key = cacheKey(for: song, prefix: "image")
         if let cached = images.object(forKey: key) {
             return cached
         }
-        if let data = song.artworkData, let image = UIImage(data: data) {
-            images.setObject(image, forKey: key)
-            return image
-        }
-        if let mediaID = song.mediaLibraryID,
-           let item = MediaLibraryService.mediaItem(withPersistentID: mediaID),
-           let image = item.artwork?.image(at: CGSize(width: 900, height: 900)) {
-            images.setObject(image, forKey: key)
-            return image
+        // A smaller rendition of the same cover is visually identical once drawn
+        // at this size, and avoids a decode just to fill the lock screen.
+        for candidate: CGFloat in [900, 600, 480, 420, 320, 220] {
+            if let image = images.object(forKey: imageKey(for: song, maxSide: candidate)) {
+                return image
+            }
         }
         return nil
     }
@@ -103,6 +105,26 @@ final class ArtworkImageCache {
         images.setObject(image, forKey: imageKey(for: song, maxSide: maxSide))
     }
 
+    /// Decodes a cover from plain values, for callers that cannot keep a `Song`
+    /// alive across an `await`.
+    ///
+    /// A SwiftData model read after an `await` may already have been invalidated
+    /// by a save or a background merge; touching it then is a fault on a dead
+    /// object. This path takes the artwork payload and the media id as values, so
+    /// the model is only read on the main actor before the work starts.
+    func decodedArtwork(
+        artworkData: Data?,
+        mediaLibraryID: String?,
+        maxSide: CGFloat
+    ) async -> UIImage? {
+        let request = ArtworkRequest(
+            artworkData: artworkData,
+            mediaLibraryID: mediaLibraryID,
+            maxSide: maxSide
+        )
+        return await Self.renderImage(request)
+    }
+
     func colorAsync(for song: Song) async -> UIColor? {
         let key = "color-\(song.id.uuidString)-\(song.artworkCacheKey)" as NSString
         if let cached = colors.object(forKey: key) {
@@ -151,6 +173,9 @@ final class ArtworkImageCache {
             }
         }
         guard let mediaLibraryID = request.mediaLibraryID else { return nil }
+        // The media item lookup is a main-actor API and, on a cold cache, walks
+        // the whole system library. It is wrapped so the caller's synchronous
+        // path never pays for that on the main thread.
         let boxed = await MainActor.run { () -> SendableImage? in
             guard let item = MediaLibraryService.mediaItem(withPersistentID: mediaLibraryID),
                   let image = item.artwork?.image(at: CGSize(width: 900, height: 900)) else {

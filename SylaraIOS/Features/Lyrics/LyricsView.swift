@@ -97,18 +97,31 @@ struct LyricsView: View {
             // `currentLyricIndex`:
             //
             // * playback crossing into another line changes the index and is
-            //   animated;
-            // * a seek can land inside a long instrumental or a held line, so the
-            //   index does not change at all — only `positionRevision` does. That
-            //   jump has to be instant, and it is also what re-centres the list
-            //   when the user drops the progress bar without leaving the line.
+            // Three triggers on purpose, because the list has to follow three
+            // different events and none of them covers the others:
             //
-            // Scrolling from `isPreviewingSeek` alone cannot cover either case: it
-            // is already `true` while the finger travels, so preview → commit is
-            // not a state change.
+            // * playback crossing into another line changes the index and is
+            //   animated;
+            // * a scrub that lands inside the line already highlighted does not
+            //   change the index at all, so `positionRevision` is what moves the
+            //   list — instantly, since it is a jump;
+            // * `isPreviewingSeek` falling back to false is the one moment that
+            //   says "the seek has landed". It is handled separately because while
+            //   the finger travels the index changes on every line it crosses, and
+            //   animating those made the list chase itself.
+            //
+            // The index handler is not gated on `isPlaying`: songs can be scrubbed
+            // while paused, and a guard there was what left the list on the wrong
+            // line after a drop from a paused song.
             .onChange(of: player.currentLyricIndex) { _, index in
-                guard let index, player.isPlaying else { return }
+                guard let index, !player.isPreviewingSeek else { return }
                 scroll(to: index, in: proxy, animated: true)
+            }
+            .onChange(of: player.isPreviewingSeek) { _, previewing in
+                // The drop point is only final once the player has arrived there,
+                // so the list is re-centred on the line that is actually playing.
+                guard !previewing else { return }
+                scrollToPlayingLine(in: proxy, animated: false)
             }
             .onChange(of: player.positionRevision) { _, _ in
                 scrollToPlayingLine(in: proxy, animated: false)
@@ -121,7 +134,7 @@ struct LyricsView: View {
             .onChange(of: player.isPlaying) { _, playing in
                 // Pausing mid-scroll used to leave the list wherever the drag was;
                 // resuming brought it back.
-                guard playing else { return }
+                guard playing, !player.isPreviewingSeek else { return }
                 scrollToPlayingLine(in: proxy, animated: true)
             }
             .onAppear {

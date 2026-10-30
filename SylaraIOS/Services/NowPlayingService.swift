@@ -142,15 +142,14 @@ final class NowPlayingService {
             info[MPNowPlayingInfoPropertyAvailableLanguageOptions] = [lyricsLanguageGroup]
             info[MPNowPlayingInfoPropertyCurrentLanguageOptions] = [lyricsLanguageOption]
         }
-        let artworkImage: UIImage?
-        if let artworkData = song.artworkData,
-           let image = UIImage(data: artworkData) {
-            artworkImage = image
-        } else {
-            // Cached decode: this used to hit the media library synchronously and
-            // decode a 900pt cover on the main thread on every rebuild.
-            artworkImage = ArtworkImageCache.shared.image(for: song)
-        }
+        // A cache hit only. The artwork payload is a JPEG kept exactly as the file
+        // stored it, so decoding it here would inflate a full-resolution image on
+        // the main thread every time the payload is rebuilt — on the first play of
+        // a large cover that is a visible freeze, and next to the lock screen
+        // payload it is the wrong place to spend it. A miss defers to
+        // `scheduleArtworkFallback`, which decodes at the right size off the main
+        // thread.
+        let artworkImage = ArtworkImageCache.shared.image(for: song)
         if let image = artworkImage {
             applyArtwork(image, for: song, to: &info)
         } else {
@@ -166,22 +165,26 @@ final class NowPlayingService {
 
     /// Decodes a cover the synchronous path could not provide, then rebuilds the
     /// published payload — but only if the same song is still playing.
+    ///
+    /// Only value types cross into the task. Capturing the `Song` itself meant a
+    /// `@Model` object travelled across an `await`: if SwiftData invalidated it (a
+    /// save, a background merge) while the decode ran, the next property read was
+    /// a fault on a dead object and the app crashed — which is what happened the
+    /// first time a media-library song was played.
     private func scheduleArtworkFallback(for song: Song) {
         let songID = song.id
-        let mediaID = song.mediaLibraryID
+        let artworkKey = song.artworkCacheKey
         artworkFallback?.cancel()
         artworkFallback = Task { @MainActor [weak self] in
-            var image = await ArtworkImageCache.shared.imageAsync(for: song, maxSide: 900)
-            if image == nil, let mediaID,
-               let data = MediaLibraryService.artworkData(forPersistentID: mediaID) {
-                image = UIImage(data: data)
-            }
+            let image = await ArtworkImageCache.shared.decodedArtwork(
+                artworkData: song.artworkData,
+                mediaLibraryID: song.mediaLibraryID,
+                maxSide: 900
+            )
             guard let self, let image, self.lastPayloadSignature?.songID == songID else {
                 return
             }
-            // Cached now, so the next rebuild finds it synchronously.
-            ArtworkImageCache.shared.store(image, for: song, maxSide: 900)
-            self.rebuildWithArtworkIfCurrent(song: song, image: image)
+            self.rebuildWithArtworkIfCurrent(songID: songID, artworkKey: artworkKey, image: image)
         }
     }
 
@@ -219,13 +222,26 @@ final class NowPlayingService {
 
     /// Adds the artwork to the payload that is already published, provided the
     /// song has not changed while it was being decoded.
-    private func rebuildWithArtworkIfCurrent(song: Song, image: UIImage) {
-        guard lastPayloadSignature?.songID == song.id,
+    ///
+    /// Takes the song's identity rather than the `@Model` itself: this runs after
+    /// an `await`, where the model may already have been invalidated. The animated
+    /// artwork is deliberately not attached here — it needs the model to key its
+    /// cache, and the next full rebuild after a pause or the next track adds it
+    /// without risking a fault on a dead object.
+    private func rebuildWithArtworkIfCurrent(
+        songID: UUID,
+        artworkKey: String,
+        image: UIImage
+    ) {
+        guard lastPayloadSignature?.songID == songID,
               var info = infoCenter.nowPlayingInfo else {
             return
         }
-        applyArtwork(image, for: song, to: &info)
+        info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
+            image
+        }
         infoCenter.nowPlayingInfo = info
+        AppLog.log("Now playing artwork filled for \(artworkKey.prefix(12))")
     }
 
     /// The two fields that actually move during playback.
