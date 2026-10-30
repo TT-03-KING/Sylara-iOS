@@ -66,6 +66,18 @@ struct NowPlayingView: View {
             // drag before its `onEnded` runs, so the preview position would stick
             // and the lyrics would never follow the audio again.
             player.cancelSeekPreview()
+            isScrubbing = false
+        }
+        // `isScrubbing` drives the readout: while it is true the times show the
+        // pointer's position, not the audio's. A drag cancelled by anything other
+        // than a touch-up never runs `onEnded`, and the readout then kept showing
+        // the drop point for the rest of the song — "the bar says 2:13" while the
+        // sound was elsewhere. The player owns the real state, so the view follows
+        // it.
+        .onChange(of: player.isPreviewingSeek) { _, previewing in
+            if !previewing {
+                isScrubbing = false
+            }
         }
         // The player's mode control and the queue panel write `player.playbackMode`,
         // and Settings shows the same value as the default. Copying it back keeps

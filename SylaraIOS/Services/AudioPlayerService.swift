@@ -130,6 +130,12 @@ final class AudioPlayerService {
     @ObservationIgnored private var isSeekInFlight = false
     /// Force-finishes a seek whose completion block never runs.
     @ObservationIgnored private var seekWatchdog: Task<Void, Never>?
+    /// Whether the song was playing when the in-flight seek paused it.
+    ///
+    /// `seek(to:)` pauses before moving so the decoder flushes; this is what the
+    /// completion — and the watchdog, if the completion never arrives — uses to
+    /// decide whether to resume.
+    @ObservationIgnored private var pendingSeekWasPlaying = false
     /// Last track end that was acted on, so the two end-of-track signals do not
     /// both advance the queue.
     @ObservationIgnored private var lastTrackEndHandled: (songID: UUID, at: Date)?
@@ -456,15 +462,25 @@ final class AudioPlayerService {
             seekToken += 1
             let token = seekToken
             isSeekInFlight = true
-            AppLog.log("Seek requested: \(String(format: "%.2f", target))s token=\(token)")
+            let wasPlaying = isPlaying || (avPlayer?.rate ?? 0) > 0
+            pendingSeekWasPlaying = wasPlaying
+            AppLog.log(
+                "Seek requested: \(String(format: "%.2f", target))s token=\(token) "
+                    + "from \(String(format: "%.2f", avPlayer?.currentTime().seconds ?? -1))s "
+                    + "wasPlaying=\(wasPlaying)"
+            )
+            // Pause before seeking. A seek issued while the player is actively
+            // decoding can be acknowledged (`completed == true`, clock moved) while
+            // the audio pipeline keeps playing from where it was — which is exactly
+            // the symptom reported from the device: the progress bar read 2:13
+            // while the sound was still at 0:17. Pausing first forces the decoder
+            // to flush, and playback is restarted from the landed position in the
+            // completion handler.
+            avPlayer?.pause()
             // Tolerant, not exact. `toleranceBefore/After: .zero` forces the
             // decoder to land on the precise sample, which for a FLAC served over
-            // `ipod-library://` often cannot be honoured — the player still moves
-            // its clock to the requested time, but the audio resumes from wherever
-            // it could actually decode. The result is a large constant gap between
-            // the progress bar (and therefore the highlighted lyric) and what is
-            // audible. A small tolerance lets the decoder snap to a real frame;
-            // a quarter of a second is far below what a lyric line can show.
+            // `ipod-library://` often cannot be honoured. A quarter of a second is
+            // far below what a lyric line can show.
             let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
             avPlayer?.seek(
                 to: CMTime(seconds: target, preferredTimescale: 600),
@@ -472,7 +488,11 @@ final class AudioPlayerService {
                 toleranceAfter: tolerance
             ) { [weak self] finished in
                 Task { @MainActor in
-                    self?.finishSeeking(token: token, completed: finished)
+                    self?.finishSeeking(
+                        token: token,
+                        completed: finished,
+                        resumePlayback: wasPlaying
+                    )
                 }
             }
             // AVPlayer does not always invoke a seek's completion block: a second
@@ -526,7 +546,13 @@ final class AudioPlayerService {
                 return
             }
             AppLog.log("Seek watchdog fired for token=\(token)")
-            self.finishSeeking(token: token, fromWatchdog: true)
+            // The seek paused the player, so a completion that never arrives would
+            // otherwise leave the song silent for good.
+            self.finishSeeking(
+                token: token,
+                resumePlayback: self.pendingSeekWasPlaying,
+                fromWatchdog: true
+            )
         }
     }
 
@@ -547,6 +573,7 @@ final class AudioPlayerService {
     private func finishSeeking(
         token: Int,
         completed: Bool = true,
+        resumePlayback: Bool = false,
         fromWatchdog: Bool = false
     ) {
         guard token == seekToken else { return }
@@ -562,11 +589,13 @@ final class AudioPlayerService {
         // change `currentLyricIndex`), which is the common case.
         positionRevision += 1
         guard !fromWatchdog, backend == .avPlayer else {
+            resumeIfNeeded(resumePlayback)
             updateNowPlayingElapsed()
             return
         }
         let seconds = avPlayer?.currentTime().seconds ?? currentTime
         guard seconds.isFinite else {
+            resumeIfNeeded(resumePlayback)
             updateNowPlayingElapsed()
             return
         }
@@ -577,7 +606,9 @@ final class AudioPlayerService {
             "Seek landed at \(String(format: "%.2f", landed))s "
                 + "(requested \(String(format: "%.2f", requested))s, "
                 + "drift \(String(format: "%+.2f", drift))s, "
-                + "completed=\(completed), itemDuration=\(String(format: "%.2f", avPlayer?.currentItem?.duration.seconds ?? -1))s)"
+                + "completed=\(completed), "
+                + "itemDuration=\(String(format: "%.2f", avPlayer?.currentItem?.duration.seconds ?? -1))s, "
+                + "resume=\(resumePlayback))"
         )
         if !completed, abs(drift) > 1 {
             // The player never moved. Keep the position the user dropped on so the
@@ -586,13 +617,25 @@ final class AudioPlayerService {
             AppLog.log("Seek did not complete; keeping the requested position")
             syncPlaybackAnchor()
             updateLyricIndex()
+            resumeIfNeeded(resumePlayback)
             updateNowPlayingElapsed()
             return
         }
         currentTime = landed
         syncPlaybackAnchor()
         updateLyricIndex()
+        resumeIfNeeded(resumePlayback)
         updateNowPlayingElapsed()
+    }
+
+    /// Restarts audio that was paused by `seek(to:)`.
+    ///
+    /// The pause exists so the decoder flushes before the new position is applied;
+    /// without this the player stayed paused after every scrub on a playing song.
+    private func resumeIfNeeded(_ resumePlayback: Bool) {
+        guard resumePlayback, backend == .avPlayer, let avPlayer else { return }
+        guard avPlayer.timeControlStatus != .playing else { return }
+        startPlaybackWithFade()
     }
 
     func seek(by delta: TimeInterval) {
