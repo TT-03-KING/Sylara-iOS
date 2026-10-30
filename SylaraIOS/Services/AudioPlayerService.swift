@@ -130,6 +130,9 @@ final class AudioPlayerService {
     /// Where the in-flight system-player seek is heading. The ticker reports the
     /// old position until the player has actually moved there.
     @ObservationIgnored private var seekTarget: TimeInterval?
+    /// When the system-player seek was issued, so a seek that is silently ignored
+    /// cannot leave the preview set for the rest of the song.
+    @ObservationIgnored private var systemSeekStartedAt: TimeInterval = 0
     /// An AVPlayer seek has been requested and has not reported back yet.
     ///
     /// Kept apart from `isPreviewingSeek`, which is also true while the finger is
@@ -519,6 +522,7 @@ final class AudioPlayerService {
             // second seek replaces this one.
             isPreviewingSeek = true
             seekTarget = target
+            systemSeekStartedAt = ProcessInfo.processInfo.systemUptime
             systemPlayer.currentPlaybackTime = target
         case .none:
             isPreviewingSeek = false
@@ -919,14 +923,33 @@ final class AudioPlayerService {
         positionRevision += 1
 
         if song.source == .imported, let url = song.localURL {
+            // A file in the sandbox is a real file URL, and seeking in one is
+            // reliable, so local imports keep the precise AVPlayer path.
             prepareAVPlayer(url: url, song: song, startAt: currentTime, autoplay: autoplay)
         } else if let id = song.mediaLibraryID,
-                  let item = MediaLibraryService.mediaItem(withPersistentID: id),
-                  let assetURL = item.assetURL {
-            prepareAVPlayer(url: assetURL, song: song, startAt: currentTime, autoplay: autoplay)
-        } else if let id = song.mediaLibraryID,
                   let item = MediaLibraryService.mediaItem(withPersistentID: id) {
-            prepareSystemPlayer(around: song, item: item, startAt: currentTime, autoplay: autoplay)
+            // Media-library songs go through the system player, always.
+            //
+            // They used to play through `AVPlayer` with the item's `assetURL`,
+            // which for these files is an `ipod-library://` pseudo URL. That path
+            // cannot seek: a seek moves the player's clock to the requested time,
+            // reports `completed == true` with zero drift, and leaves the audio
+            // playing from wherever it was. Rebuilding the player item instead of
+            // seeking in place did not help either. Every symptom reported from
+            // the device — lyrics ahead of the sound, the same drag producing
+            // different audio, a tap landing on an unrelated passage — follows
+            // from that one fact, because the interface trusts a clock the sound
+            // ignores.
+            //
+            // `MPMusicPlayerController` is the player the system's own Music app
+            // uses for exactly these items; it seeks by playback time and has no
+            // `ipod-library` URL handling involved.
+            prepareSystemPlayer(
+                around: song,
+                item: item,
+                startAt: currentTime,
+                autoplay: autoplay
+            )
         } else {
             isPlaying = false
             library.errorPresentation = AppErrorPresentation(
@@ -1278,12 +1301,15 @@ final class AudioPlayerService {
 
     private func startSystemTimer() {
         systemTimer?.invalidate()
-        systemTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        // 0.2 s, matching the AVPlayer observer. At 0.5 s the highlighted line
+        // changed up to half a second after the singing did, which read as the
+        // lyrics lagging behind.
+        systemTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.handleSystemTimeUpdate()
             }
         }
-        systemTimer?.tolerance = 0.15
+        systemTimer?.tolerance = 0.05
     }
 
     private func handleSystemTimeUpdate() {
@@ -1293,6 +1319,17 @@ final class AudioPlayerService {
         // the highlight is re-centre-able again. A timer that reports the old
         // position for the rest of the song would leave `isPreviewingSeek` stuck.
         if let target = seekTarget, time.isFinite, abs(time - target) < 0.5 {
+            seekTarget = nil
+            isPreviewingSeek = false
+            positionRevision += 1
+        } else if seekTarget != nil,
+                  ProcessInfo.processInfo.systemUptime - systemSeekStartedAt > 2.5 {
+            // The player never moved. Drop the preview so the highlight follows the
+            // audio again instead of sitting on the drop point forever.
+            AppLog.log(
+                "System seek ignored (target \(String(format: "%.2f", seekTarget ?? -1))s, "
+                    + "still at \(String(format: "%.2f", time))s); resyncing"
+            )
             seekTarget = nil
             isPreviewingSeek = false
             positionRevision += 1
