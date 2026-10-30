@@ -96,13 +96,25 @@ final class ArtworkImageCache {
     }
 
     private func imageKey(for song: Song, maxSide: CGFloat) -> NSString {
-        "image-\(song.id.uuidString)-\(song.artworkCacheKey)-\(Int(maxSide))" as NSString
+        artworkKey(songID: song.id, key: song.artworkCacheKey, maxSide: maxSide)
     }
 
     /// Puts an already decoded cover into the cache under the same key
     /// `imageAsync` would have produced, so later synchronous lookups hit.
     func store(_ image: UIImage, for song: Song, maxSide: CGFloat) {
         images.setObject(image, forKey: imageKey(for: song, maxSide: maxSide))
+    }
+
+    /// Same, from values instead of the model.
+    ///
+    /// Needed by the paths that decode after an `await`, where reading the
+    /// `@Model` again would be a fault on a possibly invalidated object.
+    func store(_ image: UIImage, songID: UUID, artworkKey: String, maxSide: CGFloat) {
+        images.setObject(image, forKey: artworkKey(songID: songID, key: artworkKey, maxSide: maxSide))
+    }
+
+    private func artworkKey(songID: UUID, key: String, maxSide: CGFloat) -> NSString {
+        "image-\(songID.uuidString)-\(key)-\(Int(maxSide))" as NSString
     }
 
     /// Decodes a cover from plain values, for callers that cannot keep a `Song`

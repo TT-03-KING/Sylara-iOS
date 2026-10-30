@@ -896,6 +896,12 @@ final class AudioPlayerService {
         duration = max(song.duration, 0)
         // A preparation started for the previous song no longer applies.
         isPreparingMedia = false
+        // The now-playing payload looks the cover up synchronously and cannot wait
+        // for a decode, so anything not already cached is decoded now — while the
+        // song is starting — and the payload is rebuilt when it lands.
+        if ArtworkImageCache.shared.image(for: song) == nil {
+            warmArtwork(for: song)
+        }
         // Always the position the caller asked for. An earlier version resumed
         // from the song's stored `lastPosition` here, and that was a mistake: a
         // stale or wrong stored value made the song open tens of seconds in, while
@@ -924,15 +930,26 @@ final class AudioPlayerService {
             // A sandbox file is a real file URL, and seeking in one is reliable.
             prepareAVPlayer(url: url, song: song, startAt: currentTime, autoplay: autoplay)
         } else if let id = song.mediaLibraryID,
+                  let item = MediaLibraryService.mediaItem(withPersistentID: id),
+                  let assetURL = item.assetURL {
+            if Self.usesMediaCache {
+                // Export first, then play the local copy: exact seeking, at the
+                // cost of a few seconds before the first sound.
+                beginMediaLibraryPlayback(song: song, item: item, autoplay: autoplay)
+            } else {
+                // Play the library item directly. This is only acceptable because
+                // `prepareAVPlayer` now asks for precise timing on the asset; with
+                // approximate timing this path could not seek at all.
+                prepareAVPlayer(
+                    url: assetURL,
+                    song: song,
+                    startAt: currentTime,
+                    autoplay: autoplay
+                )
+            }
+        } else if let id = song.mediaLibraryID,
                   let item = MediaLibraryService.mediaItem(withPersistentID: id) {
-            // Media-library songs are exported to a local file first.
-            //
-            // Their `assetURL` is an `ipod-library://` pseudo URL: `AVPlayer` will
-            // play it but cannot seek it (the clock moves, the decoder does not),
-            // and the system player's queue API is asynchronous enough that its
-            // `nowPlayingItem` lags behind every switch. A local copy avoids both:
-            // it is an ordinary file, so seeking is exact.
-            beginMediaLibraryPlayback(song: song, item: item, autoplay: autoplay)
+            prepareSystemPlayer(around: song, item: item, startAt: currentTime, autoplay: autoplay)
         } else {
             isPlaying = false
             library.errorPresentation = AppErrorPresentation(
@@ -969,7 +986,24 @@ final class AudioPlayerService {
     ) {
         AppLog.log("Preparing AVPlayer: \(url.absoluteString)")
         teardownCurrentBackend()
-        let item = AVPlayerItem(url: url)
+        // Precise timing, not approximate.
+        //
+        // `AVURLAssetPreferPreciseDurationAndTimingKey` is what makes random access
+        // by time exact. Apple's documentation is explicit that without it «AVPlayer
+        // supports approximate random access by time when full precision isn't
+        // available», and that container formats other than QuickTime and MPEG-4
+        // «don't provide sufficient summary information» for the system to compute
+        // accurate timing without examining the content. FLAC is such a format: a
+        // seek was therefore answered approximately — the clock moved to the
+        // requested time while the decoder stayed near where it was, which is
+        // exactly the "lyrics ahead of the sound" and "same spot, different audio"
+        // reports. The flag makes AVFoundation parse enough of the stream to seek
+        // precisely.
+        let asset = AVURLAsset(
+            url: url,
+            options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        )
+        let item = AVPlayerItem(asset: asset)
         itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor in
                 self?.handleAVPlayerItemStatus(item, autoplay: autoplay)
@@ -1149,6 +1183,39 @@ final class AudioPlayerService {
         }
     }
 
+    /// Decodes the cover ahead of the now-playing payload needing it.
+    ///
+    /// `NowPlayingService` cannot wait for a decode, so it publishes the payload
+    /// without artwork and fills it in later. Pre-warming the cache during the
+    /// export window means the first payload already has it.
+    private func warmArtwork(for song: Song) {
+        let songID = song.id
+        let artworkKey = song.artworkCacheKey
+        let artworkData = song.artworkData
+        let mediaLibraryID = song.mediaLibraryID
+        Task { @MainActor [weak self] in
+            guard let image = await ArtworkImageCache.shared.decodedArtwork(
+                artworkData: artworkData,
+                mediaLibraryID: mediaLibraryID,
+                maxSide: 900
+            ) else { return }
+            ArtworkImageCache.shared.store(
+                image,
+                songID: songID,
+                artworkKey: artworkKey,
+                maxSide: 900
+            )
+            guard let self, self.currentSong?.id == songID else { return }
+            // Straight onto the published payload: `updateNowPlaying()` would be
+            // rejected by its signature cache, which does not include artwork.
+            self.nowPlayingService.rebuildWithArtworkIfCurrent(
+                songID: songID,
+                artworkKey: artworkKey,
+                image: image
+            )
+        }
+    }
+
     /// Exports the next song in the background so switching to it is instant.
     ///
     /// The export is the only visible delay in the media-cache design; doing it
@@ -1157,19 +1224,23 @@ final class AudioPlayerService {
         // Do not compete with an export that is already running: two concurrent
         // transcodes would slow the song the user is actually waiting for.
         guard !isPreparingMedia else { return }
-        guard let next = upcomingQueue.first,
-              next.source == .mediaLibrary,
-              let id = next.mediaLibraryID,
-              let item = MediaLibraryService.mediaItem(withPersistentID: id),
-              let assetURL = item.assetURL else {
-            return
-        }
-        let songID = next.id
-        Task.detached(priority: .utility) { [songID] in
-            _ = await MediaCacheService.shared.localURL(
-                for: songID,
-                assetURL: assetURL
-            )
+        // Two songs deep: with a four-second export and songs that last minutes,
+        // one track of look-ahead is enough in steady state, but skipping ahead
+        // one extra track then costs nothing.
+        for next in upcomingQueue.prefix(2)
+        where next.source == .mediaLibrary {
+            guard let id = next.mediaLibraryID,
+                  let item = MediaLibraryService.mediaItem(withPersistentID: id),
+                  let assetURL = item.assetURL else {
+                continue
+            }
+            let songID = next.id
+            Task.detached(priority: .utility) { [songID] in
+                _ = await MediaCacheService.shared.localURL(
+                    for: songID,
+                    assetURL: assetURL
+                )
+            }
         }
     }
 
@@ -1898,6 +1969,16 @@ final class AudioPlayerService {
     private var nowPlayingRate: Float {
         isPlaying ? Float(rate) : 0
     }
+
+    /// Whether media-library songs are copied to a local file before playing.
+    ///
+    /// `false` now that the player requests precise timing on the asset, which is
+    /// the documented control for exact time-based random access and removes the
+    /// reason the copy existed. The copy path is kept intact: if precise-timing
+    /// seeking turns out to be inexact on a given device or file, flipping this to
+    /// `true` restores the behaviour that was already verified to be exact, with no
+    /// other change.
+    private static let usesMediaCache = false
 
     private func updateNowPlaying() {
         guard let song = currentSong else {

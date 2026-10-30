@@ -199,6 +199,12 @@ actor MediaCacheService {
             let basic = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee
             let sampleRate = basic?.mSampleRate ?? 44_100
             let channels = max(1, Int(basic?.mChannelsPerFrame ?? 2))
+            // CD-quality sources are handled as 16-bit integer PCM: half the data
+            // of a 32-bit float conversion for the same result, and measurably
+            // faster to pipe through the encoder. Higher-resolution sources keep
+            // the float path so nothing is truncated.
+            let sourceBits = Int(basic?.mBitsPerChannel ?? 16)
+            let useFloat = sourceBits > 16
 
             try? FileManager.default.createDirectory(
                 at: destination.deletingLastPathComponent(),
@@ -209,14 +215,23 @@ actor MediaCacheService {
             }
 
             let reader = try AVAssetReader(asset: asset)
-            let readerOutput = AVAssetReaderTrackOutput(
-                track: track,
-                outputSettings: [
+            let pcmSettings: [String: Any] = useFloat
+                ? [
                     AVFormatIDKey: kAudioFormatLinearPCM,
                     AVLinearPCMBitDepthKey: 32,
                     AVLinearPCMIsFloatKey: true,
                     AVLinearPCMIsNonInterleaved: false
                 ]
+                : [
+                    AVFormatIDKey: kAudioFormatLinearPCM,
+                    AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false,
+                    AVLinearPCMIsBigEndianKey: false,
+                    AVLinearPCMIsNonInterleaved: false
+                ]
+            let readerOutput = AVAssetReaderTrackOutput(
+                track: track,
+                outputSettings: pcmSettings
             )
             readerOutput.alwaysCopiesSampleData = false
             guard reader.canAdd(readerOutput) else {
@@ -230,7 +245,7 @@ actor MediaCacheService {
                 mediaType: .audio,
                 outputSettings: [
                     AVFormatIDKey: kAudioFormatAppleLossless,
-                    AVEncoderBitDepthHintKey: 24,
+                    AVEncoderBitDepthHintKey: max(16, min(24, sourceBits)),
                     AVSampleRateKey: sampleRate,
                     AVNumberOfChannelsKey: channels
                 ]

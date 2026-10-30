@@ -174,16 +174,29 @@ final class NowPlayingService {
     private func scheduleArtworkFallback(for song: Song) {
         let songID = song.id
         let artworkKey = song.artworkCacheKey
+        // Read the model once, here, while it is certainly valid.
+        let artworkData = song.artworkData
+        let mediaLibraryID = song.mediaLibraryID
         artworkFallback?.cancel()
         artworkFallback = Task { @MainActor [weak self] in
             let image = await ArtworkImageCache.shared.decodedArtwork(
-                artworkData: song.artworkData,
-                mediaLibraryID: song.mediaLibraryID,
+                artworkData: artworkData,
+                mediaLibraryID: mediaLibraryID,
                 maxSide: 900
             )
-            guard let self, let image, self.lastPayloadSignature?.songID == songID else {
-                return
-            }
+            guard let image else { return }
+            // Cache it before anything else. Without this write the decode was
+            // thrown away after being attached to the payload, so every rebuild
+            // missed again and the lock screen only showed a cover once some other
+            // screen had populated the cache — which is why the artwork appeared
+            // on the *second* play of a song rather than the first.
+            ArtworkImageCache.shared.store(
+                image,
+                songID: songID,
+                artworkKey: artworkKey,
+                maxSide: 900
+            )
+            guard let self, self.lastPayloadSignature?.songID == songID else { return }
             self.rebuildWithArtworkIfCurrent(songID: songID, artworkKey: artworkKey, image: image)
         }
     }
@@ -228,7 +241,14 @@ final class NowPlayingService {
     /// artwork is deliberately not attached here — it needs the model to key its
     /// cache, and the next full rebuild after a pause or the next track adds it
     /// without risking a fault on a dead object.
-    private func rebuildWithArtworkIfCurrent(
+    /// Attaches artwork to the payload that is already published.
+    ///
+    /// Internal rather than private so a caller that decoded the cover itself —
+    /// the player warms it while a media-library song is being exported — can put
+    /// it on screen without rebuilding the whole payload, which the signature
+    /// cache would otherwise refuse to do because nothing else about the song
+    /// changed.
+    func rebuildWithArtworkIfCurrent(
         songID: UUID,
         artworkKey: String,
         image: UIImage
