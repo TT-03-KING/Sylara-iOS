@@ -14,166 +14,181 @@ struct LyricsView: View {
         Group {
             if player.lyricsDocument.lines.isEmpty {
                 if player.lyricsState == .loading {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                            .controlSize(.large)
-                        Text("正在载入歌词…")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(32)
+                    loadingState
                 } else {
-                    VStack(spacing: 12) {
-                        Image(systemName: "quote.bubble")
-                            .font(.system(size: 34, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        Text("暂无歌词")
-                            .font(.system(size: 18, weight: .semibold))
-                        Text("可以为当前歌曲导入同名 LRC 文件。")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(32)
+                    emptyState
                 }
             } else {
-                GeometryReader { geometry in
-                    ScrollViewReader { proxy in
-                        ScrollView(.vertical) {
-                            LazyVStack(spacing: 18) {
-                                ForEach(
-                                    Array(player.lyricsDocument.lines.enumerated()),
-                                    id: \.element.id
-                                ) { index, line in
-                                    LyricLineView(
-                                        line: line,
-                                        isCurrent: player.currentLyricIndex == index,
-                                        isPast: (player.currentLyricIndex ?? -1) > index,
-                                        showTranslation: settings.showTranslation
-                                    )
-                                    .id(line.id)
-                                }
-                            }
-                            .padding(.horizontal, 20)
-                            // Half a screen of padding on both ends, so the first
-                            // and last line can scroll all the way to the centre
-                            // instead of stopping against the edge half-clipped.
-                            .padding(.vertical, geometry.size.height / 2)
-                        }
-                        .scrollIndicators(.hidden)
-                        // Two triggers on purpose, because the list has to follow
-                        // two different events and they do not both show up as a
-                        // change of `currentLyricIndex`:
-                        //
-                        // * playback crossing into another line changes the index
-                        //   and is animated;
-                        // * a seek can land inside a long instrumental or a held
-                        //   line, so the index does not change at all — only
-                        //   `positionRevision` does. That jump has to be instant,
-                        //   and it is also what re-centres the list when the user
-                        //   drops the progress bar without leaving the line.
-                        //
-                        // Scrolling from `isPreviewingSeek` alone cannot cover
-                        // either case: it is already `true` while the finger
-                        // travels, so preview → commit is not a state change.
-                        .onChange(of: player.currentLyricIndex) { _, index in
-                            guard let index, player.isPlaying else { return }
-                            scroll(to: index, in: proxy, animated: true)
-                        }
-                        .onChange(of: player.positionRevision) { _, _ in
-                            scrollToPlayingLine(in: proxy, animated: false)
-                        }
-                        .onChange(of: player.lyricsDocument) { _, _ in
-                            // Lyrics that finished loading after playback started
-                            // belong on screen straight away, not after the next
-                            // line boundary.
-                            scrollToPlayingLine(in: proxy, animated: false)
-                        }
-                        .onChange(of: player.isPlaying) { _, playing in
-                            // Pausing mid-scroll used to leave the list wherever
-                            // the drag was; resuming brought it back.
-                            guard playing else { return }
-                            scrollToPlayingLine(in: proxy, animated: true)
-                        }
-                        .onAppear {
-                            scrollToPlayingLine(in: proxy, animated: false)
-                        }
-                    }
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    // Fade the edges instead of clipping them. Hard edges cut the
-                    // top and bottom lines mid-glyph, which reads as a bug rather
-                    // than as a design.
-                    //
-                    // The mask is only a visual fade, but a mask also governs hit
-                    // testing: the transparent bands at each end were refusing
-                    // touches, so the first and last 44pt of the lyric list could
-                    // not be tapped or dragged. `contentShape` restores the whole
-                    // rectangle as a gesture surface.
-                    .mask(
-                        VStack(spacing: 0) {
-                            LinearGradient(
-                                colors: [.clear, .black],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .frame(height: Self.edgeFadeHeight)
-                            Color.black
-                            LinearGradient(
-                                colors: [.black, .clear],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .frame(height: Self.edgeFadeHeight)
-                        }
-                    )
-                    .contentShape(Rectangle())
-                }
+                lyricList
             }
         }
         // The offset control lives in the player's compact header, next to the
         // dismiss button. Keeping it here as a floating overlay put it on top of
         // that button.
         .sheet(isPresented: $showsOffsetEditor) {
-            NavigationStack {
-                Form {
-                    Section("当前歌曲偏移") {
-                        HStack {
-                            Text("时间")
-                            Spacer()
-                            Text(String(format: "%+.1f 秒", player.lyricsOffset))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { player.lyricsOffset },
-                                set: { player.setLyricsOffset($0) }
-                            ),
-                            in: -5...5,
-                            step: 0.1
+            offsetEditor
+        }
+    }
+
+    private var loadingState: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.large)
+            Text("正在载入歌词…")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(32)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "quote.bubble")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text("暂无歌词")
+                .font(.system(size: 18, weight: .semibold))
+            Text("可以为当前歌曲导入同名 LRC 文件。")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(32)
+    }
+
+    /// The scrolling lyric list.
+    ///
+    /// Kept out of `body` as its own `some View` property: the whole list, its
+    /// four `onChange` handlers and the fade mask inlined into `body` was more
+    /// than the type checker could infer in one expression.
+    private var lyricList: some View {
+        GeometryReader { geometry in
+            lyricRows(in: geometry.size)
+        }
+    }
+
+    private func lyricRows(in size: CGSize) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                LazyVStack(spacing: 18) {
+                    ForEach(
+                        Array(player.lyricsDocument.lines.enumerated()),
+                        id: \.element.id
+                    ) { index, line in
+                        LyricLineView(
+                            line: line,
+                            isCurrent: player.currentLyricIndex == index,
+                            isPast: (player.currentLyricIndex ?? -1) > index,
+                            showTranslation: settings.showTranslation
                         )
-                        HStack(spacing: 12) {
-                            Button("提前 0.5 秒") {
-                                player.adjustLyricsOffset(by: -0.5)
-                            }
-                            Spacer()
-                            Button("延后 0.5 秒") {
-                                player.adjustLyricsOffset(by: 0.5)
-                            }
-                        }
-                        Button("恢复默认") {
-                            player.setLyricsOffset(0)
-                        }
+                        .id(line.id)
                     }
                 }
-                .navigationTitle("歌词时间轴")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") {
-                            showsOffsetEditor = false
+                .padding(.horizontal, 20)
+                // Half a screen of padding on both ends, so the first and last
+                // line can scroll all the way to the centre instead of stopping
+                // against the edge half-clipped.
+                .padding(.vertical, size.height / 2)
+            }
+            .scrollIndicators(.hidden)
+            // Two triggers on purpose, because the list has to follow two
+            // different events and they do not both show up as a change of
+            // `currentLyricIndex`:
+            //
+            // * playback crossing into another line changes the index and is
+            //   animated;
+            // * a seek can land inside a long instrumental or a held line, so the
+            //   index does not change at all — only `positionRevision` does. That
+            //   jump has to be instant, and it is also what re-centres the list
+            //   when the user drops the progress bar without leaving the line.
+            //
+            // Scrolling from `isPreviewingSeek` alone cannot cover either case: it
+            // is already `true` while the finger travels, so preview → commit is
+            // not a state change.
+            .onChange(of: player.currentLyricIndex) { _, index in
+                guard let index, player.isPlaying else { return }
+                scroll(to: index, in: proxy, animated: true)
+            }
+            .onChange(of: player.positionRevision) { _, _ in
+                scrollToPlayingLine(in: proxy, animated: false)
+            }
+            .onChange(of: player.lyricsDocument) { _, _ in
+                // Lyrics that finished loading after playback started belong on
+                // screen straight away, not after the next line boundary.
+                scrollToPlayingLine(in: proxy, animated: false)
+            }
+            .onChange(of: player.isPlaying) { _, playing in
+                // Pausing mid-scroll used to leave the list wherever the drag was;
+                // resuming brought it back.
+                guard playing else { return }
+                scrollToPlayingLine(in: proxy, animated: true)
+            }
+            .onAppear {
+                scrollToPlayingLine(in: proxy, animated: false)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        // Fade the edges instead of clipping them. Hard edges cut the top and
+        // bottom lines mid-glyph, which reads as a bug rather than as a design.
+        //
+        // The mask is only a visual fade, but a mask also governs hit testing: the
+        // transparent bands at each end were refusing touches, so the first and
+        // last 44pt of the lyric list could not be tapped or dragged.
+        // `contentShape` restores the whole rectangle as a gesture surface.
+        .mask(edgeFade)
+        .contentShape(Rectangle())
+    }
+
+    private var edgeFade: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                .frame(height: Self.edgeFadeHeight)
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: Self.edgeFadeHeight)
+        }
+    }
+
+    private var offsetEditor: some View {
+        NavigationStack {
+            Form {
+                Section("当前歌曲偏移") {
+                    HStack {
+                        Text("时间")
+                        Spacer()
+                        Text(String(format: "%+.1f 秒", player.lyricsOffset))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { player.lyricsOffset },
+                            set: { player.setLyricsOffset($0) }
+                        ),
+                        in: -5...5,
+                        step: 0.1
+                    )
+                    HStack(spacing: 12) {
+                        Button("提前 0.5 秒") {
+                            player.adjustLyricsOffset(by: -0.5)
                         }
+                        Spacer()
+                        Button("延后 0.5 秒") {
+                            player.adjustLyricsOffset(by: 0.5)
+                        }
+                    }
+                    Button("恢复默认") {
+                        player.setLyricsOffset(0)
+                    }
+                }
+            }
+            .navigationTitle("歌词时间轴")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        showsOffsetEditor = false
                     }
                 }
             }
@@ -223,7 +238,7 @@ private struct LyricLineView: View {
     let line: LyricLine
     let isCurrent: Bool
     let isPast: Bool
-    let showTranslation
+    let showTranslation: Bool
 
     var body: some View {
         VStack(spacing: translationSpacing) {

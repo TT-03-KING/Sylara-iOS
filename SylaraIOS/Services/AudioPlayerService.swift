@@ -51,13 +51,13 @@ final class AudioPlayerService {
     }
     var playbackMode: PlaybackMode {
         didSet {
-            UserDefaults.standard.set(playbackMode.rawValue, forKey: Keys.playbackMode)
+            UserDefaults.standard.set(playbackMode.rawValue, forKey: SettingKey.playbackMode.rawValue)
             rebuildQueue(keepingCurrentSong: true)
         }
     }
     var repeatMode: RepeatMode {
         didSet {
-            UserDefaults.standard.set(repeatMode.rawValue, forKey: Keys.repeatMode)
+            UserDefaults.standard.set(repeatMode.rawValue, forKey: SettingKey.repeatMode.rawValue)
             queueRevision += 1
         }
     }
@@ -67,6 +67,12 @@ final class AudioPlayerService {
     @ObservationIgnored private let nowPlayingService = NowPlayingService()
     @ObservationIgnored private var avPlayer: AVPlayer?
     @ObservationIgnored private let systemPlayer = MPMusicPlayerController.applicationQueuePlayer
+    /// The persistent ids last handed to `setQueue(with:)`, in order.
+    ///
+    /// The system player cannot be asked what is in its queue, so this is the only
+    /// way to know whether the current queue can be reused (see
+    /// `prepareSystemPlayer`). Cleared on teardown.
+    @ObservationIgnored private var systemQueueIDs: [MPMediaEntityPersistentID] = []
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var itemStatusObservation: NSKeyValueObservation?
     @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
@@ -139,10 +145,10 @@ final class AudioPlayerService {
         self.library = library
         self.lyricsService = lyricsService
         playbackMode = PlaybackMode(
-            rawValue: UserDefaults.standard.string(forKey: Keys.playbackMode) ?? ""
+            rawValue: UserDefaults.standard.string(forKey: SettingKey.playbackMode.rawValue) ?? ""
         ) ?? .stableRandom
         repeatMode = RepeatMode(
-            rawValue: UserDefaults.standard.string(forKey: Keys.repeatMode) ?? ""
+            rawValue: UserDefaults.standard.string(forKey: SettingKey.repeatMode.rawValue) ?? ""
         ) ?? .off
 
         configureRemoteCommands()
@@ -308,7 +314,8 @@ final class AudioPlayerService {
     ///
     /// Stopping the audio outright on a pause click produces a click on the way
     /// out; the sleep timer and the app leaving the foreground both want the
-    /// quieter version.
+    /// quieter version. `AVPlayer` only exposes `volume` (there is no fade-aware
+    /// variant), so the ramp is stepped on the main run loop.
     func pauseWithFade(duration: TimeInterval = 0.25) {
         switch backend {
         case .avPlayer:
@@ -316,12 +323,18 @@ final class AudioPlayerService {
                 pause(recordPlayed: false)
                 return
             }
-            avPlayer.setVolume(0, fadeDuration: duration)
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
-                guard let self else { return }
-                self.pause(recordPlayed: false)
-                self.avPlayer?.volume = 1
+            let steps = 10
+            let interval = duration / Double(steps)
+            for step in 1...steps {
+                DispatchQueue.main.asyncAfter(deadline: .now() + interval * Double(step)) { [weak self] in
+                    guard let self, let player = self.avPlayer else { return }
+                    if step == steps {
+                        self.pause(recordPlayed: false)
+                        player.volume = 1
+                    } else {
+                        player.volume = Float(steps - step) / Float(steps)
+                    }
+                }
             }
         case .systemPlayer, .none:
             pause(recordPlayed: false)
@@ -461,7 +474,7 @@ final class AudioPlayerService {
     func restoreLastSessionImmediately(from songs: [Song]) {
         guard currentSong == nil, !songs.isEmpty else { return }
 
-        let lastSongID = UserDefaults.standard.string(forKey: Keys.lastSongID)
+        let lastSongID = UserDefaults.standard.string(forKey: SettingKey.lastSongID.rawValue)
             .flatMap(UUID.init(uuidString:))
         let restoredSong = songs.first { $0.id == lastSongID }
             ?? songs.filter { $0.lastPlayedAt != nil }.max { lhs, rhs in
@@ -469,8 +482,8 @@ final class AudioPlayerService {
             }
         guard let restoredSong else { return }
 
-        let savedQueue = restoredSongsFromDefaults(key: Keys.lastQueueIDs)
-        let savedSourceQueue = restoredSongsFromDefaults(key: Keys.lastSourceQueueIDs)
+        let savedQueue = restoredSongsFromDefaults(key: SettingKey.lastQueueIDs.rawValue)
+        let savedSourceQueue = restoredSongsFromDefaults(key: SettingKey.lastSourceQueueIDs.rawValue)
         if savedQueue.contains(where: { $0.id == restoredSong.id }) {
             sourceQueue = savedSourceQueue.isEmpty ? savedQueue : savedSourceQueue
             queue = savedQueue
@@ -479,7 +492,7 @@ final class AudioPlayerService {
             queue = orderedQueue(from: songs, keepingFirst: restoredSong)
         }
         queueRevision += 1
-        queueTitle = UserDefaults.standard.string(forKey: Keys.lastQueueTitle) ?? "播放列表"
+        queueTitle = UserDefaults.standard.string(forKey: SettingKey.lastQueueTitle.rawValue) ?? "播放列表"
         currentIndex = queue.firstIndex { $0.id == restoredSong.id } ?? 0
         playCurrent(startAt: 0, autoplay: false)
         updateLyricIndex()
@@ -548,7 +561,7 @@ final class AudioPlayerService {
         // was: an iOS app that is killed in the background never gets another.
         persistPlaybackPosition()
         if let song = currentSong {
-            UserDefaults.standard.set(song.id.uuidString, forKey: Keys.lastSongID)
+            UserDefaults.standard.set(song.id.uuidString, forKey: SettingKey.lastSongID.rawValue)
         }
     }
 
@@ -572,7 +585,7 @@ final class AudioPlayerService {
             lyricsState = .unavailable
             currentLyricIndex = nil
             nowPlayingService.clear()
-            UserDefaults.standard.removeObject(forKey: Keys.lastSongID)
+            UserDefaults.standard.removeObject(forKey: SettingKey.lastSongID.rawValue)
         } else if let song = currentSong {
             currentIndex = queue.firstIndex { $0.id == song.id }
         }
@@ -652,7 +665,7 @@ final class AudioPlayerService {
             )
         }
 
-        UserDefaults.standard.set(song.id.uuidString, forKey: Keys.lastSongID)
+        UserDefaults.standard.set(song.id.uuidString, forKey: SettingKey.lastSongID.rawValue)
         library.verifyTagsForPlayingSong(song)
         library.preloadArtwork(for: song)
         updateLyricIndex()
@@ -732,13 +745,19 @@ final class AudioPlayerService {
     ///
     /// `play()` begins at full volume on the first sample of whatever the decoder
     /// produces, which is audible as a faint click on loud masters and after a
-    /// pause; a 90 ms ramp removes it without making the start feel slow.
+    /// pause; a short ramp removes it without making the start feel slow.
+    /// `AVPlayer.volume` has no fade-aware setter, so the ramp is stepped.
     private func startPlaybackWithFade() {
         guard let avPlayer else { return }
         let target = Float(rate)
         avPlayer.volume = 0
         avPlayer.rate = target
-        avPlayer.setVolume(1, fadeDuration: 0.09)
+        let steps = 6
+        for step in 1...steps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.015 * Double(step)) { [weak avPlayer] in
+                avPlayer?.volume = Float(step) / Float(steps)
+            }
+        }
         isPlaying = true
         isBuffering = avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
         syncPlaybackAnchor()
@@ -801,13 +820,18 @@ final class AudioPlayerService {
         let startTime = max(0, startAt)
 
         // Rebuilding the system queue for every song used to drop playback for a
-        // moment and made the lock screen's queue disagree with ours. When the
-        // system queue already holds exactly the songs this queue wants, only
-        // move the play head; a rebuild is reserved for a queue that really
-        // changed.
+        // moment and made the lock screen's queue disagree with ours.
+        //
+        // `MPMusicPlayerApplicationController` exposes no API to read the items in
+        // its queue back, so "is the queue already what we want" cannot be checked
+        // directly. Instead the set of song ids handed to `setQueue(with:)` is
+        // remembered: as long as the player still reports the same now-playing
+        // item and the desired queue is unchanged since that call, only the play
+        // head is moved; a rebuild is reserved for a queue that really changed.
         let desiredIDs = collectionItems.map(\.persistentID)
-        let existingIDs = systemPlayer.items().map(\.persistentID)
-        if !desiredIDs.isEmpty, existingIDs == desiredIDs {
+        let canReuseQueue = desiredIDs == systemQueueIDs
+            && systemPlayer.nowPlayingItem != nil
+        if canReuseQueue {
             if let targetIndex = desiredIDs.firstIndex(of: item.persistentID),
                targetIndex != systemPlayer.indexOfNowPlayingItem {
                 systemPlayer.nowPlayingItem = collectionItems[targetIndex]
@@ -816,6 +840,7 @@ final class AudioPlayerService {
             systemPlayer.prepareToPlay()
         } else {
             systemPlayer.setQueue(with: MPMediaItemCollection(items: collectionItems))
+            systemQueueIDs = desiredIDs
             systemPlayer.prepareToPlay()
             systemPlayer.currentPlaybackTime = startTime
         }
@@ -855,6 +880,9 @@ final class AudioPlayerService {
         systemTimer?.invalidate()
         systemTimer = nil
         systemPlayer.stop()
+        // `stop()` drops the system queue, so the remembered ids no longer
+        // describe what the player holds.
+        systemQueueIDs = []
         backend = .none
     }
 
@@ -1162,9 +1190,9 @@ final class AudioPlayerService {
     }
 
     private func persistQueueContext() {
-        UserDefaults.standard.set(queueTitle, forKey: Keys.lastQueueTitle)
-        UserDefaults.standard.set(queue.map { $0.id.uuidString }, forKey: Keys.lastQueueIDs)
-        UserDefaults.standard.set(sourceQueue.map { $0.id.uuidString }, forKey: Keys.lastSourceQueueIDs)
+        UserDefaults.standard.set(queueTitle, forKey: SettingKey.lastQueueTitle.rawValue)
+        UserDefaults.standard.set(queue.map { $0.id.uuidString }, forKey: SettingKey.lastQueueIDs.rawValue)
+        UserDefaults.standard.set(sourceQueue.map { $0.id.uuidString }, forKey: SettingKey.lastSourceQueueIDs.rawValue)
     }
 
     private func restoredSongsFromDefaults(key: String) -> [Song] {
@@ -1333,7 +1361,11 @@ final class AudioPlayerService {
             return text
         }
         let text = lines.isEmpty ? nil : lines.joined(separator: "\n")
-        cachedSystemLyrics = (song.id, lyricsDocument, text)
+        cachedSystemLyrics = CachedSystemLyrics(
+            songID: song.id,
+            document: lyricsDocument,
+            text: text
+        )
         return text
     }
 
@@ -1506,7 +1538,3 @@ final class AudioPlayerService {
         pause(recordPlayed: false)
     }
 }
-
-/// Every persisted key is declared once in `SettingKey`; this local alias keeps
-/// the call sites reading as before without defining a second list of strings.
-private typealias Keys = SettingKey

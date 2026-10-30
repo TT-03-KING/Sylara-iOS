@@ -7,83 +7,83 @@ import UIKit
 @Observable
 final class AppSettings {
     var appearance: AppAppearance {
-        didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) }
+        didSet { defaults.set(appearance.rawValue, forKey: SettingKey.appearance.rawValue) }
     }
     var launchAnimationDuration: Double {
-        didSet { defaults.set(launchAnimationDuration, forKey: Keys.launchAnimationDuration) }
+        didSet { defaults.set(launchAnimationDuration, forKey: SettingKey.launchAnimationDuration.rawValue) }
     }
     var showLaunchProgress: Bool {
-        didSet { defaults.set(showLaunchProgress, forKey: Keys.showLaunchProgress) }
+        didSet { defaults.set(showLaunchProgress, forKey: SettingKey.showLaunchProgress.rawValue) }
     }
     var defaultPlaybackMode: PlaybackMode {
-        didSet { defaults.set(defaultPlaybackMode.rawValue, forKey: Keys.playbackMode) }
+        didSet { defaults.set(defaultPlaybackMode.rawValue, forKey: SettingKey.playbackMode.rawValue) }
     }
     var lyricsFontSize: Double {
-        didSet { defaults.set(lyricsFontSize, forKey: Keys.lyricsFontSize) }
+        didSet { defaults.set(lyricsFontSize, forKey: SettingKey.lyricsFontSize.rawValue) }
     }
     var lyricsFontWeight: Int {
-        didSet { defaults.set(lyricsFontWeight, forKey: Keys.lyricsFontWeight) }
+        didSet { defaults.set(lyricsFontWeight, forKey: SettingKey.lyricsFontWeight.rawValue) }
     }
     var translationFontSize: Double {
-        didSet { defaults.set(translationFontSize, forKey: Keys.translationFontSize) }
+        didSet { defaults.set(translationFontSize, forKey: SettingKey.translationFontSize.rawValue) }
     }
     var translationFontWeight: Int {
-        didSet { defaults.set(translationFontWeight, forKey: Keys.translationFontWeight) }
+        didSet { defaults.set(translationFontWeight, forKey: SettingKey.translationFontWeight.rawValue) }
     }
     var showTranslation: Bool {
-        didSet { defaults.set(showTranslation, forKey: Keys.showTranslation) }
+        didSet { defaults.set(showTranslation, forKey: SettingKey.showTranslation.rawValue) }
     }
     var artworkCornerRadius: Double {
-        didSet { defaults.set(artworkCornerRadius, forKey: Keys.artworkCornerRadius) }
+        didSet { defaults.set(artworkCornerRadius, forKey: SettingKey.artworkCornerRadius.rawValue) }
     }
     var gridDensity: GridDensity {
-        didSet { defaults.set(gridDensity.rawValue, forKey: Keys.gridDensity) }
+        didSet { defaults.set(gridDensity.rawValue, forKey: SettingKey.gridDensity.rawValue) }
     }
     var librarySort: LibrarySort {
-        didSet { defaults.set(librarySort.rawValue, forKey: Keys.librarySort) }
+        didSet { defaults.set(librarySort.rawValue, forKey: SettingKey.librarySort.rawValue) }
     }
     /// Sort for the 喜爱 tab. `.followLibrary` keeps the previous behaviour where
     /// the tab mirrored the library's order, so an existing user sees no change
     /// until they deliberately pick something else.
     var favoritesSort: FavoritesSort {
-        didSet { defaults.set(favoritesSort.rawValue, forKey: Keys.favoritesSort) }
+        didSet { defaults.set(favoritesSort.rawValue, forKey: SettingKey.favoritesSort.rawValue) }
     }
     /// Sort for a playlist's songs. `.manual` is the order the user added them in,
     /// which is what the playlist used to always be.
     var playlistSort: PlaylistSort {
-        didSet { defaults.set(playlistSort.rawValue, forKey: Keys.playlistSort) }
+        didSet { defaults.set(playlistSort.rawValue, forKey: SettingKey.playlistSort.rawValue) }
     }
     /// Vertical rhythm of the player's bottom chrome. Still read by the player,
     /// but no longer exposed as a slider: the default suits every device and the
     /// control was noise.
     var playerBottomSpacing: Double {
-        didSet { defaults.set(playerBottomSpacing, forKey: Keys.playerBottomSpacing) }
+        didSet { defaults.set(playerBottomSpacing, forKey: SettingKey.playerBottomSpacing.rawValue) }
     }
     /// Horizontal inset of the mini player. Kept for imported settings from
     /// older versions; the player uses the default when unset.
     var miniPlayerHorizontalInset: Double {
-        didSet { defaults.set(miniPlayerHorizontalInset, forKey: Keys.miniPlayerHorizontalInset) }
+        didSet { defaults.set(miniPlayerHorizontalInset, forKey: SettingKey.miniPlayerHorizontalInset.rawValue) }
     }
     var playerTextColorHex: String {
-        didSet { defaults.set(playerTextColorHex, forKey: Keys.playerTextColorHex) }
+        didSet { defaults.set(playerTextColorHex, forKey: SettingKey.playerTextColorHex.rawValue) }
     }
     var playerTextWeight: Int {
-        didSet { defaults.set(playerTextWeight, forKey: Keys.playerTextWeight) }
+        didSet { defaults.set(playerTextWeight, forKey: SettingKey.playerTextWeight.rawValue) }
     }
     /// Legacy value from the old "player layout" sliders. It is still imported and
     /// exported so an older settings file round-trips, but the player no longer
     /// applies it: a stale offset (33pt in the field) pushed the floating dismiss
     /// control down onto the cover.
     var playerHeaderYOffset: Double {
-        didSet { defaults.set(playerHeaderYOffset, forKey: Keys.playerHeaderYOffset) }
+        didSet { defaults.set(playerHeaderYOffset, forKey: SettingKey.playerHeaderYOffset.rawValue) }
     }
     var animatedArtworkEnabled: Bool {
-        didSet { defaults.set(animatedArtworkEnabled, forKey: Keys.animatedArtworkEnabled) }
+        didSet { defaults.set(animatedArtworkEnabled, forKey: SettingKey.animatedArtworkEnabled.rawValue) }
     }
     /// Full-screen lock screen effect from the cover. Only available on iOS 26
     /// and later; the setting is hidden on older systems.
     var lockScreenFullScreenEffect: Bool {
-        didSet { defaults.set(lockScreenFullScreenEffect, forKey: Keys.lockScreenFullScreenEffect) }
+        didSet { defaults.set(lockScreenFullScreenEffect, forKey: SettingKey.lockScreenFullScreenEffect.rawValue) }
     }
 
     /// True when the device can render the full-screen lock screen effect.
@@ -104,31 +104,31 @@ final class AppSettings {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        appearance = AppAppearance(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
-        launchAnimationDuration = defaults.object(forKey: Keys.launchAnimationDuration) as? Double ?? 0.7
-        showLaunchProgress = defaults.object(forKey: Keys.showLaunchProgress) as? Bool ?? false
+        appearance = AppAppearance(rawValue: defaults.string(forKey: SettingKey.appearance.rawValue) ?? "") ?? .system
+        launchAnimationDuration = defaults.object(forKey: SettingKey.launchAnimationDuration.rawValue) as? Double ?? 0.7
+        showLaunchProgress = defaults.object(forKey: SettingKey.showLaunchProgress.rawValue) as? Bool ?? false
         defaultPlaybackMode = PlaybackMode(
-            rawValue: defaults.string(forKey: Keys.playbackMode) ?? ""
+            rawValue: defaults.string(forKey: SettingKey.playbackMode.rawValue) ?? ""
         ) ?? .stableRandom
-        lyricsFontSize = defaults.object(forKey: Keys.lyricsFontSize) as? Double ?? 22
-        lyricsFontWeight = defaults.object(forKey: Keys.lyricsFontWeight) as? Int ?? 800
-        translationFontSize = defaults.object(forKey: Keys.translationFontSize) as? Double ?? 16
-        translationFontWeight = defaults.object(forKey: Keys.translationFontWeight) as? Int ?? 600
-        showTranslation = defaults.object(forKey: Keys.showTranslation) as? Bool ?? true
-        artworkCornerRadius = defaults.object(forKey: Keys.artworkCornerRadius) as? Double ?? 10
-        gridDensity = GridDensity(rawValue: defaults.string(forKey: Keys.gridDensity) ?? "") ?? .compact
-        librarySort = Self.storedLibrarySort(defaults.string(forKey: Keys.librarySort))
-        favoritesSort = FavoritesSort(rawValue: defaults.string(forKey: Keys.favoritesSort) ?? "")
+        lyricsFontSize = defaults.object(forKey: SettingKey.lyricsFontSize.rawValue) as? Double ?? 22
+        lyricsFontWeight = defaults.object(forKey: SettingKey.lyricsFontWeight.rawValue) as? Int ?? 800
+        translationFontSize = defaults.object(forKey: SettingKey.translationFontSize.rawValue) as? Double ?? 16
+        translationFontWeight = defaults.object(forKey: SettingKey.translationFontWeight.rawValue) as? Int ?? 600
+        showTranslation = defaults.object(forKey: SettingKey.showTranslation.rawValue) as? Bool ?? true
+        artworkCornerRadius = defaults.object(forKey: SettingKey.artworkCornerRadius.rawValue) as? Double ?? 10
+        gridDensity = GridDensity(rawValue: defaults.string(forKey: SettingKey.gridDensity.rawValue) ?? "") ?? .compact
+        librarySort = Self.storedLibrarySort(defaults.string(forKey: SettingKey.librarySort.rawValue))
+        favoritesSort = FavoritesSort(rawValue: defaults.string(forKey: SettingKey.favoritesSort.rawValue) ?? "")
             ?? .followLibrary
-        playlistSort = PlaylistSort(rawValue: defaults.string(forKey: Keys.playlistSort) ?? "")
+        playlistSort = PlaylistSort(rawValue: defaults.string(forKey: SettingKey.playlistSort.rawValue) ?? "")
             ?? .manual
-        playerBottomSpacing = defaults.object(forKey: Keys.playerBottomSpacing) as? Double ?? 26
-        miniPlayerHorizontalInset = defaults.object(forKey: Keys.miniPlayerHorizontalInset) as? Double ?? 14
-        playerTextColorHex = defaults.string(forKey: Keys.playerTextColorHex) ?? "#FFFFFF"
-        playerTextWeight = defaults.object(forKey: Keys.playerTextWeight) as? Int ?? 800
-        playerHeaderYOffset = defaults.object(forKey: Keys.playerHeaderYOffset) as? Double ?? 0
-        animatedArtworkEnabled = defaults.object(forKey: Keys.animatedArtworkEnabled) as? Bool ?? true
-        lockScreenFullScreenEffect = defaults.object(forKey: Keys.lockScreenFullScreenEffect) as? Bool ?? true
+        playerBottomSpacing = defaults.object(forKey: SettingKey.playerBottomSpacing.rawValue) as? Double ?? 26
+        miniPlayerHorizontalInset = defaults.object(forKey: SettingKey.miniPlayerHorizontalInset.rawValue) as? Double ?? 14
+        playerTextColorHex = defaults.string(forKey: SettingKey.playerTextColorHex.rawValue) ?? "#FFFFFF"
+        playerTextWeight = defaults.object(forKey: SettingKey.playerTextWeight.rawValue) as? Int ?? 800
+        playerHeaderYOffset = defaults.object(forKey: SettingKey.playerHeaderYOffset.rawValue) as? Double ?? 0
+        animatedArtworkEnabled = defaults.object(forKey: SettingKey.animatedArtworkEnabled.rawValue) as? Bool ?? true
+        lockScreenFullScreenEffect = defaults.object(forKey: SettingKey.lockScreenFullScreenEffect.rawValue) as? Bool ?? true
     }
 
     func snapshot() -> AppSettingsSnapshot {
@@ -448,4 +448,3 @@ enum LibrarySort: String, Codable, CaseIterable, Identifiable {
 /// through `SettingKey.playbackMode`: both always described the same setting,
 /// and two names for one value meant the Playback section and the queue panel
 /// could disagree.
-private typealias Keys = SettingKey

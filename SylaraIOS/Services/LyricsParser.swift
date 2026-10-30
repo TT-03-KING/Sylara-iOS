@@ -21,6 +21,11 @@ enum LyricsParser {
 
     private struct TimedSegment {
         var time: TimeInterval
+        /// End of this segment, taken from the next timestamp on the same line.
+        ///
+        /// Keeping it here rather than inferring it later means a group made of
+        /// several lines cannot stretch a word across its neighbour.
+        var endTime: TimeInterval
         var text: String
     }
 
@@ -96,7 +101,15 @@ enum LyricsParser {
                 let segments = timedSegments(from: timestampMatches, in: line)
                 let segmentWords = segments
                     .filter { !$0.text.isEmpty }
-                    .map { LyricWord(startTime: $0.time, endTime: $0.time, text: $0.text) }
+                    .map { segment in
+                        LyricWord(
+                            startTime: segment.time,
+                            // Real end from the next timestamp, so a word never
+                            // runs on into the next line's timing.
+                            endTime: max(segment.time + 0.05, segment.endTime),
+                            text: segment.text
+                        )
+                    }
                 let joined = segmentWords.map(\.text).joined()
                 let cleaned = cleanText(joined)
                 if cleaned.isEmpty, segmentWords.isEmpty {
@@ -270,11 +283,12 @@ enum LyricsParser {
     /// Replaces a line's words with the explicit timings of the matching line in
     /// the timed copy, keeping everything else from `lines`.
     ///
-    /// Matching is content-first then position-aware. A chorus repeats the same
-    /// text, so a plain first-match would give the third repetition the timing of
-    /// the first one. For each line the nearest timed line with the same text is
-    /// taken, measured in line order, and the comparison tolerates a timed copy
-    /// that carries a different set of lines.
+    /// Matching is by text *and* by time. Text alone is not enough: a chorus
+    /// repeats word for word, so the third repetition would be handed the timing
+    /// of the first one. Both copies describe the same recording, so the right
+    /// counterpart is the one with the same text whose start is closest in time —
+    /// unlike matching by line number, this survives a copy that carries extra or
+    /// missing lines (credits, blank pauses).
     static func adoptingWordTimings(
         from timedDocument: LyricsDocument,
         into lines: [LyricLine]
@@ -282,39 +296,42 @@ enum LyricsParser {
         let timed = timedDocument.lines.filter { hasExplicitWordTiming($0) }
         guard !timed.isEmpty, !lines.isEmpty else { return lines }
 
-        let timedKeys = timed.map { normalizedKey($0.text) }
-        var lastMatched = -1
-        return lines.enumerated().map { position, line in
+        struct Candidate {
+            var index: Int
+            var key: String
+            var startTime: TimeInterval
+            var isClaimed = false
+        }
+        var candidates = timed.enumerated().map { index, line in
+            Candidate(index: index, key: normalizedKey(line.text), startTime: line.startTime)
+        }
+        /// How far apart two copies of the same lyric may start and still be the
+        /// same sung line. Translations or a user offset stay well inside this.
+        let tolerance: TimeInterval = 1.5
+
+        return lines.map { line in
             let key = normalizedKey(line.text)
             guard !key.isEmpty else { return line }
 
-            // Where this line sits in the timed copy, by proportion. The two lists
-            // describe the same song, so this is a good starting point even when
-            // one of them has an extra credit line.
-            let expected = Double(position) / Double(max(1, lines.count - 1))
-                * Double(max(0, timed.count - 1))
             var best: Int?
-            var bestDistance = Int.max
-
-            // A repeated line must not reuse a match that belongs to an earlier
-            // occurrence: search forward once the previous match is behind us.
-            let lowerBound = max(0, lastMatched)
-            for index in timedKeys.indices where timedKeys[index] == key {
-                let distance: Int
-                if index >= lowerBound {
-                    distance = abs(index - Int(expected.rounded())) + 1
-                } else {
-                    distance = abs(index - Int(expected.rounded())) + 1_000
-                }
+            var bestDistance = TimeInterval.greatestFiniteMagnitude
+            for candidateIndex in candidates.indices
+            where candidates[candidateIndex].key == key && !candidates[candidateIndex].isClaimed {
+                let distance = abs(candidates[candidateIndex].startTime - line.startTime)
                 if distance < bestDistance {
                     bestDistance = distance
-                    best = index
+                    best = candidateIndex
                 }
             }
-            guard let index = best else { return line }
-            lastMatched = index
+            guard let candidateIndex = best,
+                  bestDistance <= tolerance else {
+                return line
+            }
+            // Each timed line is handed out once, so a repeated lyric takes its
+            // own occurrence rather than sharing the first one's timing.
+            candidates[candidateIndex].isClaimed = true
             var updated = line
-            updated.words = timed[index].words
+            updated.words = timed[candidates[candidateIndex].index].words
             return updated
         }
     }
@@ -325,6 +342,15 @@ enum LyricsParser {
             .filter { !$0.isWhitespace }
     }
 
+    /// Groups raw lines that describe the same sung line.
+    ///
+    /// A group is normally a line plus its translation, which share a timestamp
+    /// to within a few milliseconds. Two lines with the *same* text are never
+    /// merged, however close their timestamps: karaoke exports routinely start the
+    /// next line on the exact instant the previous one ends (the last word of line
+    /// N and the first word of line N+1 both carry that timestamp), and merging
+    /// them produced a single line whose text was two lines run together with one
+    /// line's worth of word timing.
     private static func groupedLines(_ rawLines: [RawLine]) -> [[RawLine]] {
         let sorted = rawLines.sorted {
             if abs($0.startTime - $1.startTime) > 0.001 {
@@ -337,7 +363,8 @@ enum LyricsParser {
         for line in sorted {
             if let last = groups.last,
                let anchor = last.first,
-               abs(anchor.startTime - line.startTime) <= 0.12 {
+               abs(anchor.startTime - line.startTime) <= 0.12,
+               last.allSatisfy({ normalizedKey($0.text) != normalizedKey(line.text) }) {
                 groups[groups.count - 1].append(line)
             } else {
                 groups.append([line])
@@ -442,12 +469,12 @@ enum LyricsParser {
         var segments: [TimedSegment] = []
         for index in matches.indices {
             let match = matches[index]
-            guard let time = timestampValue(from: match, in: line) else { continue }
             let textStart = match.range.upperBound
             let textEnd = index + 1 < matches.count
                 ? matches[index + 1].range.location
                 : line.utf16.count
-            guard textEnd > textStart,
+            guard let time = timestampValue(from: match, in: line),
+                  textEnd > textStart,
                   let range = Range(
                     NSRange(location: textStart, length: textEnd - textStart),
                     in: line
@@ -456,7 +483,19 @@ enum LyricsParser {
             }
             let text = String(line[range])
             guard !text.isEmpty else { continue }
-            segments.append(TimedSegment(time: time, text: text))
+            // A segment runs until the next timestamp on this same line. The last
+            // one has no successor, so it is left open and closed against the
+            // line's own end by `completeWordTimings`.
+            let endTime = index + 1 < matches.count
+                ? timestampValue(from: matches[index + 1], in: line) ?? time
+                : time
+            segments.append(
+                TimedSegment(
+                    time: time,
+                    endTime: max(time, endTime),
+                    text: text
+                )
+            )
         }
         return segments
     }
@@ -471,9 +510,18 @@ enum LyricsParser {
 
         var completed = words.sorted { $0.startTime < $1.startTime }
         for index in completed.indices {
-            let end = index + 1 < completed.count
-                ? completed[index + 1].startTime
-                : fallbackEnd
+            // A karaoke LRC stamps both ends of every segment, so the end that
+            // came with the file is kept when it is sane. Falling back to the next
+            // word's start is only right for files that stamp starts alone.
+            let hasOwnEnd = completed[index].endTime > completed[index].startTime + 0.001
+            let end: TimeInterval
+            if hasOwnEnd {
+                end = completed[index].endTime
+            } else if index + 1 < completed.count {
+                end = completed[index + 1].startTime
+            } else {
+                end = fallbackEnd
+            }
             completed[index].endTime = max(completed[index].startTime + 0.05, end)
         }
 

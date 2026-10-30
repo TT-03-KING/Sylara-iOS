@@ -21,7 +21,7 @@ struct LyricsStyleView: View {
                 )
                 weightPicker(
                     title: "字重",
-                    selection: $settings.lyricsFontWeight,
+                    selection: settings.lyricsFontWeight,
                     apply: { settings.lyricsFontWeight = $0 }
                 )
             }
