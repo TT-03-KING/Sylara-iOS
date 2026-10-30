@@ -180,15 +180,6 @@ struct SettingsView: View {
                         }
                 }
             }
-
-            NavigationLink {
-                CoverStyleView()
-            } label: {
-                SettingsLinkRow(
-                    title: "封面与色彩",
-                    summary: "\(settings.gridDensity.title) · 圆角 \(Int(settings.artworkCornerRadius))"
-                )
-            }
         }
     }
 
@@ -258,15 +249,6 @@ struct SettingsView: View {
             .onChange(of: settings.playlistSort) { _, _ in
                 library.noteSortPreferenceChanged()
             }
-
-            NavigationLink {
-                MediaLibrarySyncView()
-            } label: {
-                SettingsLinkRow(
-                    title: "媒体库同步",
-                    summary: "从系统音乐库导入并更新歌曲"
-                )
-            }
         }
     }
 
@@ -279,16 +261,7 @@ struct SettingsView: View {
             } label: {
                 SettingsLinkRow(
                     title: "数据与备份",
-                    summary: "导入导出设置、导出日志"
-                )
-            }
-
-            NavigationLink {
-                LaunchSettingsView()
-            } label: {
-                SettingsLinkRow(
-                    title: "启动",
-                    summary: "开屏动画与进度显示"
+                    summary: "同步媒体库、导入导出设置、导出日志"
                 )
             }
 

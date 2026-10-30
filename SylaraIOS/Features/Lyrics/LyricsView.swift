@@ -71,7 +71,18 @@ struct LyricsView: View {
     private func lyricRows(in size: CGSize) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                LazyVStack(spacing: 18) {
+                // A plain `VStack`, not `LazyVStack`. Lazy rows only exist while
+                // they are near the viewport, and `scrollTo` can only scroll to a
+                // row that exists: after dragging the progress bar far away, the
+                // target line had never been built, the scroll was silently
+                // ignored, and the list stayed on the old lines while the audio
+                // had moved on. That is exactly the "lyrics do not match after a
+                // drag" symptom, and it never showed up in normal playback
+                // because playback only ever crosses one line at a time.
+                //
+                // A lyric document is a few dozen to a couple of hundred lines, so
+                // building them all is cheap and makes every jump land.
+                VStack(spacing: 18) {
                     ForEach(
                         Array(player.lyricsDocument.lines.enumerated()),
                         id: \.element.id
@@ -92,11 +103,6 @@ struct LyricsView: View {
                 .padding(.vertical, size.height / 2)
             }
             .scrollIndicators(.hidden)
-            // Two triggers on purpose, because the list has to follow two
-            // different events and they do not both show up as a change of
-            // `currentLyricIndex`:
-            //
-            // * playback crossing into another line changes the index and is
             // Three triggers on purpose, because the list has to follow three
             // different events and none of them covers the others:
             //
@@ -106,9 +112,9 @@ struct LyricsView: View {
             //   change the index at all, so `positionRevision` is what moves the
             //   list — instantly, since it is a jump;
             // * `isPreviewingSeek` falling back to false is the one moment that
-            //   says "the seek has landed". It is handled separately because while
-            //   the finger travels the index changes on every line it crosses, and
-            //   animating those made the list chase itself.
+            //   says "the seek has landed", and it is handled separately because
+            //   while the finger travels the index changes on every line it
+            //   crosses, and animating those made the list chase itself.
             //
             // The index handler is not gated on `isPlaying`: songs can be scrubbed
             // while paused, and a guard there was what left the list on the wrong
@@ -121,10 +127,10 @@ struct LyricsView: View {
                 // The drop point is only final once the player has arrived there,
                 // so the list is re-centred on the line that is actually playing.
                 guard !previewing else { return }
-                scrollToPlayingLine(in: proxy, animated: false)
+                scrollOnNextTickToPlayingLine(in: proxy, animated: false)
             }
             .onChange(of: player.positionRevision) { _, _ in
-                scrollToPlayingLine(in: proxy, animated: false)
+                scrollOnNextTickToPlayingLine(in: proxy, animated: false)
             }
             .onChange(of: player.lyricsDocument) { _, _ in
                 // Lyrics that finished loading after playback started belong on
@@ -225,6 +231,21 @@ struct LyricsView: View {
         scroll(to: index, in: proxy, animated: animated)
     }
 
+    /// Same, deferred by one run loop turn; see `scrollOnNextTick`.
+    private func scrollOnNextTickToPlayingLine(
+        in proxy: ScrollViewProxy,
+        animated: Bool
+    ) {
+        // The index is captured now, not inside the closure: by the time the
+        // closure runs the player may already have moved on, and centring the
+        // newer line is what left the list one step behind the highlight.
+        guard let index = player.currentLyricIndex,
+              player.lyricsDocument.lines.indices.contains(index) else {
+            return
+        }
+        scrollOnNextTick(to: index, in: proxy, animated: animated)
+    }
+
     /// Centres the given lyric line, animating only when the movement came from
     /// playback rather than from the user dragging the progress bar.
     private func scroll(to index: Int, in proxy: ScrollViewProxy, animated: Bool) {
@@ -240,6 +261,22 @@ struct LyricsView: View {
         }
         withAnimation(Motion.lyricScroll) {
             proxy.scrollTo(id, anchor: .center)
+        }
+    }
+
+    /// A re-centre that runs after the current update has settled.
+    ///
+    /// `scrollTo` called from inside an `onChange` runs while SwiftUI is still
+    /// applying that change; the scroll view may not have the new content layout
+    /// yet, and the call is dropped. One run loop turn later the rows exist at
+    /// their final offsets, so the jump lands.
+    private func scrollOnNextTick(
+        to index: Int,
+        in proxy: ScrollViewProxy,
+        animated: Bool
+    ) {
+        DispatchQueue.main.async {
+            scroll(to: index, in: proxy, animated: animated)
         }
     }
 }

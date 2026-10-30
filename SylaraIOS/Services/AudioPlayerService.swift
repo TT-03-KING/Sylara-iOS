@@ -122,6 +122,14 @@ final class AudioPlayerService {
     /// Where the in-flight system-player seek is heading. The ticker reports the
     /// old position until the player has actually moved there.
     @ObservationIgnored private var seekTarget: TimeInterval?
+    /// An AVPlayer seek has been requested and has not reported back yet.
+    ///
+    /// Kept apart from `isPreviewingSeek`, which is also true while the finger is
+    /// down and no seek exists yet: only an in-flight seek should stop the periodic
+    /// observer from publishing the audio position.
+    @ObservationIgnored private var isSeekInFlight = false
+    /// Force-finishes a seek whose completion block never runs.
+    @ObservationIgnored private var seekWatchdog: Task<Void, Never>?
     /// Last track end that was acted on, so the two end-of-track signals do not
     /// both advance the queue.
     @ObservationIgnored private var lastTrackEndHandled: (songID: UUID, at: Date)?
@@ -370,11 +378,52 @@ final class AudioPlayerService {
         playCurrent(startAt: 0, autoplay: true)
     }
 
+    /// The progress bar is being dragged: the position on screen is the finger's,
+    /// not the audio's.
     func previewSeek(to time: TimeInterval) {
         isPreviewingSeek = true
         currentTime = min(max(0, time), max(duration, 0))
         syncPlaybackAnchor()
         updateLyricIndex()
+    }
+
+    /// Abandons a scrub that never turned into a seek.
+    ///
+    /// The progress bar sets the preview on touch-down and commits it on
+    /// touch-up. If that touch-up never arrives — the gesture is cancelled
+    /// because the player is dismissed, the view is rebuilt underneath the
+    /// finger, or the app is interrupted — the preview flag used to stay `true`
+    /// for the rest of the song. From then on the periodic observer ignored every
+    /// real position, so the highlight stayed frozen where the finger left it
+    /// while the audio kept playing: the lyrics were permanently out of step until
+    /// the song changed. This is the recovery path for exactly that.
+    func cancelSeekPreview() {
+        guard isPreviewingSeek, !isSeekInFlight, seekTarget == nil else { return }
+        AppLog.log("Seek preview abandoned at \(String(format: "%.2f", currentTime))s, resyncing")
+        isPreviewingSeek = false
+        resyncPositionFromBackend()
+    }
+
+    /// Re-reads the position the audio is actually at, so the lyric line and the
+    /// readout describe the sound again.
+    private func resyncPositionFromBackend() {
+        switch backend {
+        case .avPlayer:
+            if let seconds = avPlayer?.currentTime().seconds, seconds.isFinite {
+                currentTime = max(0, seconds)
+            }
+        case .systemPlayer:
+            let seconds = systemPlayer.currentPlaybackTime
+            if seconds.isFinite, seconds >= 0 {
+                currentTime = seconds
+            }
+        case .none:
+            break
+        }
+        syncPlaybackAnchor()
+        updateLyricIndex()
+        positionRevision += 1
+        updateNowPlayingElapsed()
     }
 
     func setLyricsOffset(_ offset: TimeInterval) {
@@ -407,6 +456,8 @@ final class AudioPlayerService {
             isPreviewingSeek = true
             seekToken += 1
             let token = seekToken
+            isSeekInFlight = true
+            AppLog.log("Seek requested: \(String(format: "%.2f", target))s token=\(token)")
             avPlayer?.seek(
                 to: CMTime(seconds: target, preferredTimescale: 600),
                 toleranceBefore: .zero,
@@ -416,6 +467,11 @@ final class AudioPlayerService {
                     self?.finishSeeking(token: token)
                 }
             }
+            // AVPlayer does not always invoke a seek's completion block: a second
+            // seek can supersede the first, and the handler that never ran left
+            // both `isSeekInFlight` and the preview set. The watchdog is the only
+            // thing that guarantees the flags come back down.
+            armSeekWatchdog(token: token)
         case .systemPlayer:
             // The system player starts its own transition to the new position
             // asynchronously and the timer keeps reporting the old one for up to
@@ -439,20 +495,55 @@ final class AudioPlayerService {
         updateNowPlaying()
     }
 
+    /// Drops every trace of a seek: in-flight flag, watchdog and system target.
+    ///
+    /// Called whenever the current position stops meaning anything — a song
+    /// change, a repeat-one restart, the app coming back to the foreground.
+    private func resetSeekState() {
+        seekWatchdog?.cancel()
+        seekWatchdog = nil
+        isSeekInFlight = false
+        seekTarget = nil
+        // Bumping the token invalidates a completion that is still in flight, so
+        // it cannot resettle the position of the song that replaced it.
+        seekToken += 1
+    }
+
+    /// Force-finishes a seek whose completion never arrived.
+    private func armSeekWatchdog(token: Int) {
+        seekWatchdog?.cancel()
+        seekWatchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, let self, self.isSeekInFlight, token == self.seekToken else {
+                return
+            }
+            AppLog.log("Seek watchdog fired for token=\(token)")
+            self.finishSeeking(token: token, fromWatchdog: true)
+        }
+    }
+
     /// Takes the position the player actually landed on once a seek is done, so
     /// the readout and the highlighted lyric line describe the audio rather than
     /// the position that was asked for.
-    private func finishSeeking(token: Int) {
+    ///
+    /// `fromWatchdog` means the completion never arrived, so the player may still
+    /// be reporting the position it is leaving. Reading that would drag the lyric
+    /// line back to where the sound was before the drag; the flags are cleared and
+    /// the periodic observer resyncs on its next tick instead.
+    private func finishSeeking(token: Int, fromWatchdog: Bool = false) {
         guard token == seekToken else { return }
+        seekWatchdog?.cancel()
+        seekWatchdog = nil
         // Released before any other check: a seek whose landed position cannot be
         // read still ends the preview, and every early return below would leave
         // `isPreviewingSeek` stuck and freeze the lyric list on the drop point.
         isPreviewingSeek = false
+        isSeekInFlight = false
         // Bumped unconditionally so the list re-centres even when the seek lands
         // inside the line that is already highlighted (and therefore does not
         // change `currentLyricIndex`), which is the common case.
         positionRevision += 1
-        guard backend == .avPlayer else {
+        guard !fromWatchdog, backend == .avPlayer else {
             updateNowPlayingElapsed()
             return
         }
@@ -537,6 +628,7 @@ final class AudioPlayerService {
         // position would otherwise stay frozen for the rest of the song.
         isPreviewingSeek = false
         seekTarget = nil
+        resetSeekState()
         switch backend {
         case .avPlayer:
             handleTimeControlStatus(avPlayer?.timeControlStatus ?? .paused, forced: true)
@@ -662,6 +754,7 @@ final class AudioPlayerService {
         // A seek belonging to the previous song must not bleed into this one.
         isPreviewingSeek = false
         seekTarget = nil
+        resetSeekState()
         // The line context of the new song is new even when its index happens to
         // be the same number as the old one's.
         positionRevision += 1
@@ -941,6 +1034,7 @@ final class AudioPlayerService {
         let seconds = time.seconds
         guard seconds.isFinite else { return }
 
+        healStuckPreviewIfNeeded(reported: seconds)
         if !isPreviewingSeek {
             currentTime = max(0, seconds)
             syncPlaybackAnchor()
@@ -955,6 +1049,26 @@ final class AudioPlayerService {
         }
         updateNowPlayingElapsed()
         checkPlaybackEnd(at: seconds)
+    }
+
+    /// Last resort for a preview flag that outlived its gesture.
+    ///
+    /// While scrubbing, `currentTime` is the finger's position and the audio keeps
+    /// playing underneath, so the reported position and the previewed one drift
+    /// apart — by design, and only until the finger lifts. Once they differ by
+    /// several seconds with no seek in flight and no system-player target, no
+    /// gesture can explain it any more: the preview is stale and the audio
+    /// position wins. This keeps a lost touch-up from leaving the lyrics frozen
+    /// for the rest of the song.
+    private func healStuckPreviewIfNeeded(reported: TimeInterval) {
+        guard isPreviewingSeek, !isSeekInFlight, seekTarget == nil else { return }
+        guard reported.isFinite else { return }
+        guard abs(reported - currentTime) > 3 else { return }
+        AppLog.log(
+            "Stuck seek preview cleared: preview=\(String(format: "%.2f", currentTime)) audio=\(String(format: "%.2f", reported))"
+        )
+        isPreviewingSeek = false
+        positionRevision += 1
     }
 
     private func startSystemTimer() {
@@ -1110,6 +1224,7 @@ final class AudioPlayerService {
         }
         isPreviewingSeek = false
         seekTarget = nil
+        resetSeekState()
         updateLyricIndex()
         positionRevision += 1
     }
@@ -1224,7 +1339,11 @@ final class AudioPlayerService {
     }
 
     private func updateLyricIndex() {
-        let nextIndex = lyricsDocument.lineIndex(at: currentTime)
+        // `stableLineIndex` rather than the binary-search `lineIndex`: karaoke LRC
+        // can put two lines on the same timestamp, and a positional lookup then
+        // highlighted the wrong one — which is what made the lyrics drift from the
+        // audio after every drag.
+        let nextIndex = lyricsDocument.stableLineIndex(at: currentTime)
         guard nextIndex != currentLyricIndex else { return }
         currentLyricIndex = nextIndex
         updateNowPlaying()
@@ -1282,6 +1401,12 @@ final class AudioPlayerService {
         UserDefaults.standard.double(forKey: SettingKey.lyricsOffset(songID: songID))
     }
 
+    /// Applies the user's lyric offset.
+    ///
+    /// The shifted document is re-sorted by `(startTime, sourceOrder)` afterwards.
+    /// Clamping at zero for a negative offset collapses every leading line onto
+    /// `0`, so the list is no longer strictly increasing, and every positional
+    /// lookup through it was then free to pick the wrong line.
     private func shiftedDocument(
         _ document: LyricsDocument,
         by offset: TimeInterval
@@ -1305,7 +1430,24 @@ final class AudioPlayerService {
                 sourceOrder: line.sourceOrder
             )
         }
-        return LyricsDocument(metadata: document.metadata, lines: lines)
+        return LyricsDocument(
+            metadata: document.metadata,
+            lines: Self.sortedLines(lines)
+        )
+    }
+
+    /// Total order on start time, then on the line's order in the file.
+    ///
+    /// Shared with the parser so a document is ordered the same way however it was
+    /// produced. Equal start times are common in karaoke LRC, so the second key is
+    /// what keeps the order deterministic.
+    static func sortedLines(_ lines: [LyricLine]) -> [LyricLine] {
+        lines.sorted { lhs, rhs in
+            if abs(lhs.startTime - rhs.startTime) > 0.001 {
+                return lhs.startTime < rhs.startTime
+            }
+            return lhs.sourceOrder < rhs.sourceOrder
+        }
     }
 
     private func markCurrentSongPlayed() {

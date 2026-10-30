@@ -61,6 +61,12 @@ struct NowPlayingView: View {
             // was searching right before.
             Self.endSearchEditing()
         }
+        .onDisappear {
+            // Closing the player with a finger on the progress bar cancels the
+            // drag before its `onEnded` runs, so the preview position would stick
+            // and the lyrics would never follow the audio again.
+            player.cancelSeekPreview()
+        }
         // The player's mode control and the queue panel write `player.playbackMode`,
         // and Settings shows the same value as the default. Copying it back keeps
         // one entry point from silently disagreeing with the others.
@@ -500,8 +506,7 @@ struct NowPlayingView: View {
                                 player.seek(to: scrubProgress * max(player.duration, 0))
                                 isScrubbing = false
                             }
-                    )
-                    .frame(maxHeight: .infinity, alignment: .center)
+                    )                    .frame(maxHeight: .infinity, alignment: .center)
             }
             .frame(height: Self.scrubSlotHeight)
 

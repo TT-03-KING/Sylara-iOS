@@ -48,8 +48,16 @@ struct DataBackupView: View {
                         await library.syncSystemMediaLibrary()
                     }
                 } label: {
-                    Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
+                    // One sync at a time, and the button says so instead of
+                    // appearing tappable while the store silently ignores it.
+                    if library.isSyncingMediaLibrary {
+                        Label("正在同步…", systemImage: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
+                    }
                 }
+                .disabled(library.isSyncingMediaLibrary)
                 Text("只导入新增歌曲、更新变化内容，并移除已经删除的系统歌曲。导入本地文件请用资料库页的导入按钮。")
                     .font(Ty.caption)
                     .foregroundStyle(.secondary)
@@ -125,40 +133,6 @@ struct DataBackupView: View {
         } catch {
             transferError = error.localizedDescription
         }
-    }
-}
-
-/// Media library sync, kept out of the main list.
-struct MediaLibrarySyncView: View {
-    @Environment(LibraryStore.self) private var library
-
-    var body: some View {
-        Form {
-            Section {
-                Button {
-                    Task {
-                        await library.syncSystemMediaLibrary()
-                    }
-                } label: {
-                    // A running sync cannot be started again (the store ignores a
-                    // second call), so the button shows that instead of looking
-                    // tappable while nothing happens.
-                    if library.isSyncingMediaLibrary {
-                        Label("正在同步…", systemImage: "arrow.triangle.2.circlepath")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Label("同步系统媒体库", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                }
-                .disabled(library.isSyncingMediaLibrary)
-            } header: {
-                Text("同步")
-            } footer: {
-                Text("只导入新增歌曲、更新变化内容，并移除已经删除的系统歌曲。受版权保护的歌曲可能只能以引用形式出现。")
-            }
-        }
-        .navigationTitle("媒体库同步")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
