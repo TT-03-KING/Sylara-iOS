@@ -114,6 +114,12 @@ final class AudioPlayerService {
     /// jump — which has to land instantly — from a normal playback advance, which
     /// animates.
     private(set) var isPreviewingSeek = false
+    /// True while a media-library song is being exported to a local copy.
+    ///
+    /// The export is the only visible delay in the media-cache design; the player
+    /// has no sound to play until it finishes, so the interface says so instead of
+    /// showing a paused-looking transport.
+    private(set) var isPreparingMedia = false
     /// True while the player is waiting for its buffer instead of producing
     /// sound. Kept apart from `isPlaying` so the interface can say "缓冲中"
     /// rather than claiming a paused song is playing.
@@ -888,6 +894,8 @@ final class AudioPlayerService {
         }
         lyricsOffset = storedLyricsOffset(for: song.id)
         duration = max(song.duration, 0)
+        // A preparation started for the previous song no longer applies.
+        isPreparingMedia = false
         // Always the position the caller asked for. An earlier version resumed
         // from the song's stored `lastPosition` here, and that was a mistake: a
         // stale or wrong stored value made the song open tens of seconds in, while
@@ -917,21 +925,14 @@ final class AudioPlayerService {
             prepareAVPlayer(url: url, song: song, startAt: currentTime, autoplay: autoplay)
         } else if let id = song.mediaLibraryID,
                   let item = MediaLibraryService.mediaItem(withPersistentID: id) {
-            // Media-library songs play through the system player.
+            // Media-library songs are exported to a local file first.
             //
-            // Their `assetURL` is an `ipod-library://` pseudo URL, and `AVPlayer`
-            // cannot seek that reliably: it moves its clock to the requested time
-            // and reports success while the decoder stays put. The system player
-            // owns positioning for these items and needs no copy of the audio.
-            // `prepareSystemPlayer` selects the starting item through a queue
-            // descriptor, then verifies the switch and falls back to AVPlayer if it
-            // did not take.
-            prepareSystemPlayer(
-                around: song,
-                item: item,
-                startAt: currentTime,
-                autoplay: autoplay
-            )
+            // Their `assetURL` is an `ipod-library://` pseudo URL: `AVPlayer` will
+            // play it but cannot seek it (the clock moves, the decoder does not),
+            // and the system player's queue API is asynchronous enough that its
+            // `nowPlayingItem` lags behind every switch. A local copy avoids both:
+            // it is an ordinary file, so seeking is exact.
+            beginMediaLibraryPlayback(song: song, item: item, autoplay: autoplay)
         } else {
             isPlaying = false
             library.errorPresentation = AppErrorPresentation(
@@ -950,6 +951,10 @@ final class AudioPlayerService {
         library.preloadArtwork(for: song)
         updateLyricIndex()
         updateNowPlaying()
+
+        // Warm the next song's local copy while this one plays, so switching to it
+        // does not show the preparation step.
+        prefetchUpcomingMedia()
 
         Task {
             await loadLyrics(for: song)
@@ -1080,6 +1085,90 @@ final class AudioPlayerService {
             library.errorPresentation = AppErrorPresentation(
                 title: "播放失败",
                 message: error.localizedDescription
+            )
+        }
+    }
+
+    /// Plays a media-library song from its local copy, exporting one if needed.
+    ///
+    /// The previous backend is stopped first, so the previous song does not keep
+    /// playing under the "preparing" indicator. If the export fails — a protected
+    /// item, or one that is still only in iCloud — playback falls back to the
+    /// `ipod-library://` URL, which at least produces sound even though seeking it
+    /// is unreliable.
+    private func beginMediaLibraryPlayback(
+        song: Song,
+        item: MPMediaItem,
+        autoplay: Bool
+    ) {
+        guard let assetURL = item.assetURL else {
+            isPlaying = false
+            library.errorPresentation = AppErrorPresentation(
+                title: "无法播放",
+                message: "这首歌受版权保护或尚未下载到本机。"
+            )
+            return
+        }
+        let songID = song.id
+        let startAt = currentTime
+        teardownCurrentBackend()
+        isPlaying = false
+        isPreparingMedia = true
+        AppLog.log("Media cache: preparing \(song.title)")
+
+        Task { @MainActor [weak self] in
+            let localURL = await MediaCacheService.shared.localURL(
+                for: songID,
+                assetURL: assetURL
+            )
+            guard let self else { return }
+            // The user may have moved on while the export ran.
+            guard self.currentSong?.id == songID else {
+                AppLog.log("Media cache: prepared copy discarded, song changed")
+                return
+            }
+            self.isPreparingMedia = false
+            if let localURL {
+                AppLog.log("Media cache: playing local copy")
+                self.prepareAVPlayer(
+                    url: localURL,
+                    song: song,
+                    startAt: startAt,
+                    autoplay: autoplay
+                )
+            } else {
+                AppLog.log("Media cache: export failed, streaming the library item")
+                self.prepareAVPlayer(
+                    url: assetURL,
+                    song: song,
+                    startAt: startAt,
+                    autoplay: autoplay
+                )
+            }
+            self.prefetchUpcomingMedia()
+        }
+    }
+
+    /// Exports the next song in the background so switching to it is instant.
+    ///
+    /// The export is the only visible delay in the media-cache design; doing it
+    /// while the current song plays hides it almost entirely.
+    private func prefetchUpcomingMedia() {
+        // Do not compete with an export that is already running: two concurrent
+        // transcodes would slow the song the user is actually waiting for.
+        guard !isPreparingMedia else { return }
+        guard let next = upcomingQueue.first,
+              next.source == .mediaLibrary,
+              let id = next.mediaLibraryID,
+              let item = MediaLibraryService.mediaItem(withPersistentID: id),
+              let assetURL = item.assetURL else {
+            return
+        }
+        let songID = next.id
+        Task.detached(priority: .utility) { [songID] in
+            _ = await MediaCacheService.shared.localURL(
+                for: songID,
+                assetURL: assetURL
             )
         }
     }
