@@ -5,32 +5,65 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+# One build per branch, newest wins.
+#
+# Without this, every push queued another run and nothing cancelled the older
+# ones: a stuck job held the macOS runner and the next build sat in "Waiting for
+# a runner" with no way to get ahead of it. With `cancel-in-progress` a new push
+# cancels the run it supersedes, so the queue can never grow past one.
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-15
+    # GitHub's hard limit is 6 hours. A hung `brew install` or an unresponsive
+    # xcodebuild would occupy a macOS runner for that whole time; 30 minutes is
+    # far more than this build needs.
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        timeout-minutes: 5
 
-      - name: Select Xcode 16
+      - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
+        timeout-minutes: 10
 
       - name: Verify Xcode version
         run: xcodebuild -version
+        timeout-minutes: 5
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        # The Homebrew auto-update pull is the slowest and most network-dependent
+        # part of this step, and it is not needed on a throwaway runner.
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: |
+          if command -v xcodegen >/dev/null 2>&1; then
+            xcodegen --version
+          else
+            brew install xcodegen
+          fi
+        timeout-minutes: 10
 
       - name: Generate Xcode project
-        working-directory: .
         run: xcodegen generate
+        timeout-minutes: 5
 
       - name: Build for iOS Device (no signing)
-        working-directory: .
+        timeout-minutes: 20
         run: |
+          # `pipefail` + `tee` keeps the real xcodebuild exit status while still
+          # writing the full transcript to build.log. Filtering the pipe through
+          # grep would need `|| true` to avoid a false failure, and that in turn
+          # hid genuine compile errors.
+          set -o pipefail
           xcodebuild build \
             -project SylaraIOS.xcodeproj \
             -scheme SylaraIOS \
@@ -38,10 +71,18 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath ./build \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log
+
+      - name: Show build errors
+        if: failure()
+        run: |
+          echo "===== errors ====="
+          grep -nE "error:" build.log || echo "no error: lines captured"
+          echo "===== tail ====="
+          tail -n 120 build.log
 
       - name: Package unsigned IPA
-        working-directory: .
+        timeout-minutes: 10
         run: |
           APP_PATH=$(find ./build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -type d | head -n 1)
           echo "Found app: $APP_PATH"
@@ -52,6 +93,16 @@ jobs:
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
+        timeout-minutes: 10
         with:
           name: Sylara-unsigned-ipa
           path: artifact/Sylara-unsigned.ipa
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
