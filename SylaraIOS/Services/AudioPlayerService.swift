@@ -133,6 +133,12 @@ final class AudioPlayerService {
     /// When the system-player seek was issued, so a seek that is silently ignored
     /// cannot leave the preview set for the rest of the song.
     @ObservationIgnored private var systemSeekStartedAt: TimeInterval = 0
+    /// Before this uptime, `nowPlayingItem` reports are ignored.
+    ///
+    /// The system player keeps reporting the track it is leaving for a moment after
+    /// a programmatic change. Acting on those reports set `currentSong` back to the
+    /// previous song, which is why every track change snapped to the same one.
+    @ObservationIgnored private var systemSwitchGuardUntil: TimeInterval = 0
     /// An AVPlayer seek has been requested and has not reported back yet.
     ///
     /// Kept apart from `isPreviewingSeek`, which is also true while the finger is
@@ -907,14 +913,25 @@ final class AudioPlayerService {
         positionRevision += 1
 
         if song.source == .imported, let url = song.localURL {
+            // A sandbox file is a real file URL, and seeking in one is reliable.
             prepareAVPlayer(url: url, song: song, startAt: currentTime, autoplay: autoplay)
         } else if let id = song.mediaLibraryID,
-                  let item = MediaLibraryService.mediaItem(withPersistentID: id),
-                  let assetURL = item.assetURL {
-            prepareAVPlayer(url: assetURL, song: song, startAt: currentTime, autoplay: autoplay)
-        } else if let id = song.mediaLibraryID,
                   let item = MediaLibraryService.mediaItem(withPersistentID: id) {
-            prepareSystemPlayer(around: song, item: item, startAt: currentTime, autoplay: autoplay)
+            // Media-library songs play through the system player.
+            //
+            // Their `assetURL` is an `ipod-library://` pseudo URL, and `AVPlayer`
+            // cannot seek that: it moves its clock to the requested time, reports
+            // success with zero drift, and leaves the decoder where it was. The
+            // system player owns positioning for exactly these items — that is how
+            // the Music app and other library players do it, and it needs no copy
+            // of the audio. `prepareSystemPlayer` verifies the switch landed and
+            // falls back to AVPlayer if it did not.
+            prepareSystemPlayer(
+                around: song,
+                item: item,
+                startAt: currentTime,
+                autoplay: autoplay
+            )
         } else {
             isPlaying = false
             library.errorPresentation = AppErrorPresentation(
@@ -1133,7 +1150,11 @@ final class AudioPlayerService {
         autoplay: Bool
     ) {
         AppLog.log("Preparing system player: mediaID=\(item.persistentID)")
-        teardownCurrentBackend()
+        // The system queue is kept: `stop()` drops it, and a `setQueue` issued in
+        // the same run loop right after a `stop()` is discarded — the player then
+        // keeps playing the previous track while `nowPlayingItem` keeps reporting
+        // it, so every song change snapped back to the same one.
+        teardownCurrentBackend(keepingSystemQueue: true)
         backend = .systemPlayer
 
         let queueIDs = Set(queue.compactMap(\.mediaLibraryID))
@@ -1144,32 +1165,32 @@ final class AudioPlayerService {
         }
         let collectionItems = orderedItems.isEmpty ? [item] : orderedItems
         let startTime = max(0, startAt)
-
-        // Rebuilding the system queue for every song used to drop playback for a
-        // moment and made the lock screen's queue disagree with ours.
-        //
-        // `MPMusicPlayerApplicationController` exposes no API to read the items in
-        // its queue back, so "is the queue already what we want" cannot be checked
-        // directly. Instead the set of song ids handed to `setQueue(with:)` is
-        // remembered: as long as the player still reports the same now-playing
-        // item and the desired queue is unchanged since that call, only the play
-        // head is moved; a rebuild is reserved for a queue that really changed.
         let desiredIDs = collectionItems.map(\.persistentID)
-        let canReuseQueue = desiredIDs == systemQueueIDs
-            && systemPlayer.nowPlayingItem != nil
-        if canReuseQueue {
-            if let targetIndex = desiredIDs.firstIndex(of: item.persistentID),
-               targetIndex != systemPlayer.indexOfNowPlayingItem {
-                systemPlayer.nowPlayingItem = collectionItems[targetIndex]
-            }
-            systemPlayer.currentPlaybackTime = startTime
-            systemPlayer.prepareToPlay()
-        } else {
+
+        if desiredIDs != systemQueueIDs {
             systemPlayer.setQueue(with: MPMediaItemCollection(items: collectionItems))
             systemQueueIDs = desiredIDs
-            systemPlayer.prepareToPlay()
-            systemPlayer.currentPlaybackTime = startTime
         }
+        // `setQueue` leaves the player on the queue's *first* item. Selecting the
+        // requested item explicitly is what makes "play this song" mean that song
+        // rather than whichever one happens to be first.
+        if let targetIndex = desiredIDs.firstIndex(of: item.persistentID),
+           targetIndex != systemPlayer.indexOfNowPlayingItem || systemPlayer.nowPlayingItem == nil {
+            systemPlayer.nowPlayingItem = collectionItems[targetIndex]
+        }
+        systemPlayer.prepareToPlay()
+        systemPlayer.currentPlaybackTime = startTime
+
+        // The player reports its previous item for a moment after a programmatic
+        // change. Ignoring those reports stops `syncSystemNowPlayingItem` from
+        // dragging `currentSong` back to the song it is leaving.
+        systemSwitchGuardUntil = ProcessInfo.processInfo.systemUptime + 2.5
+        AppLog.log(
+            "System queue set: items=\(collectionItems.count) "
+                + "targetIndex=\(desiredIDs.firstIndex(of: item.persistentID) ?? -1) "
+                + "nowPlaying=\(systemPlayer.nowPlayingItem?.persistentID ?? 0) "
+                + "startAt=\(String(format: "%.2f", startTime))s"
+        )
 
         if autoplay {
             do {
@@ -1190,9 +1211,49 @@ final class AudioPlayerService {
             isPlaying = false
         }
         startSystemTimer()
+        verifySystemPlayerSwitched(to: item, startAt: startTime, autoplay: autoplay)
     }
 
-    private func teardownCurrentBackend() {
+    /// Checks that the system player really switched to the requested item.
+    ///
+    /// `MPMusicPlayerController.setQueue` is asynchronous and can be dropped
+    /// entirely (for example when another queue change is still settling). When
+    /// that happens the player keeps its previous track and the whole app follows
+    /// it. Detecting it here lets the AVPlayer path take over instead of leaving
+    /// the user stuck on one song.
+    private func verifySystemPlayerSwitched(
+        to item: MPMediaItem,
+        startAt: TimeInterval,
+        autoplay: Bool
+    ) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self, self.backend == .systemPlayer else { return }
+            let current = self.systemPlayer.nowPlayingItem?.persistentID
+            guard current != item.persistentID else { return }
+            AppLog.log(
+                "System player did not switch (wanted \(item.persistentID), got \(current ?? 0)); "
+                    + "falling back to AVPlayer"
+            )
+            guard let song = self.currentSong,
+                  song.source == .mediaLibrary,
+                  let assetURL = item.assetURL else {
+                self.library.errorPresentation = AppErrorPresentation(
+                    title: "无法播放",
+                    message: "这首歌无法在当前设备上定位，可能受版权保护或未下载。"
+                )
+                return
+            }
+            self.prepareAVPlayer(
+                url: assetURL,
+                song: song,
+                startAt: startAt,
+                autoplay: autoplay
+            )
+        }
+    }
+
+    private func teardownCurrentBackend(keepingSystemQueue: Bool = false) {
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
         timeControlObservation?.invalidate()
@@ -1205,10 +1266,12 @@ final class AudioPlayerService {
         avPlayer = nil
         systemTimer?.invalidate()
         systemTimer = nil
-        systemPlayer.stop()
-        // `stop()` drops the system queue, so the remembered ids no longer
-        // describe what the player holds.
-        systemQueueIDs = []
+        if !keepingSystemQueue {
+            systemPlayer.stop()
+            // `stop()` drops the system queue, so the remembered ids no longer
+            // describe what the player holds.
+            systemQueueIDs = []
+        }
         backend = .none
     }
 
@@ -1355,6 +1418,9 @@ final class AudioPlayerService {
     }
 
     private func syncSystemNowPlayingItem(_ item: MPMediaItem) {
+        // Ignore the previous track that the player reports while a programmatic
+        // switch is still settling.
+        guard ProcessInfo.processInfo.systemUptime >= systemSwitchGuardUntil else { return }
         let id = String(item.persistentID)
         guard let index = queue.firstIndex(where: { $0.mediaLibraryID == id }),
               currentIndex != index else {
