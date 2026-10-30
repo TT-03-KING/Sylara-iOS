@@ -66,6 +66,14 @@ final class AudioPlayerService {
     @ObservationIgnored private let lyricsService: LyricsService
     @ObservationIgnored private let nowPlayingService = NowPlayingService()
     @ObservationIgnored private var avPlayer: AVPlayer?
+    /// URL of the item currently loaded, so a seek can rebuild the player.
+    ///
+    /// Seeking in place on a compressed file served over `ipod-library://` does
+    /// not reliably move the audio: the player's clock jumps to the requested time
+    /// and reports `completed == true`, while the decoder keeps outputting from
+    /// where it was. Re-creating the item and starting it at the target is the
+    /// reliable way to reposition, and it needs the URL kept from load time.
+    @ObservationIgnored private var currentMediaURL: URL?
     @ObservationIgnored private let systemPlayer = MPMusicPlayerController.applicationQueuePlayer
     /// The persistent ids last handed to `setQueue(with:)`, in order.
     ///
@@ -454,52 +462,20 @@ final class AudioPlayerService {
         syncPlaybackAnchor()
         switch backend {
         case .avPlayer:
-            // Stay in preview mode until the seek has actually landed. Until then
-            // the periodic observer still reports the position the sound is
-            // leaving, which would drag the readout and the lyric line back with
-            // it for a moment.
-            isPreviewingSeek = true
-            seekToken += 1
-            let token = seekToken
-            isSeekInFlight = true
-            let wasPlaying = isPlaying || (avPlayer?.rate ?? 0) > 0
-            pendingSeekWasPlaying = wasPlaying
-            AppLog.log(
-                "Seek requested: \(String(format: "%.2f", target))s token=\(token) "
-                    + "from \(String(format: "%.2f", avPlayer?.currentTime().seconds ?? -1))s "
-                    + "wasPlaying=\(wasPlaying)"
-            )
-            // Pause before seeking. A seek issued while the player is actively
-            // decoding can be acknowledged (`completed == true`, clock moved) while
-            // the audio pipeline keeps playing from where it was — which is exactly
-            // the symptom reported from the device: the progress bar read 2:13
-            // while the sound was still at 0:17. Pausing first forces the decoder
-            // to flush, and playback is restarted from the landed position in the
-            // completion handler.
-            avPlayer?.pause()
-            // Tolerant, not exact. `toleranceBefore/After: .zero` forces the
-            // decoder to land on the precise sample, which for a FLAC served over
-            // `ipod-library://` often cannot be honoured. A quarter of a second is
-            // far below what a lyric line can show.
-            let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
-            avPlayer?.seek(
-                to: CMTime(seconds: target, preferredTimescale: 600),
-                toleranceBefore: tolerance,
-                toleranceAfter: tolerance
-            ) { [weak self] finished in
-                Task { @MainActor in
-                    self?.finishSeeking(
-                        token: token,
-                        completed: finished,
-                        resumePlayback: wasPlaying
-                    )
-                }
+            // Rebuild the player item at the target instead of seeking in place.
+            //
+            // In-place seeking on these files is not trustworthy: the clock lands
+            // on the requested time and the completion reports success, but the
+            // audio output stays where it was, so the bar and the lyrics run ahead
+            // of the sound by however far the seek was supposed to jump. A fresh
+            // `AVPlayerItem` that is told its start position before it ever plays
+            // begins decoding there — the same thing that makes starting a song
+            // from the top work.
+            if let url = currentMediaURL, let song = currentSong {
+                rebuildPlayerAndSeek(to: target, url: url, song: song)
+            } else {
+                seekInPlace(to: target)
             }
-            // AVPlayer does not always invoke a seek's completion block: a second
-            // seek can supersede the first, and the handler that never ran left
-            // both `isSeekInFlight` and the preview set. The watchdog is the only
-            // thing that guarantees the flags come back down.
-            armSeekWatchdog(token: token)
         case .systemPlayer:
             // The system player starts its own transition to the new position
             // asynchronously and the timer keeps reporting the old one for up to
@@ -521,6 +497,72 @@ final class AudioPlayerService {
             positionRevision += 1
         }
         updateNowPlaying()
+    }
+
+    /// Repositions by loading a new item at `target` and starting it there.
+    ///
+    /// This is the path used for a normal drag. It costs a short gap in the audio,
+    /// which is acceptable once per drop, and it is the only approach that has
+    /// proven to actually move the sound rather than just the clock on these
+    /// files. The old item is torn down by `prepareAVPlayer`.
+    private func rebuildPlayerAndSeek(to target: TimeInterval, url: URL, song: Song) {
+        let resume = isPlaying || (avPlayer?.rate ?? 0) > 0
+        AppLog.log(
+            "Seek by rebuilding player at \(String(format: "%.2f", target))s "
+                + "(from \(String(format: "%.2f", avPlayer?.currentTime().seconds ?? -1))s, resume=\(resume))"
+        )
+        // Anything still in flight belongs to the player about to be replaced.
+        seekWatchdog?.cancel()
+        seekWatchdog = nil
+        isSeekInFlight = false
+        isPreviewingSeek = false
+        seekToken += 1
+        pendingSeekWasPlaying = resume
+        prepareAVPlayer(url: url, song: song, startAt: target, autoplay: resume)
+        currentTime = target
+        syncPlaybackAnchor()
+        updateNowPlayingElapsed()
+    }
+
+    /// In-place seek, kept for when the loaded URL is unknown.
+    ///
+    /// The previous implementation: pause so the decoder flushes, seek with a small
+    /// tolerance, then resume from whatever the player reports.
+    private func seekInPlace(to target: TimeInterval) {
+        isPreviewingSeek = true
+        seekToken += 1
+        let token = seekToken
+        isSeekInFlight = true
+        let wasPlaying = isPlaying || (avPlayer?.rate ?? 0) > 0
+        pendingSeekWasPlaying = wasPlaying
+        AppLog.log(
+            "Seek requested (in place): \(String(format: "%.2f", target))s token=\(token) "
+                + "from \(String(format: "%.2f", avPlayer?.currentTime().seconds ?? -1))s "
+                + "wasPlaying=\(wasPlaying)"
+        )
+        // A seek issued while the player is actively decoding can be acknowledged
+        // (`completed == true`, clock moved) while the audio pipeline keeps playing
+        // from where it was, so the decoder is flushed first.
+        avPlayer?.pause()
+        let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
+        avPlayer?.seek(
+            to: CMTime(seconds: target, preferredTimescale: 600),
+            toleranceBefore: tolerance,
+            toleranceAfter: tolerance
+        ) { [weak self] finished in
+            Task { @MainActor in
+                self?.finishSeeking(
+                    token: token,
+                    completed: finished,
+                    resumePlayback: wasPlaying
+                )
+            }
+        }
+        // AVPlayer does not always invoke a seek's completion block: a second seek
+        // can supersede the first, and the handler that never ran left both
+        // `isSeekInFlight` and the preview set. The watchdog is the only thing that
+        // guarantees the flags come back down.
+        armSeekWatchdog(token: token)
     }
 
     /// Drops every trace of a seek: in-flight flag, watchdog and system target.
@@ -903,19 +945,8 @@ final class AudioPlayerService {
         player.actionAtItemEnd = .pause
         avPlayer = player
         backend = .avPlayer
+        currentMediaURL = url
         duration = max(song.duration, 0)
-
-        if startAt > 0.25 {
-            // Tolerant for the same reason as `seek(to:)`: an exact seek on a
-            // compressed file the decoder cannot land on precisely leaves the
-            // clock at the requested time while the audio plays from elsewhere.
-            let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
-            player.seek(
-                to: CMTime(seconds: startAt, preferredTimescale: 600),
-                toleranceBefore: tolerance,
-                toleranceAfter: tolerance
-            )
-        }
 
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.2, preferredTimescale: 600),
@@ -934,20 +965,52 @@ final class AudioPlayerService {
             }
         }
 
-        if autoplay {
-            do {
-                try activateAudioSession()
-                startPlaybackWithFade()
-            } catch {
-                isPlaying = false
-                AppLog.log("AVPlayer start failed: \(error.localizedDescription)")
-                library.errorPresentation = AppErrorPresentation(
-                    title: "播放失败",
-                    message: error.localizedDescription
-                )
+        // Playback must not start until the initial seek has landed.
+        //
+        // `AVPlayer.rate` set while a seek is still in flight cancels that seek.
+        // The old code did exactly that: it fired `seek(to: startAt)` and called
+        // `startPlaybackWithFade()` on the very next line, which set `rate`
+        // immediately. The seek was dropped, the audio began at the top of the
+        // file, and every label still said `startAt` — the song sounded like it
+        // was elsewhere while the progress bar and the lyrics described the
+        // position that had been asked for.
+        if startAt > 0.25 {
+            let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
+            let requested = startAt
+            player.seek(
+                to: CMTime(seconds: requested, preferredTimescale: 600),
+                toleranceBefore: tolerance,
+                toleranceAfter: tolerance
+            ) { [weak self] finished in
+                Task { @MainActor in
+                    let landed = item.currentTime().seconds
+                    AppLog.log(
+                        "Start seek landed at \(String(format: "%.2f", landed))s "
+                            + "(requested \(String(format: "%.2f", requested))s, completed=\(finished))"
+                    )
+                    guard autoplay else { return }
+                    self?.beginPlaybackAfterPrepare()
+                }
             }
+        } else if autoplay {
+            beginPlaybackAfterPrepare()
         } else {
             isPlaying = false
+        }
+    }
+
+    /// Activates the session and starts the audio, after any initial seek landed.
+    private func beginPlaybackAfterPrepare() {
+        do {
+            try activateAudioSession()
+            startPlaybackWithFade()
+        } catch {
+            isPlaying = false
+            AppLog.log("AVPlayer start failed: \(error.localizedDescription)")
+            library.errorPresentation = AppErrorPresentation(
+                title: "播放失败",
+                message: error.localizedDescription
+            )
         }
     }
 
