@@ -1,0 +1,71 @@
+# Codemagic build: unsigned IPA, no Apple Developer account needed.
+#
+# This is the fallback for when GitHub Actions is blocked by the account's macOS
+# runner quota: Codemagic runs on its own infrastructure with its own free
+# allowance (500 macOS minutes a month), so a repository that cannot get a GitHub
+# runner can still be built here.
+#
+# Setup:
+#   1. https://codemagic.io  ->  sign in with GitHub
+#   2. Add application  ->  pick this repository (private is fine)
+#   3. Codemagic detects this file; press "Start new build"
+#   4. Download Sylara-unsigned.ipa from the build's Artifacts tab
+#
+# If the build reports that `mac_mini_m2` is not available on the current plan,
+# delete the `instance_type` line and let Codemagic pick its default.
+
+workflows:
+  ios-unsigned:
+    name: Sylara unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen
+        # Downloaded rather than installed through Homebrew: `brew install` pulls
+        # its own index first and is the slowest, most network-dependent step on a
+        # fresh machine. The released build is a 4 MB universal binary.
+        script: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 120 \
+            -o /tmp/xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          unzip -oq /tmp/xcodegen.zip -d /tmp/xcodegen-bin
+          chmod +x /tmp/xcodegen-bin/xcodegen
+          sudo cp /tmp/xcodegen-bin/xcodegen /usr/local/bin/xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode project
+        script: xcodegen generate
+
+      - name: Build
+        # `pipefail` + `tee` keeps xcodebuild's real exit status while the full
+        # transcript lands in build.log for the artifact.
+        script: |
+          set -o pipefail
+          xcodebuild build \
+            -project SylaraIOS.xcodeproj \
+            -scheme SylaraIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ./build \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log
+
+      - name: Package unsigned IPA
+        script: |
+          set -euo pipefail
+          APP=$(find ./build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -type d | head -n 1)
+          test -n "$APP"
+          echo "Packaging: $APP"
+          rm -rf artifact
+          mkdir -p artifact/Payload
+          cp -R "$APP" artifact/Payload/
+          cd artifact
+          zip -qry Sylara-unsigned.ipa Payload
+          ls -lh Sylara-unsigned.ipa
+
+    artifacts:
+      - artifact/Sylara-unsigned.ipa
+      - build.log

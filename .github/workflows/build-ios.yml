@@ -39,18 +39,28 @@ jobs:
         timeout-minutes: 5
 
       - name: Install XcodeGen
-        # The Homebrew auto-update pull is the slowest and most network-dependent
-        # part of this step, and it is not needed on a throwaway runner.
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        # Downloaded, not `brew install`ed. Homebrew pulls its own update first and
+        # on a fresh macOS runner that is the slowest, most network-dependent step
+        # in the whole job — it is also what held the runner for 17 minutes on an
+        # earlier run. The published build is a universal binary in a 4 MB zip, so
+        # this takes seconds and cannot hang on a repository index refresh.
+        timeout-minutes: 5
         run: |
-          if command -v xcodegen >/dev/null 2>&1; then
-            xcodegen --version
-          else
-            brew install xcodegen
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 120 \
+            -o xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          unzip -oq xcodegen.zip -d xcodegen-bin
+          BIN=$(find xcodegen-bin -type f -name xcodegen -perm -u+x | head -n 1)
+          if [ -z "$BIN" ]; then
+            BIN=$(find xcodegen-bin -type f -name xcodegen | head -n 1)
           fi
-        timeout-minutes: 10
+          test -n "$BIN"
+          mkdir -p "$HOME/.local/bin"
+          cp "$BIN" "$HOME/.local/bin/xcodegen"
+          chmod +x "$HOME/.local/bin/xcodegen"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/xcodegen" --version
 
       - name: Generate Xcode project
         run: xcodegen generate
