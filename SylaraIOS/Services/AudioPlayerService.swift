@@ -457,13 +457,22 @@ final class AudioPlayerService {
             let token = seekToken
             isSeekInFlight = true
             AppLog.log("Seek requested: \(String(format: "%.2f", target))s token=\(token)")
+            // Tolerant, not exact. `toleranceBefore/After: .zero` forces the
+            // decoder to land on the precise sample, which for a FLAC served over
+            // `ipod-library://` often cannot be honoured — the player still moves
+            // its clock to the requested time, but the audio resumes from wherever
+            // it could actually decode. The result is a large constant gap between
+            // the progress bar (and therefore the highlighted lyric) and what is
+            // audible. A small tolerance lets the decoder snap to a real frame;
+            // a quarter of a second is far below what a lyric line can show.
+            let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
             avPlayer?.seek(
                 to: CMTime(seconds: target, preferredTimescale: 600),
-                toleranceBefore: .zero,
-                toleranceAfter: .zero
-            ) { [weak self] _ in
+                toleranceBefore: tolerance,
+                toleranceAfter: tolerance
+            ) { [weak self] finished in
                 Task { @MainActor in
-                    self?.finishSeeking(token: token)
+                    self?.finishSeeking(token: token, completed: finished)
                 }
             }
             // AVPlayer does not always invoke a seek's completion block: a second
@@ -529,7 +538,17 @@ final class AudioPlayerService {
     /// be reporting the position it is leaving. Reading that would drag the lyric
     /// line back to where the sound was before the drag; the flags are cleared and
     /// the periodic observer resyncs on its next tick instead.
-    private func finishSeeking(token: Int, fromWatchdog: Bool = false) {
+    ///
+    /// `completed` is AVPlayer's own answer to "did the seek finish". A `false`
+    /// here means the play head did not actually move, and trusting the clock
+    /// afterwards is what leaves the progress bar describing a position the audio
+    /// never reached. The gap between request and landing is logged either way: it
+    /// is the only evidence available from a user's own log.
+    private func finishSeeking(
+        token: Int,
+        completed: Bool = true,
+        fromWatchdog: Bool = false
+    ) {
         guard token == seekToken else { return }
         seekWatchdog?.cancel()
         seekWatchdog = nil
@@ -551,7 +570,26 @@ final class AudioPlayerService {
             updateNowPlayingElapsed()
             return
         }
-        currentTime = max(0, seconds)
+        let requested = currentTime
+        let landed = max(0, seconds)
+        let drift = landed - requested
+        AppLog.log(
+            "Seek landed at \(String(format: "%.2f", landed))s "
+                + "(requested \(String(format: "%.2f", requested))s, "
+                + "drift \(String(format: "%+.2f", drift))s, "
+                + "completed=\(completed), itemDuration=\(String(format: "%.2f", avPlayer?.currentItem?.duration.seconds ?? -1))s)"
+        )
+        if !completed, abs(drift) > 1 {
+            // The player never moved. Keep the position the user dropped on so the
+            // interface does not jump, and let the next seek or the observer
+            // correct it; retrying automatically would fight the finger.
+            AppLog.log("Seek did not complete; keeping the requested position")
+            syncPlaybackAnchor()
+            updateLyricIndex()
+            updateNowPlayingElapsed()
+            return
+        }
+        currentTime = landed
         syncPlaybackAnchor()
         updateLyricIndex()
         updateNowPlayingElapsed()
@@ -825,10 +863,14 @@ final class AudioPlayerService {
         duration = max(song.duration, 0)
 
         if startAt > 0.25 {
+            // Tolerant for the same reason as `seek(to:)`: an exact seek on a
+            // compressed file the decoder cannot land on precisely leaves the
+            // clock at the requested time while the audio plays from elsewhere.
+            let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
             player.seek(
                 to: CMTime(seconds: startAt, preferredTimescale: 600),
-                toleranceBefore: .zero,
-                toleranceAfter: .zero
+                toleranceBefore: tolerance,
+                toleranceAfter: tolerance
             )
         }
 
@@ -836,8 +878,16 @@ final class AudioPlayerService {
             forInterval: CMTime(seconds: 0.2, preferredTimescale: 600),
             queue: .main
         ) { [weak self] time in
-            Task { @MainActor in
-                self?.handleAVTimeUpdate(time)
+            // The callback hops to the main actor through a `Task`, so it can run
+            // after the player it came from has been torn down and replaced. The
+            // item identity is captured here and re-checked there: without it a
+            // late tick from the previous song wrote its position into the new
+            // one, which moved the progress bar (and the lyrics) somewhere the
+            // current audio had never been.
+            let observedItem = item
+            Task { @MainActor [weak self] in
+                guard let self, self.avPlayer?.currentItem === observedItem else { return }
+                self.handleAVTimeUpdate(time)
             }
         }
 
