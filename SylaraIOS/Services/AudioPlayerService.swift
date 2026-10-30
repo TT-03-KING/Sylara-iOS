@@ -149,13 +149,18 @@ final class AudioPlayerService {
     @ObservationIgnored private var pendingSeekWasPlaying = false
     /// A player rebuild started by a drag is still settling.
     @ObservationIgnored private var isRebuildingForSeek = false
-    /// When the last seek request was accepted, for gesture coalescing.
-    ///
+    /// When the last seek request was accepted, for gesture coalescing.    ///
     /// `systemUptime` rather than `CACurrentMediaTime()`: it is monotonic, comes
     /// from Foundation, and keeps this file free of a QuartzCore import.
     @ObservationIgnored private var lastSeekRequestTime: TimeInterval = 0
     /// Two seek requests closer together than this are one gesture.
     private static let seekCoalesceWindow: TimeInterval = 0.35
+    /// Consecutive ticks that have reported the end of the track.
+    @ObservationIgnored private var nearEndTickCount = 0
+    /// Position to apply once the current item reports `.readyToPlay`.
+    @ObservationIgnored private var pendingStartAt: TimeInterval = 0
+    /// Whether playback should start once that position has been applied.
+    @ObservationIgnored private var pendingAutoplay = false
     /// Last track end that was acted on, so the two end-of-track signals do not
     /// both advance the queue.
     @ObservationIgnored private var lastTrackEndHandled: (songID: UUID, at: Date)?
@@ -499,20 +504,23 @@ final class AudioPlayerService {
         syncPlaybackAnchor()
         switch backend {
         case .avPlayer:
-            // Rebuild the player item at the target instead of seeking in place.
+            // In-place seek, on the item that is already `.readyToPlay`.
             //
-            // In-place seeking on these files is not trustworthy: the clock lands
-            // on the requested time and the completion reports success, but the
-            // audio output stays where it was, so the bar and the lyrics run ahead
-            // of the sound by however far the seek was supposed to jump. A fresh
-            // `AVPlayerItem` that is told its start position before it ever plays
-            // begins decoding there — the same thing that makes starting a song
-            // from the top work.
-            if let url = currentMediaURL, let song = currentSong {
-                rebuildPlayerAndSeek(to: target, url: url, song: song)
-            } else {
-                seekInPlace(to: target)
+            // Rebuilding the item on every drop looked like the robust option, but
+            // a freshly created item is `.unknown` and drops the seek it is given —
+            // the audio restarted at 0 while the clock showed the target. The item
+            // that is already playing can be seeked directly, and that is the only
+            // variant that actually moves the decoder.
+            guard let item = avPlayer?.currentItem, item.status == .readyToPlay else {
+                AppLog.log(
+                    "Seek deferred (item not ready: \(String(describing: avPlayer?.currentItem?.status.rawValue))), "
+                        + "target \(String(format: "%.2f", target))s"
+                )
+                pendingStartAt = target
+                isPreviewingSeek = true
+                return
             }
+            seekInPlace(to: target)
         case .systemPlayer:
             // The system player starts its own transition to the new position
             // asynchronously and the timer keeps reporting the old one for up to
@@ -537,36 +545,11 @@ final class AudioPlayerService {
         updateNowPlaying()
     }
 
-    /// Repositions by loading a new item at `target` and starting it there.
+    /// In-place seek.
     ///
-    /// This is the path used for a normal drag. It costs a short gap in the audio,
-    /// which is acceptable once per drop, and it is the only approach that has
-    /// proven to actually move the sound rather than just the clock on these
-    /// files. The old item is torn down by `prepareAVPlayer`.
-    private func rebuildPlayerAndSeek(to target: TimeInterval, url: URL, song: Song) {
-        let resume = isPlaying || (avPlayer?.rate ?? 0) > 0
-        AppLog.log(
-            "Seek by rebuilding player at \(String(format: "%.2f", target))s "
-                + "(from \(String(format: "%.2f", avPlayer?.currentTime().seconds ?? -1))s, resume=\(resume))"
-        )
-        // Anything still in flight belongs to the player about to be replaced.
-        seekWatchdog?.cancel()
-        seekWatchdog = nil
-        isSeekInFlight = false
-        isPreviewingSeek = false
-        seekToken += 1
-        pendingSeekWasPlaying = resume
-        isRebuildingForSeek = true
-        prepareAVPlayer(url: url, song: song, startAt: target, autoplay: resume)
-        currentTime = target
-        syncPlaybackAnchor()
-        updateNowPlayingElapsed()
-    }
-
-    /// In-place seek, kept for when the loaded URL is unknown.
-    ///
-    /// The previous implementation: pause so the decoder flushes, seek with a small
-    /// tolerance, then resume from whatever the player reports.
+    /// Only ever called for an item that is `.readyToPlay`. Pause first so the
+    /// decoder flushes, seek with a small tolerance, then resume from whatever the
+    /// player reports.
     private func seekInPlace(to target: TimeInterval) {
         isPreviewingSeek = true
         seekToken += 1
@@ -613,6 +596,7 @@ final class AudioPlayerService {
         seekWatchdog = nil
         isSeekInFlight = false
         seekTarget = nil
+        nearEndTickCount = 0
         // Bumping the token invalidates a completion that is still in flight, so
         // it cannot resettle the position of the song that replaced it.
         seekToken += 1
@@ -923,33 +907,14 @@ final class AudioPlayerService {
         positionRevision += 1
 
         if song.source == .imported, let url = song.localURL {
-            // A file in the sandbox is a real file URL, and seeking in one is
-            // reliable, so local imports keep the precise AVPlayer path.
             prepareAVPlayer(url: url, song: song, startAt: currentTime, autoplay: autoplay)
         } else if let id = song.mediaLibraryID,
+                  let item = MediaLibraryService.mediaItem(withPersistentID: id),
+                  let assetURL = item.assetURL {
+            prepareAVPlayer(url: assetURL, song: song, startAt: currentTime, autoplay: autoplay)
+        } else if let id = song.mediaLibraryID,
                   let item = MediaLibraryService.mediaItem(withPersistentID: id) {
-            // Media-library songs go through the system player, always.
-            //
-            // They used to play through `AVPlayer` with the item's `assetURL`,
-            // which for these files is an `ipod-library://` pseudo URL. That path
-            // cannot seek: a seek moves the player's clock to the requested time,
-            // reports `completed == true` with zero drift, and leaves the audio
-            // playing from wherever it was. Rebuilding the player item instead of
-            // seeking in place did not help either. Every symptom reported from
-            // the device — lyrics ahead of the sound, the same drag producing
-            // different audio, a tap landing on an unrelated passage — follows
-            // from that one fact, because the interface trusts a clock the sound
-            // ignores.
-            //
-            // `MPMusicPlayerController` is the player the system's own Music app
-            // uses for exactly these items; it seeks by playback time and has no
-            // `ipod-library` URL handling involved.
-            prepareSystemPlayer(
-                around: song,
-                item: item,
-                startAt: currentTime,
-                autoplay: autoplay
-            )
+            prepareSystemPlayer(around: song, item: item, startAt: currentTime, autoplay: autoplay)
         } else {
             isPlaying = false
             library.errorPresentation = AppErrorPresentation(
@@ -1025,42 +990,64 @@ final class AudioPlayerService {
 
         // Playback must not start until the initial seek has landed.
         //
-        // `AVPlayer.rate` set while a seek is still in flight cancels that seek.
-        // The old code did exactly that: it fired `seek(to: startAt)` and called
-        // `startPlaybackWithFade()` on the very next line, which set `rate`
-        // immediately. The seek was dropped, the audio began at the top of the
-        // file, and every label still said `startAt` — the song sounded like it
-        // was elsewhere while the progress bar and the lyrics described the
-        // position that had been asked for.
-        if startAt > 0.25 {
-            let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
-            let requested = startAt
-            player.seek(
-                to: CMTime(seconds: requested, preferredTimescale: 600),
-                toleranceBefore: tolerance,
-                toleranceAfter: tolerance
-            ) { [weak self] finished in
-                Task { @MainActor in
-                    let landed = item.currentTime().seconds
-                    AppLog.log(
-                        "Start seek landed at \(String(format: "%.2f", landed))s "
-                            + "(requested \(String(format: "%.2f", requested))s, completed=\(finished))"
-                    )
-                    guard autoplay else {
-                        // Paused on purpose: the rebuild is settled as far as this
-                        // controller is concerned, or the next drag would be
-                        // rejected as "already rebuilding".
-                        self?.isRebuildingForSeek = false
-                        return
-                    }
-                    self?.beginPlaybackAfterPrepare()
-                }
-            }
-        } else if autoplay {
-            beginPlaybackAfterPrepare()
-        } else {
+        // Nothing is seeked or played here. The item is still `.unknown` at this
+        // point, and both a seek and a `rate` change issued now are discarded; the
+        // position is applied from `handleAVPlayerItemStatus` once the item reports
+        // `.readyToPlay`.
+        pendingStartAt = startAt
+        pendingAutoplay = autoplay
+        if !autoplay {
             isPlaying = false
-            isRebuildingForSeek = false
+        }
+    }
+
+    /// Applies the requested start position once the item can accept it.
+    ///
+    /// A seek before `.readyToPlay` is dropped, which is why the interface could
+    /// show a position the audio never reached. The seek is therefore issued here,
+    /// and playback starts only after it reports completion — setting `rate` while
+    /// a seek is in flight cancels that seek, which produced the same symptom from
+    /// the other direction.
+    private func applyPendingStartPosition(for item: AVPlayerItem, autoplay: Bool) {
+        let startAt = pendingStartAt
+        let shouldPlay = autoplay || pendingAutoplay
+        guard startAt > 0.25 else {
+            if shouldPlay {
+                beginPlaybackAfterPrepare()
+            } else {
+                isPlaying = false
+                isRebuildingForSeek = false
+            }
+            return
+        }
+
+        let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
+        AppLog.log(
+            "Applying start position \(String(format: "%.2f", startAt))s "
+                + "(item ready, autoplay=\(shouldPlay))"
+        )
+        item.seek(
+            to: CMTime(seconds: startAt, preferredTimescale: 600),
+            toleranceBefore: tolerance,
+            toleranceAfter: tolerance
+        ) { [weak self] finished in
+            Task { @MainActor in
+                let landed = item.currentTime().seconds
+                AppLog.log(
+                    "Start position applied at \(String(format: "%.2f", landed))s "
+                        + "(requested \(String(format: "%.2f", startAt))s, completed=\(finished))"
+                )
+                guard let self else { return }
+                self.currentTime = landed.isFinite ? max(0, landed) : startAt
+                self.syncPlaybackAnchor()
+                self.updateLyricIndex()
+                guard shouldPlay else {
+                    self.isPlaying = false
+                    self.isRebuildingForSeek = false
+                    return
+                }
+                self.beginPlaybackAfterPrepare()
+            }
         }
     }
 
@@ -1228,7 +1215,19 @@ final class AudioPlayerService {
     private func handleAVPlayerItemStatus(_ item: AVPlayerItem, autoplay: Bool) {
         switch item.status {
         case .readyToPlay:
-            AppLog.log("AVPlayerItem ready")
+            AppLog.log(
+                "AVPlayerItem ready (pendingStartAt=\(String(format: "%.2f", pendingStartAt))s, "
+                    + "autoplay=\(autoplay))"
+            )
+            // The initial position can only be applied now.
+            //
+            // `AVPlayerItem` is `.unknown` for a moment after it is created, and a
+            // seek requested before `.readyToPlay` is silently dropped — while the
+            // player's clock still reports the requested time. That is the whole
+            // "progress bar at 2:13, sound at 0:00" failure: the interface showed a
+            // seek that the decoder never performed. Every position change is
+            // issued from here, after the item is ready.
+            applyPendingStartPosition(for: item, autoplay: autoplay)
         case .failed:
             let message = item.error?.localizedDescription ?? "unknown AVPlayer error"
             AppLog.log("AVPlayerItem failed: \(message)")
@@ -1399,8 +1398,20 @@ final class AudioPlayerService {
         }
     }
 
+    /// Advances only after the end has been seen on two consecutive ticks.
+    ///
+    /// One sample was not enough. A seek that only moved the player's clock — the
+    /// failure behind "the bar reached the end while the sound was still at the
+    /// start" — produced exactly one sample at `duration`, and the queue advanced
+    /// on it, skipping the rest of the song. Two consecutive observations cost a
+    /// fifth of a second at a real ending and cannot be produced by a single jump.
     private func checkPlaybackEnd(at time: TimeInterval) {
-        guard duration > 0, time >= duration - 0.22 else { return }
+        guard duration > 0, time >= duration - 0.22 else {
+            nearEndTickCount = 0
+            return
+        }
+        nearEndTickCount += 1
+        guard nearEndTickCount >= 2 else { return }
         handleTrackEnded()
     }
 
