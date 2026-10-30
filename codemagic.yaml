@@ -11,8 +11,14 @@
 #   3. Codemagic detects this file; press "Start new build"
 #   4. Download Sylara-unsigned.ipa from the build's Artifacts tab
 #
-# If the build reports that `mac_mini_m2` is not available on the current plan,
-# delete the `instance_type` line and let Codemagic pick its default.
+# Notes:
+#   * Every `script` runs in its own shell, so anything exported (PATH included)
+#     is gone by the next step. XcodeGen is therefore installed and used inside a
+#     single step instead of being "installed" for later steps.
+#   * Nothing here relies on `sudo`, on a specific unzip layout, or on `pipefail`
+#     (which is a bash-only option and fails outright under a POSIX shell).
+#   * If the build reports that `mac_mini_m2` is unavailable on the plan, delete
+#     the `instance_type` line and let Codemagic pick its default.
 
 workflows:
   ios-unsigned:
@@ -22,28 +28,34 @@ workflows:
     environment:
       xcode: latest
     scripts:
-      - name: Install XcodeGen
-        # Downloaded rather than installed through Homebrew: `brew install` pulls
-        # its own index first and is the slowest, most network-dependent step on a
-        # fresh machine. The released build is a 4 MB universal binary.
-        script: |
-          set -euo pipefail
-          curl -fsSL --retry 3 --retry-delay 2 --max-time 120 \
-            -o /tmp/xcodegen.zip \
-            https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
-          unzip -oq /tmp/xcodegen.zip -d /tmp/xcodegen-bin
-          chmod +x /tmp/xcodegen-bin/xcodegen
-          sudo cp /tmp/xcodegen-bin/xcodegen /usr/local/bin/xcodegen
-          xcodegen --version
-
       - name: Generate Xcode project
-        script: xcodegen generate
+        # Install and use XcodeGen in one shell, because PATH does not survive
+        # between steps. `find` locates the binary wherever the archive put it,
+        # and `set -x` echoes every command so a failure explains itself in the
+        # build log instead of needing a guess.
+        script: |
+          set -eux
+          curl -fL --retry 3 --retry-delay 2 --max-time 180 \
+            -o /tmp/xcodegen.zip \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip"
+          ls -l /tmp/xcodegen.zip
+          rm -rf /tmp/xcodegen-bin
+          mkdir -p /tmp/xcodegen-bin
+          unzip -o /tmp/xcodegen.zip -d /tmp/xcodegen-bin
+          find /tmp/xcodegen-bin -maxdepth 3
+          BIN="$(find /tmp/xcodegen-bin -type f -name xcodegen | head -n 1)"
+          test -n "$BIN"
+          chmod +x "$BIN"
+          "$BIN" --version
+          "$BIN" generate
 
       - name: Build
-        # `pipefail` + `tee` keeps xcodebuild's real exit status while the full
-        # transcript lands in build.log for the artifact.
+        # Output goes to a file rather than through `tee`: a pipe would report
+        # tee's status instead of xcodebuild's, hiding a failed compile. The exit
+        # code is captured explicitly and the tail is printed either way.
         script: |
-          set -o pipefail
+          set -eu
+          set +e
           xcodebuild build \
             -project SylaraIOS.xcodeproj \
             -scheme SylaraIOS \
@@ -51,14 +63,19 @@ workflows:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath ./build \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log
+            CODE_SIGNING_ALLOWED=NO > build.log 2>&1
+          STATUS=$?
+          set -e
+          echo "----- xcodebuild exit: $STATUS -----"
+          grep -nE "error:" build.log || echo "(no error: lines)"
+          tail -n 80 build.log
+          exit $STATUS
 
       - name: Package unsigned IPA
         script: |
-          set -euo pipefail
-          APP=$(find ./build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -type d | head -n 1)
+          set -eux
+          APP="$(find ./build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -n 1)"
           test -n "$APP"
-          echo "Packaging: $APP"
           rm -rf artifact
           mkdir -p artifact/Payload
           cp -R "$APP" artifact/Payload/
