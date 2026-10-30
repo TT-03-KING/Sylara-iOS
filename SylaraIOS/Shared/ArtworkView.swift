@@ -109,8 +109,8 @@ final class ArtworkImageCache {
     ///
     /// Needed by the paths that decode after an `await`, where reading the
     /// `@Model` again would be a fault on a possibly invalidated object.
-    func store(_ image: UIImage, songID: UUID, artworkKey: String, maxSide: CGFloat) {
-        images.setObject(image, forKey: artworkKey(songID: songID, key: artworkKey, maxSide: maxSide))
+    func store(_ image: UIImage, songID: UUID, artworkKey key: String, maxSide: CGFloat) {
+        images.setObject(image, forKey: artworkKey(songID: songID, key: key, maxSide: maxSide))
     }
 
     private func artworkKey(songID: UUID, key: String, maxSide: CGFloat) -> NSString {
