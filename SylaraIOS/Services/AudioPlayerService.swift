@@ -920,12 +920,12 @@ final class AudioPlayerService {
             // Media-library songs play through the system player.
             //
             // Their `assetURL` is an `ipod-library://` pseudo URL, and `AVPlayer`
-            // cannot seek that: it moves its clock to the requested time, reports
-            // success with zero drift, and leaves the decoder where it was. The
-            // system player owns positioning for exactly these items — that is how
-            // the Music app and other library players do it, and it needs no copy
-            // of the audio. `prepareSystemPlayer` verifies the switch landed and
-            // falls back to AVPlayer if it did not.
+            // cannot seek that reliably: it moves its clock to the requested time
+            // and reports success while the decoder stays put. The system player
+            // owns positioning for these items and needs no copy of the audio.
+            // `prepareSystemPlayer` selects the starting item through a queue
+            // descriptor, then verifies the switch and falls back to AVPlayer if it
+            // did not take.
             prepareSystemPlayer(
                 around: song,
                 item: item,
@@ -1150,7 +1150,7 @@ final class AudioPlayerService {
         autoplay: Bool
     ) {
         AppLog.log("Preparing system player: mediaID=\(item.persistentID)")
-        // The system queue is kept: `stop()` drops it, and a `setQueue` issued in
+        // The system queue is kept: `stop()` drops it, and a queue change issued in
         // the same run loop right after a `stop()` is discarded — the player then
         // keeps playing the previous track while `nowPlayingItem` keeps reporting
         // it, so every song change snapped back to the same one.
@@ -1165,21 +1165,26 @@ final class AudioPlayerService {
         }
         let collectionItems = orderedItems.isEmpty ? [item] : orderedItems
         let startTime = max(0, startAt)
-        let desiredIDs = collectionItems.map(\.persistentID)
 
-        if desiredIDs != systemQueueIDs {
-            systemPlayer.setQueue(with: MPMediaItemCollection(items: collectionItems))
-            systemQueueIDs = desiredIDs
+        // A queue *descriptor*, not a bare collection.
+        //
+        // `MPMusicPlayerMediaItemQueueDescriptor` is the documented way to say both
+        // "these are the items" and "play this one first, from this many seconds
+        // in". The previous code built a collection and then assigned
+        // `nowPlayingItem` afterwards; that assignment is not how the starting item
+        // is chosen, so the player kept playing whatever was current while the app
+        // drew the newly selected song's lyrics.
+        let descriptor = MPMusicPlayerMediaItemQueueDescriptor(
+            itemCollection: MPMediaItemCollection(items: collectionItems)
+        )
+        descriptor.startItem = item
+        if startTime > 0.25 {
+            descriptor.setStartTime(startTime, for: item)
         }
-        // `setQueue` leaves the player on the queue's *first* item. Selecting the
-        // requested item explicitly is what makes "play this song" mean that song
-        // rather than whichever one happens to be first.
-        if let targetIndex = desiredIDs.firstIndex(of: item.persistentID),
-           targetIndex != systemPlayer.indexOfNowPlayingItem || systemPlayer.nowPlayingItem == nil {
-            systemPlayer.nowPlayingItem = collectionItems[targetIndex]
-        }
+
+        systemPlayer.setQueue(with: descriptor)
+        systemQueueIDs = collectionItems.map(\.persistentID)
         systemPlayer.prepareToPlay()
-        systemPlayer.currentPlaybackTime = startTime
 
         // The player reports its previous item for a moment after a programmatic
         // change. Ignoring those reports stops `syncSystemNowPlayingItem` from
@@ -1187,9 +1192,9 @@ final class AudioPlayerService {
         systemSwitchGuardUntil = ProcessInfo.processInfo.systemUptime + 2.5
         AppLog.log(
             "System queue set: items=\(collectionItems.count) "
-                + "targetIndex=\(desiredIDs.firstIndex(of: item.persistentID) ?? -1) "
-                + "nowPlaying=\(systemPlayer.nowPlayingItem?.persistentID ?? 0) "
-                + "startAt=\(String(format: "%.2f", startTime))s"
+                + "startItem=\(item.persistentID) "
+                + "startAt=\(String(format: "%.2f", startTime))s "
+                + "nowPlaying=\(systemPlayer.nowPlayingItem?.persistentID ?? 0)"
         )
 
         if autoplay {
