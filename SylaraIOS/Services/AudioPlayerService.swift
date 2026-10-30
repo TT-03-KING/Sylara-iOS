@@ -144,6 +144,15 @@ final class AudioPlayerService {
     /// completion — and the watchdog, if the completion never arrives — uses to
     /// decide whether to resume.
     @ObservationIgnored private var pendingSeekWasPlaying = false
+    /// A player rebuild started by a drag is still settling.
+    @ObservationIgnored private var isRebuildingForSeek = false
+    /// When the last seek request was accepted, for gesture coalescing.
+    ///
+    /// `systemUptime` rather than `CACurrentMediaTime()`: it is monotonic, comes
+    /// from Foundation, and keeps this file free of a QuartzCore import.
+    @ObservationIgnored private var lastSeekRequestTime: TimeInterval = 0
+    /// Two seek requests closer together than this are one gesture.
+    private static let seekCoalesceWindow: TimeInterval = 0.35
     /// Last track end that was acted on, so the two end-of-track signals do not
     /// both advance the queue.
     @ObservationIgnored private var lastTrackEndHandled: (songID: UUID, at: Date)?
@@ -458,6 +467,31 @@ final class AudioPlayerService {
 
     func seek(to time: TimeInterval) {
         let target = min(max(0, time), max(duration, 0))
+        // One seek per gesture.
+        //
+        // Rebuilding the player on a drop changes `isPlaying`, which SwiftUI
+        // observes; the resulting body re-evaluation re-installs the progress bar's
+        // drag gesture, and a finger that is still down delivers a *second*
+        // `onEnded` from the fresh gesture — with a new position, because the bar
+        // may have been laid out again in between. That is why dragging to the same
+        // spot produced different audio each time. Seek requests that arrive while
+        // a rebuild is running, or immediately after one, are the same gesture and
+        // are ignored.
+        let now = ProcessInfo.processInfo.systemUptime
+        if isRebuildingForSeek {
+            AppLog.log(
+                "Seek ignored (rebuild in flight): \(String(format: "%.2f", target))s"
+            )
+            return
+        }
+        if now - lastSeekRequestTime < Self.seekCoalesceWindow {
+            AppLog.log(
+                "Seek ignored (coalesced, \(String(format: "%.3f", now - lastSeekRequestTime))s since last): "
+                    + "\(String(format: "%.2f", target))s"
+            )
+            return
+        }
+        lastSeekRequestTime = now
         currentTime = target
         syncPlaybackAnchor()
         switch backend {
@@ -518,6 +552,7 @@ final class AudioPlayerService {
         isPreviewingSeek = false
         seekToken += 1
         pendingSeekWasPlaying = resume
+        isRebuildingForSeek = true
         prepareAVPlayer(url: url, song: song, startAt: target, autoplay: resume)
         currentTime = target
         syncPlaybackAnchor()
@@ -988,7 +1023,13 @@ final class AudioPlayerService {
                         "Start seek landed at \(String(format: "%.2f", landed))s "
                             + "(requested \(String(format: "%.2f", requested))s, completed=\(finished))"
                     )
-                    guard autoplay else { return }
+                    guard autoplay else {
+                        // Paused on purpose: the rebuild is settled as far as this
+                        // controller is concerned, or the next drag would be
+                        // rejected as "already rebuilding".
+                        self?.isRebuildingForSeek = false
+                        return
+                    }
                     self?.beginPlaybackAfterPrepare()
                 }
             }
@@ -996,11 +1037,13 @@ final class AudioPlayerService {
             beginPlaybackAfterPrepare()
         } else {
             isPlaying = false
+            isRebuildingForSeek = false
         }
     }
 
     /// Activates the session and starts the audio, after any initial seek landed.
     private func beginPlaybackAfterPrepare() {
+        defer { isRebuildingForSeek = false }
         do {
             try activateAudioSession()
             startPlaybackWithFade()

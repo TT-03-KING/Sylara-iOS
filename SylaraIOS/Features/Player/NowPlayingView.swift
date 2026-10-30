@@ -508,17 +508,34 @@ struct NowPlayingView: View {
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
                                 isScrubbing = true
-                                scrubProgress = min(
-                                    1,
-                                    max(0, value.location.x / geometry.size.width)
+                                let width = max(geometry.size.width, 1)
+                                scrubProgress = min(1, max(0, value.location.x / width))
+                                player.previewSeek(
+                                    to: scrubProgress * max(player.duration, 0)
                                 )
-                                player.previewSeek(to: scrubProgress * max(player.duration, 0))
                             }
-                            .onEnded { _ in
-                                player.seek(to: scrubProgress * max(player.duration, 0))
+                            .onEnded { value in
+                                // The drop position comes from the gesture's final
+                                // value rather than from the last `onChanged`, and
+                                // every input to the calculation is logged: the
+                                // reported "same spot, different audio" can only be
+                                // explained by one of these numbers changing.
+                                let width = max(geometry.size.width, 1)
+                                let ratio = min(1, max(0, value.location.x / width))
+                                let target = ratio * max(player.duration, 0)
+                                AppLog.log(
+                                    "Scrub end: x=\(Int(value.location.x)) "
+                                        + "w=\(Int(geometry.size.width)) "
+                                        + "ratio=\(String(format: "%.4f", ratio)) "
+                                        + "duration=\(String(format: "%.2f", player.duration)) "
+                                        + "target=\(String(format: "%.2f", target))"
+                                )
+                                scrubProgress = ratio
+                                player.seek(to: target)
                                 isScrubbing = false
                             }
-                    )                    .frame(maxHeight: .infinity, alignment: .center)
+                    )
+                    .frame(maxHeight: .infinity, alignment: .center)
             }
             .frame(height: Self.scrubSlotHeight)
 
