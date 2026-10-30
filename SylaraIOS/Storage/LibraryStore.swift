@@ -1203,44 +1203,15 @@ final class LibraryStore {
 
     /// Records that the song has been listened to without writing on every
     /// playback tick.
+    ///
+    /// `lastPosition` is written as zero here as well. Playback never resumes from
+    /// it — a stored position that had drifted from the player's own clock used to
+    /// make songs open part-way through — so the field is kept clear rather than
+    /// left holding a value nothing reads.
     func markPlayed(_ song: Song) {
         song.lastPlayedAt = Date()
-        // The resume position is owned by `recordPlaybackPosition`: it survives a
-        // pause, and it is cleared when the song finishes. Resetting it here
-        // meant every pause threw the position away.
+        song.lastPosition = 0
         try? save()
-    }
-
-    /// Where playback of this song should resume.
-    ///
-    /// Writing on every player tick would touch the store five times a second, so
-    /// the caller only records the position when something meaningfully changed —
-    /// a pause, a song switch, the app leaving the foreground.
-    func recordPlaybackPosition(for song: Song, position: TimeInterval, duration: TimeInterval) {
-        let total = duration > 0 ? duration : song.duration
-        let resumePosition = Self.resumePosition(
-            position: position,
-            duration: total,
-            recorded: song.lastPosition
-        )
-        guard abs(resumePosition - song.lastPosition) > 0.1 else { return }
-        song.lastPosition = resumePosition
-        try? save()
-    }
-
-    /// A saved position only counts as resumable while it is inside the track.
-    ///
-    /// Positions near the very start are noise, and positions near the end mean
-    /// the song is better off starting again than opening in its final seconds.
-    static func resumePosition(
-        position: TimeInterval,
-        duration: TimeInterval,
-        recorded: TimeInterval
-    ) -> TimeInterval {
-        guard position.isFinite, position > 5 else { return 0 }
-        if duration > 0, position >= duration - 8 { return 0 }
-        if recorded.isFinite, abs(recorded - position) < 0.1 { return recorded }
-        return position
     }
 
     func exportFavorites() throws -> Data {

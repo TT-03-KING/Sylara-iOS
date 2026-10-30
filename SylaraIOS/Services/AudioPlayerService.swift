@@ -277,7 +277,6 @@ final class AudioPlayerService {
         if recordPlayed {
             markCurrentSongPlayed()
         }
-        persistPlaybackPosition()
         updateNowPlaying()
     }
 
@@ -667,9 +666,6 @@ final class AudioPlayerService {
 
     func persistCurrentState() {
         markCurrentSongPlayed()
-        // Leaving the foreground is the last chance to remember where the user
-        // was: an iOS app that is killed in the background never gets another.
-        persistPlaybackPosition()
         if let song = currentSong {
             UserDefaults.standard.set(song.id.uuidString, forKey: SettingKey.lastSongID.rawValue)
         }
@@ -740,11 +736,16 @@ final class AudioPlayerService {
         }
         lyricsOffset = storedLyricsOffset(for: song.id)
         duration = max(song.duration, 0)
-        // Resuming a song picks up where it was left off. A fresh track, a
-        // repeat-one restart and a queue advance all pass `startAt == 0` and have
-        // already cleared the stored position by then.
-        let resumeAt = startAt > 0.25 ? startAt : resumablePosition(for: song)
-        currentTime = min(max(0, resumeAt), max(duration - 0.1, 0))
+        // Always the position the caller asked for. An earlier version resumed
+        // from the song's stored `lastPosition` here, and that was a mistake: a
+        // stale or wrong stored value made the song open tens of seconds in, while
+        // the player's own clock could disagree with it — the lyrics then followed
+        // the stored number and the audio played somewhere else entirely. Starting
+        // where the caller says is the only predictable behaviour.
+        currentTime = min(max(0, startAt), max(duration - 0.1, 0))
+        AppLog.log(
+            "Playback starts at \(String(format: "%.2f", currentTime))s of \(String(format: "%.2f", duration))s"
+        )
         syncPlaybackAnchor()
         // Lyrics of the previous song would otherwise be matched against this
         // song's position until the new document loads.
@@ -775,6 +776,11 @@ final class AudioPlayerService {
                 message: "歌曲文件不可用，可能已移动、被删除或受系统版权保护。"
             )
         }
+
+        // Nothing resumes from a stored position any more, so the field is zeroed
+        // as the song starts. It used to hold a stale value that playback then
+        // trusted, which is what made a song open part-way through.
+        clearStoredPosition(for: song)
 
         UserDefaults.standard.set(song.id.uuidString, forKey: SettingKey.lastSongID.rawValue)
         library.verifyTagsForPlayingSong(song)
@@ -1119,9 +1125,8 @@ final class AudioPlayerService {
               currentIndex != index else {
             return
         }
-        // The song the system moved away from is saved before the switch, so a
-        // long track left halfway is resumed where it was.
-        persistPlaybackPosition()
+        // The song the system moved away from is no longer resumed from a stored
+        // position, so nothing is saved here; the new song simply starts at zero.
         currentIndex = index
         currentSong = queue[index]
         duration = max(queue[index].duration, 0)
@@ -1345,7 +1350,21 @@ final class AudioPlayerService {
         // audio after every drag.
         let nextIndex = lyricsDocument.stableLineIndex(at: currentTime)
         guard nextIndex != currentLyricIndex else { return }
+        let previous = currentLyricIndex
         currentLyricIndex = nextIndex
+        // Logged on every line change: it is a few dozen lines per song, and it is
+        // the only way to tell from an exported log whether the highlight followed
+        // the audio or the list failed to follow the highlight.
+        let text = nextIndex.flatMap { index -> String? in
+            lyricsDocument.lines.indices.contains(index)
+                ? String(lyricsDocument.lines[index].text.prefix(24))
+                : nil
+        } ?? "-"
+        let previousText = previous.map { "\($0)" } ?? "nil"
+        let nextText = nextIndex.map { "\($0)" } ?? "nil"
+        AppLog.log(
+            "Lyric \(previousText)→\(nextText) at \(String(format: "%.2f", currentTime))s [\(text)]"
+        )
         updateNowPlaying()
     }
 
@@ -1455,27 +1474,16 @@ final class AudioPlayerService {
         library.markPlayed(song)
     }
 
-    /// Stores where the current song was left, and remembers it in the library
-    /// database so the next launch can resume it.
+    /// Clears this song's stored resume position.
     ///
-    /// Only called on the transitions that matter — pause, song switch, leaving
-    /// the foreground — so the store is not written on every player tick.
-    func persistPlaybackPosition() {
-        guard let song = currentSong, duration > 0 else { return }
-        library.recordPlaybackPosition(
-            for: song,
-            position: currentTime,
-            duration: duration
-        )
-    }
-
-    /// A saved position that is still valid for starting this song.
-    private func resumablePosition(for song: Song) -> TimeInterval {
-        let recorded = song.lastPosition
-        guard recorded.isFinite, recorded > 5 else { return 0 }
-        let total = duration > 0 ? duration : song.duration
-        if total > 0, recorded >= total - 8 { return 0 }
-        return recorded
+    /// The library still records `lastPosition` (it is part of the persisted
+    /// model), but playback no longer resumes from it: a stored position that had
+    /// drifted from the player's real clock was what made songs open part-way
+    /// through. Nothing reads it, so it is actively zeroed on a song switch and on
+    /// completion to keep the database honest.
+    private func clearStoredPosition(for song: Song) {
+        guard song.lastPosition != 0 else { return }
+        song.lastPosition = 0
     }
 
     /// Playback rate published to the lock screen: zero while paused, so the
