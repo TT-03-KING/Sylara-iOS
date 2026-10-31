@@ -300,7 +300,11 @@ struct NowPlayingView: View {
         .padding(.top, Self.compactHeaderTotalHeight)
     }
 
-    private static let compactHeaderTopPadding: CGFloat = Sp.l
+    /// Slightly below the bare safe-area inset. With a short Chinese title the
+    /// compact row has less text to fill it, so sitting flush under the status
+    /// bar made the whole row read as cramped and oversized. The lyric panel is
+    /// inset by `compactHeaderTotalHeight`, so it follows this value.
+    private static let compactHeaderTopPadding: CGFloat = Sp.xxl
 
     /// Height of the compact header's own row: the artwork and its two lines.
     static let compactHeaderRowHeight: CGFloat = 54

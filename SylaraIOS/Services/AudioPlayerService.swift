@@ -114,6 +114,21 @@ final class AudioPlayerService {
     /// jump — which has to land instantly — from a normal playback advance, which
     /// animates.
     private(set) var isPreviewingSeek = false
+    /// True from the first change event of a progress-bar drag until the drop is
+    /// committed or abandoned.
+    ///
+    /// While the finger is down the audio keeps playing under the preview, so the
+    /// periodic observer reports a position several seconds away from the one on
+    /// screen. That is the gesture working as intended, not a preview that
+    /// outlived its touch-up, and it must not be "healed" back to the audio
+    /// position: doing so made the bar jump between the drop point and the
+    /// playing position for as long as the finger stayed down.
+    @ObservationIgnored private var isScrubGestureActive = false
+    /// When `previewSeek` last ran, so a gesture whose touch-up never arrives can
+    /// still be expired.
+    @ObservationIgnored private var lastPreviewActivity: TimeInterval = 0
+    /// A preview that has not moved for this long is treated as abandoned.
+    private static let scrubGestureIdleLimit: TimeInterval = 20
     /// True while the player is waiting for its buffer instead of producing
     /// sound. Kept apart from `isPlaying` so the interface can say "缓冲中"
     /// rather than claiming a paused song is playing.
@@ -418,6 +433,8 @@ final class AudioPlayerService {
     /// not the audio's.
     func previewSeek(to time: TimeInterval) {
         isPreviewingSeek = true
+        isScrubGestureActive = true
+        lastPreviewActivity = ProcessInfo.processInfo.systemUptime
         currentTime = min(max(0, time), max(duration, 0))
         syncPlaybackAnchor()
         updateLyricIndex()
@@ -434,6 +451,7 @@ final class AudioPlayerService {
     /// while the audio kept playing: the lyrics were permanently out of step until
     /// the song changed. This is the recovery path for exactly that.
     func cancelSeekPreview() {
+        isScrubGestureActive = false
         guard isPreviewingSeek, !isSeekInFlight, seekTarget == nil else { return }
         AppLog.log("Seek preview abandoned at \(String(format: "%.2f", currentTime))s, resyncing")
         isPreviewingSeek = false
@@ -481,6 +499,9 @@ final class AudioPlayerService {
 
     func seek(to time: TimeInterval) {
         let target = min(max(0, time), max(duration, 0))
+        // The drop ends the gesture even when the request below is coalesced or
+        // deferred; the position is settled by the seek or its watchdog.
+        isScrubGestureActive = false
         // One seek per gesture.
         //
         // Rebuilding the player on a drop changes `isPlaying`, which SwiftUI
@@ -598,6 +619,7 @@ final class AudioPlayerService {
     /// Called whenever the current position stops meaning anything — a song
     /// change, a repeat-one restart, the app coming back to the foreground.
     private func resetSeekState() {
+        isScrubGestureActive = false
         seekWatchdog?.cancel()
         seekWatchdog = nil
         isSeekInFlight = false
@@ -1412,15 +1434,27 @@ final class AudioPlayerService {
     ///
     /// While scrubbing, `currentTime` is the finger's position and the audio keeps
     /// playing underneath, so the reported position and the previewed one drift
-    /// apart — by design, and only until the finger lifts. Once they differ by
-    /// several seconds with no seek in flight and no system-player target, no
-    /// gesture can explain it any more: the preview is stale and the audio
-    /// position wins. This keeps a lost touch-up from leaving the lyrics frozen
-    /// for the rest of the song.
+    /// apart — by design, and only until the finger lifts. An active gesture is
+    /// therefore left alone. Once a gesture has stopped reporting changes for long
+    /// enough that no touch-up can still be waiting, the preview is stale and the
+    /// audio position wins. This keeps a lost touch-up from leaving the lyrics
+    /// frozen for the rest of the song.
     private func healStuckPreviewIfNeeded(reported: TimeInterval) {
         guard isPreviewingSeek, !isSeekInFlight, seekTarget == nil else { return }
         guard reported.isFinite else { return }
         guard abs(reported - currentTime) > 3 else { return }
+        if isScrubGestureActive {
+            // The finger is (still) on the bar, so this drift is the preview
+            // itself. Only a gesture that has stopped reporting changes for far
+            // longer than any real hold is treated as one whose touch-up was
+            // lost, so a dropped gesture still recovers eventually.
+            let idle = ProcessInfo.processInfo.systemUptime - lastPreviewActivity
+            guard idle > Self.scrubGestureIdleLimit else { return }
+            AppLog.log(
+                "Scrub gesture expired after \(String(format: "%.1f", idle))s without movement"
+            )
+            isScrubGestureActive = false
+        }
         AppLog.log(
             "Stuck seek preview cleared: preview=\(String(format: "%.2f", currentTime)) audio=\(String(format: "%.2f", reported))"
         )
