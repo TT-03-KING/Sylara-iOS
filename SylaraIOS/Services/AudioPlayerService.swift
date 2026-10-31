@@ -432,8 +432,15 @@ final class AudioPlayerService {
     /// The progress bar is being dragged: the position on screen is the finger's,
     /// not the audio's.
     func previewSeek(to time: TimeInterval) {
-        isPreviewingSeek = true
-        isScrubGestureActive = true
+        // Written only on the transition: the scrubber reports up to 30 times a
+        // second, and every assignment to an observed property makes SwiftUI
+        // re-evaluate the player even though the value has not changed.
+        if !isPreviewingSeek {
+            isPreviewingSeek = true
+        }
+        if !isScrubGestureActive {
+            isScrubGestureActive = true
+        }
         lastPreviewActivity = ProcessInfo.processInfo.systemUptime
         currentTime = min(max(0, time), max(duration, 0))
         syncPlaybackAnchor()
@@ -1779,7 +1786,12 @@ final class AudioPlayerService {
         AppLog.log(
             "Lyric \(previousText)→\(nextText) at \(String(format: "%.2f", currentTime))s [\(text)]"
         )
-        updateNowPlaying()
+        // The lock-screen / Now Playing info is not visible while a finger is on
+        // the bar, so publishing it on every preview tick only adds work to the
+        // main thread mid-gesture. `seek` updates it once the drop is settled.
+        if !isScrubGestureActive {
+            updateNowPlaying()
+        }
     }
 
     private func syncPlaybackAnchor(at date: Date = Date()) {

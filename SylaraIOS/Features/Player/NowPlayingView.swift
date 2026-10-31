@@ -466,18 +466,9 @@ struct NowPlayingView: View {
         }
     }
 
-    /// Thickness of the progress track.
-    ///
-    /// One thickness at all times: growing the bar on touch-down slid the time
-    /// readout below it down and made the whole group jump while scrubbing.
-    private static let trackHeight: CGFloat = 12
-
-    /// The bar's slot in the layout. The bar is centred in it.
-    ///
-    /// The drag gesture is attached to the bar itself, not to this slot: a touch
-    /// in the empty space around the bar used to start a scrub and jump the
-    /// position, which reads as the control moving under the finger. The bar is
-    /// full width, so at its own thickness it is still an easy target.
+    /// The progress bar's slot in the layout. The bar itself is drawn and
+    /// tracked by `ProgressScrubber`, which keeps the 12 pt track centred here
+    /// and owns the touch handling.
     private static let scrubSlotHeight: CGFloat = 24
 
     /// Size of the elapsed / remaining readout. Steady at the larger size instead
@@ -488,59 +479,34 @@ struct NowPlayingView: View {
         // Tight spacing between the bar and the readout: Apple Music keeps these
         // two lines almost touching, and a wide gap reads as a broken group.
         VStack(spacing: 2) {
-            GeometryReader { geometry in
-                let progress = isScrubbing ? scrubProgress : player.progress
-                Capsule()
-                    .fill(settings.playerTextColor.opacity(0.24))
-                    .frame(height: Self.trackHeight)
-                    .overlay {
-                        // Measured against the bar being filled, not against the
-                        // panel: while the fill had its own idea of the width it
-                        // could be wider than the track and show past the track's
-                        // rounded left end.
-                        GeometryReader { track in
-                            Capsule()
-                                .fill(settings.playerTextColor.opacity(0.92))
-                                .frame(width: max(0, track.size.width * progress))
-                        }
-                    }
-                    // Nothing the fill does can leave the bar's rounded shape.
-                    .clipShape(Capsule())
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                isScrubbing = true
-                                let width = max(geometry.size.width, 1)
-                                scrubProgress = min(1, max(0, value.location.x / width))
-                                player.previewSeek(
-                                    to: scrubProgress * max(player.duration, 0)
-                                )
-                            }
-                            .onEnded { value in
-                                // The drop position comes from the gesture's final
-                                // value rather than from the last `onChanged`, and
-                                // every input to the calculation is logged: the
-                                // reported "same spot, different audio" can only be
-                                // explained by one of these numbers changing.
-                                let width = max(geometry.size.width, 1)
-                                let ratio = min(1, max(0, value.location.x / width))
-                                let target = ratio * max(player.duration, 0)
-                                AppLog.log(
-                                    "Scrub end: x=\(Int(value.location.x)) "
-                                        + "w=\(Int(geometry.size.width)) "
-                                        + "ratio=\(String(format: "%.4f", ratio)) "
-                                        + "duration=\(String(format: "%.2f", player.duration)) "
-                                        + "target=\(String(format: "%.2f", target))"
-                                )
-                                scrubProgress = ratio
-                                player.seek(to: target)
-                                isScrubbing = false
-                            }
+            ProgressScrubber(
+                progress: isScrubbing ? scrubProgress : player.progress,
+                trackColor: settings.playerTextColor.opacity(0.24),
+                fillColor: settings.playerTextColor.opacity(0.92),
+                onScrubBegan: {
+                    isScrubbing = true
+                },
+                onPreview: { ratio in
+                    scrubProgress = ratio
+                    player.previewSeek(to: ratio * max(player.duration, 0))
+                },
+                onCommit: { ratio in
+                    let target = ratio * max(player.duration, 0)
+                    AppLog.log(
+                        "Scrub end: ratio=\(String(format: "%.4f", ratio)) "
+                            + "duration=\(String(format: "%.2f", player.duration)) "
+                            + "target=\(String(format: "%.2f", target))"
                     )
-                    .frame(maxHeight: .infinity, alignment: .center)
-            }
+                    scrubProgress = ratio
+                    player.seek(to: target)
+                    isScrubbing = false
+                },
+                onCancel: {
+                    player.cancelSeekPreview()
+                    isScrubbing = false
+                }
+            )
+            .frame(maxWidth: .infinity)
             .frame(height: Self.scrubSlotHeight)
 
             HStack {
