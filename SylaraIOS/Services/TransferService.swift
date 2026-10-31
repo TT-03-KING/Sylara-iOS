@@ -19,6 +19,9 @@ struct PortableTrack: Codable, Hashable {
 struct PortablePlaylist: Codable, Hashable {
     var name: String
     var tracks: [PortableTrack]
+    /// The song the user picked as the cover, if any. Optional so files
+    /// exported before this field existed still decode.
+    var coverTrack: PortableTrack? = nil
 }
 
 struct LibraryTransferEnvelope: Codable {

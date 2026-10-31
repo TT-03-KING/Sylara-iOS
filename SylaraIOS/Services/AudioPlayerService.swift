@@ -66,14 +66,6 @@ final class AudioPlayerService {
     @ObservationIgnored private let lyricsService: LyricsService
     @ObservationIgnored private let nowPlayingService = NowPlayingService()
     @ObservationIgnored private var avPlayer: AVPlayer?
-    /// URL of the item currently loaded, so a seek can rebuild the player.
-    ///
-    /// Seeking in place on a compressed file served over `ipod-library://` does
-    /// not reliably move the audio: the player's clock jumps to the requested time
-    /// and reports `completed == true`, while the decoder keeps outputting from
-    /// where it was. Re-creating the item and starting it at the target is the
-    /// reliable way to reposition, and it needs the URL kept from load time.
-    @ObservationIgnored private var currentMediaURL: URL?
     @ObservationIgnored private let systemPlayer = MPMusicPlayerController.applicationQueuePlayer
     /// The persistent ids last handed to `setQueue(with:)`, in order.
     ///
@@ -878,6 +870,50 @@ final class AudioPlayerService {
         }
     }
 
+    /// Drops all playback state after the library has been erased. The player
+    /// holds strong references to Song rows, so this must run before the rows
+    /// are deleted, otherwise the interface can briefly keep showing a song that
+    /// no longer exists.
+    func resetAfterDataClear() {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepTimerEndDate = nil
+        teardownCurrentBackend()
+        // Invalidates any in-flight seek and its watchdog, so a late callback
+        // cannot republish a position or resume a song that no longer exists.
+        isPreviewingSeek = false
+        pendingSeekWasPlaying = false
+        resetSeekState()
+        pendingStartAt = 0
+        pendingAutoplay = false
+        isRebuildingForSeek = false
+        systemSeekStartedAt = 0
+        lastPreviewActivity = 0
+        playbackAnchorDate = nil
+        wasPlayingBeforeInterruption = false
+        currentSong = nil
+        queue = []
+        sourceQueue = []
+        queueTitle = "播放列表"
+        currentIndex = nil
+        currentTime = 0
+        duration = 0
+        isPlaying = false
+        isBuffering = false
+        pendingNext = nil
+        pendingPrevious = nil
+        lastTrackEndHandled = nil
+        cachedSystemLyrics = nil
+        lyricsDocument = .empty
+        lyricsState = .unavailable
+        currentLyricIndex = nil
+        lyricsOffset = 0
+        rate = 1
+        positionRevision += 1
+        queueRevision += 1
+        nowPlayingService.clear()
+    }
+
     func preciseCurrentTime(at date: Date = Date()) -> TimeInterval {
         // While previewing, the position on screen is the one being dragged to,
         // not the one the sound is at.
@@ -1036,7 +1072,6 @@ final class AudioPlayerService {
         player.actionAtItemEnd = .pause
         avPlayer = player
         backend = .avPlayer
-        currentMediaURL = url
         duration = max(song.duration, 0)
 
         timeObserver = player.addPeriodicTimeObserver(

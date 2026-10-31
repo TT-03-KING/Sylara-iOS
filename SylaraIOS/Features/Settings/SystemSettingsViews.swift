@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings backup, logs and the system-library sync.
+/// Collection and settings backup, logs, the system-library sync, and reset.
 ///
 /// Import/export used to sit in one section of the main list with three identical
 /// look-alike buttons and no explanation of what each file was. Grouped by what
@@ -10,16 +10,39 @@ struct DataBackupView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
+    @Environment(LyricsService.self) private var lyricsService
 
     @State private var transferDocument: TransferDocument?
     @State private var showsExporter = false
     @State private var exportFilename = "Sylara-Settings"
     @State private var exportContentType: UTType = .json
-    @State private var showsImporter = false
+    @State private var showsSettingsImporter = false
+    @State private var showsCollectionsImporter = false
     @State private var transferError: String?
+    @State private var showsClearConfirmation = false
+    @State private var isClearing = false
 
     var body: some View {
         Form {
+            Section {
+                Button {
+                    exportCollections()
+                } label: {
+                    Label("导出所有歌单与喜爱", systemImage: "square.and.arrow.up")
+                }
+
+                Button {
+                    showsCollectionsImporter = true
+                } label: {
+                    Label("导入所有歌单与喜爱", systemImage: "square.and.arrow.down")
+                }
+            } header: {
+                Text("歌单与喜爱")
+            } footer: {
+                Text("一个文件包含全部歌单和喜爱的歌曲。导入时按歌曲信息匹配当前资料库，找不到的歌曲会跳过；同名歌单会合并，不会覆盖。")
+                    .font(Ty.caption)
+            }
+
             Section("设置备份") {
                 Button {
                     exportSettings()
@@ -28,7 +51,7 @@ struct DataBackupView: View {
                 }
 
                 Button {
-                    showsImporter = true
+                    showsSettingsImporter = true
                 } label: {
                     Label("导入设置", systemImage: "square.and.arrow.down")
                 }
@@ -62,6 +85,24 @@ struct DataBackupView: View {
                     .font(Ty.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Section {
+                Button(role: .destructive) {
+                    showsClearConfirmation = true
+                } label: {
+                    if isClearing {
+                        Label("正在清除…", systemImage: "trash")
+                    } else {
+                        Label("清除所有数据", systemImage: "trash")
+                    }
+                }
+                .disabled(isClearing)
+            } header: {
+                Text("重置")
+            } footer: {
+                Text("删除全部歌曲、导入的音频、歌单、喜爱、播放状态、歌词、封面缓存和设置。系统音乐库中的原文件不会被删除。")
+                    .font(Ty.caption)
+            }
         }
         .navigationTitle("数据与备份")
         .navigationBarTitleDisplayMode(.inline)
@@ -76,16 +117,35 @@ struct DataBackupView: View {
             }
         }
         .fileImporter(
-            isPresented: $showsImporter,
+            isPresented: $showsSettingsImporter,
             allowedContentTypes: [.json],
             allowsMultipleSelection: false
         ) { result in
             importSettings(result)
         }
+        .fileImporter(
+            isPresented: $showsCollectionsImporter,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            importCollections(result)
+        }
         .alert("导入导出失败", isPresented: errorBinding) {
             Button("知道了", role: .cancel) {}
         } message: {
             Text(transferError ?? "未知错误")
+        }
+        .confirmationDialog(
+            "清除所有数据？",
+            isPresented: $showsClearConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("清除所有数据", role: .destructive) {
+                Task { await clearAllData() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会删除所有歌曲、导入的音频、歌单、喜爱、播放状态、歌词、封面缓存和设置。此操作不可撤销，建议先导出所有歌单与喜爱。系统音乐库中的原文件不会被删除。")
         }
     }
 
@@ -100,6 +160,19 @@ struct DataBackupView: View {
         do {
             transferDocument = TransferDocument(data: try library.exportSettings(settings))
             exportFilename = "Sylara-Settings"
+            exportContentType = .json
+            showsExporter = true
+        } catch {
+            transferError = error.localizedDescription
+        }
+    }
+
+    private func exportCollections() {
+        do {
+            transferDocument = TransferDocument(
+                data: try library.exportLibraryCollections()
+            )
+            exportFilename = "Sylara-Collections"
             exportContentType = .json
             showsExporter = true
         } catch {
@@ -133,6 +206,54 @@ struct DataBackupView: View {
         } catch {
             transferError = error.localizedDescription
         }
+    }
+
+    private func importCollections(_ result: Result<[URL], Error>) {
+        guard case let .success(urls) = result, let url = urls.first else { return }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        do {
+            library.importLibraryCollections(from: try Data(contentsOf: url))
+        } catch {
+            transferError = error.localizedDescription
+        }
+    }
+
+    /// Returns the app to a fresh-install state without deleting any system
+    /// music: the player lets go of its songs first, the library drops its rows
+    /// and imported copies, then the sandbox caches and defaults are cleared.
+    @MainActor
+    private func clearAllData() async {
+        isClearing = true
+        defer { isClearing = false }
+
+        player.resetAfterDataClear()
+        library.clearAllLibraryContent()
+        lyricsService.invalidate()
+        ArtworkImageCache.shared.removeAll()
+        await AnimatedArtworkService.shared.clearCache()
+        AppLog.clearAll()
+
+        if let bundleID = Bundle.main.bundleIdentifier {
+            UserDefaults.standard.removePersistentDomain(forName: bundleID)
+        }
+        settings.resetToDefaults()
+        player.playbackMode = settings.defaultPlaybackMode
+        player.repeatMode = .off
+
+        // Everything under Sylara/ is app-owned: imported audio, lyrics, logs and
+        // generated cover videos. Recreating it leaves the same empty layout as a
+        // first launch.
+        try? FileManager.default.removeItem(at: AppDirectories.applicationSupport)
+        try? AppDirectories.prepare()
+
+        library.clearNotices()
+        library.notify("已清除所有数据，建议重新打开 App")
     }
 }
 

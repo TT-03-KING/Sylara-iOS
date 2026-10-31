@@ -79,6 +79,26 @@ actor AnimatedArtworkService {
         return url
     }
 
+    /// Cancels in-flight generations and deletes every rendered video. Waiting for
+    /// the cancelled tasks matters: a detached encoder checks cancellation in its
+    /// frame loop, but it must be allowed to unwind before the directory is
+    /// removed or it could recreate the files just after the clear.
+    func clearCache() async {
+        let tasks = Array(generationTasks.values)
+        for task in tasks {
+            task.cancel()
+        }
+        for task in tasks {
+            _ = await task.value
+        }
+        generationTasks.removeAll()
+        generatedURLs.removeAll()
+
+        let directory = AppDirectories.animatedArtworkDirectory
+        try? FileManager.default.removeItem(at: directory)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
     private nonisolated static func generateVideo(
         from image: CGImage,
         destination: URL,

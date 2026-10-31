@@ -773,6 +773,24 @@ final class LibraryStore {
     }
 
     func addSongs(_ songs: [Song], to playlist: Playlist) {
+        let inserted = insertSongs(songs, into: playlist)
+        do {
+            try save()
+            notify(
+                inserted > 0
+                    ? "已加入 \(inserted) 首歌曲"
+                    : "这些歌曲已经在歌单中"
+            )
+        } catch {
+            present(error, title: "加入歌单失败")
+        }
+    }
+
+    /// Inserts the songs that are not already in the playlist and leaves saving
+    /// to the caller. Batch imports can then add many playlists without a save
+    /// and a toast for every one of them.
+    @discardableResult
+    private func insertSongs(_ songs: [Song], into playlist: Playlist) -> Int {
         var existingIDs = Set(playlist.items.compactMap { $0.song?.id })
         var nextPosition = (playlist.items.map(\.position).max() ?? -1) + 1
         var inserted = 0
@@ -794,16 +812,7 @@ final class LibraryStore {
         }
 
         playlist.updatedAt = Date()
-        do {
-            try save()
-            notify(
-                inserted > 0
-                    ? "已加入 \(inserted) 首歌曲"
-                    : "这些歌曲已经在歌单中"
-            )
-        } catch {
-            present(error, title: "加入歌单失败")
-        }
+        return inserted
     }
 
     func syncSystemMediaLibrary() async {
@@ -1190,6 +1199,21 @@ final class LibraryStore {
         )
     }
 
+    /// Removes every song, favorite and playlist. Imported audio files go with
+    /// their songs; media-library rows only drop Sylara's reference, exactly as
+    /// the per-song delete does. The caller resets the player before calling this
+    /// so nothing keeps a deleted Song on screen.
+    func clearAllLibraryContent() {
+        let songs = (try? fetchSongs()) ?? []
+        deleteSongs(songs)
+        let playlists = (try? fetchPlaylists()) ?? []
+        for playlist in playlists {
+            context.delete(playlist)
+        }
+        try? save()
+        sortRevision += 1
+    }
+
     /// Playback progress is intentionally not stored anymore: every playback
     /// starts from the beginning of the song.
     func updatePlaybackState(for song: Song, completed: Bool = false) {
@@ -1228,12 +1252,7 @@ final class LibraryStore {
     }
 
     func exportPlaylists() throws -> Data {
-        let playlists = try fetchPlaylists().map { playlist in
-            PortablePlaylist(
-                name: playlist.name,
-                tracks: playlist.orderedSongs.map(PortableTrack.init)
-            )
-        }
+        let playlists = try fetchPlaylists().map { portablePlaylist(from: $0) }
         let envelope = LibraryTransferEnvelope(
             formatVersion: 1,
             exportedAt: Date(),
@@ -1248,14 +1267,36 @@ final class LibraryStore {
             formatVersion: 1,
             exportedAt: Date(),
             favorites: nil,
-            playlists: [
-                PortablePlaylist(
-                    name: playlist.name,
-                    tracks: playlist.orderedSongs.map(PortableTrack.init)
-                )
-            ]
+            playlists: [portablePlaylist(from: playlist)]
         )
         return try TransferService.encode(envelope)
+    }
+
+    /// Exports every favorite and playlist in one file. Audio is not included:
+    /// the transfer format identifies songs by title, artist, album and duration,
+    /// so a fresh install can match them against its own imported files.
+    func exportLibraryCollections() throws -> Data {
+        let favorites = try fetchSongs()
+            .filter(\.isFavorite)
+            .map(PortableTrack.init)
+        let playlists = try fetchPlaylists().map { portablePlaylist(from: $0) }
+        let envelope = LibraryTransferEnvelope(
+            formatVersion: 1,
+            exportedAt: Date(),
+            favorites: favorites,
+            playlists: playlists
+        )
+        return try TransferService.encode(envelope)
+    }
+
+    private func portablePlaylist(from playlist: Playlist) -> PortablePlaylist {
+        let songs = playlist.orderedSongs
+        return PortablePlaylist(
+            name: playlist.name,
+            tracks: songs.map(PortableTrack.init),
+            coverTrack: songs.first { $0.id == playlist.coverSongID }
+                .map(PortableTrack.init)
+        )
     }
 
     @discardableResult
@@ -1278,28 +1319,10 @@ final class LibraryStore {
         do {
             let envelope = try TransferService.decode(LibraryTransferEnvelope.self, from: data)
             let existingSongs = try fetchSongs()
-            let existingPlaylists = try fetchPlaylists()
-            var importedPlaylistCount = 0
-
-            for portable in envelope.playlists ?? [] {
-                let name = normalizePlaylistName(portable.name)
-                guard !name.isEmpty else { continue }
-
-                let playlist: Playlist
-                if let existing = existingPlaylists.first(where: {
-                    $0.name.caseInsensitiveCompare(name) == .orderedSame
-                }) {
-                    playlist = existing
-                } else {
-                    playlist = Playlist(name: name)
-                    context.insert(playlist)
-                }
-
-                let matchedSongs = match(tracks: portable.tracks, in: existingSongs)
-                addSongs(matchedSongs, to: playlist)
-                importedPlaylistCount += 1
-            }
-
+            let importedPlaylistCount = try mergePlaylists(
+                envelope.playlists ?? [],
+                using: existingSongs
+            )
             try save()
             notify("已合并 \(importedPlaylistCount) 个歌单，未找到的歌曲已跳过")
             return importedPlaylistCount
@@ -1307,6 +1330,65 @@ final class LibraryStore {
             present(error, title: "导入歌单失败")
             return 0
         }
+    }
+
+    /// Restores favorites and playlists from the single file written by
+    /// exportLibraryCollections. Playlists merge by name (the same rule as the
+    /// playlist-only import), and songs match the current library by metadata.
+    func importLibraryCollections(from data: Data) {
+        do {
+            let envelope = try TransferService.decode(LibraryTransferEnvelope.self, from: data)
+            guard envelope.favorites != nil || envelope.playlists != nil else {
+                throw LibraryTransferError.noCollections
+            }
+
+            let existingSongs = try fetchSongs()
+            let favorites = match(tracks: envelope.favorites ?? [], in: existingSongs)
+            setFavorite(favorites, favorite: true)
+            let playlistCount = try mergePlaylists(
+                envelope.playlists ?? [],
+                using: existingSongs
+            )
+            try save()
+            notify(
+                "已导入 \(favorites.count) 首喜爱歌曲、\(playlistCount) 个歌单，"
+                    + "未找到的歌曲已跳过"
+            )
+        } catch {
+            present(error, title: "导入歌单与喜爱失败")
+        }
+    }
+
+    private func mergePlaylists(
+        _ portablePlaylists: [PortablePlaylist],
+        using existingSongs: [Song]
+    ) throws -> Int {
+        let existingPlaylists = try fetchPlaylists()
+        var importedPlaylistCount = 0
+
+        for portable in portablePlaylists {
+            let name = normalizePlaylistName(portable.name)
+            guard !name.isEmpty else { continue }
+
+            let playlist: Playlist
+            if let existing = existingPlaylists.first(where: {
+                $0.name.caseInsensitiveCompare(name) == .orderedSame
+            }) {
+                playlist = existing
+            } else {
+                playlist = Playlist(name: name)
+                context.insert(playlist)
+            }
+
+            let matchedSongs = match(tracks: portable.tracks, in: existingSongs)
+            insertSongs(matchedSongs, into: playlist)
+            if let coverTrack = portable.coverTrack,
+               let coverSong = match(tracks: [coverTrack], in: matchedSongs).first {
+                playlist.coverSongID = coverSong.id
+            }
+            importedPlaylistCount += 1
+        }
+        return importedPlaylistCount
     }
 
     func exportSettings(_ settings: AppSettings) throws -> Data {
@@ -1482,6 +1564,14 @@ final class LibraryStore {
             title: title,
             message: error.localizedDescription
         )
+    }
+}
+
+private enum LibraryTransferError: LocalizedError {
+    case noCollections
+
+    var errorDescription: String? {
+        "这个文件里没有歌单或喜爱数据。"
     }
 }
 

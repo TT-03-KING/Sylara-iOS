@@ -183,6 +183,38 @@ final class AppSettings {
         lockScreenFullScreenEffect = snapshot.lockScreenFullScreenEffect ?? lockScreenFullScreenEffect
     }
 
+    /// Restores every setting to the value a fresh install would read. The
+    /// caller removes the app's UserDefaults domain first, then this writes the
+    /// defaults back so the in-memory @Observable properties and the persisted
+    /// values agree.
+    func resetToDefaults() {
+        apply(Self.defaultSnapshot)
+    }
+
+    private static let defaultSnapshot = AppSettingsSnapshot(
+        appearance: AppAppearance.system.rawValue,
+        launchAnimationDuration: 0.7,
+        showLaunchProgress: false,
+        defaultPlaybackMode: PlaybackMode.stableRandom.rawValue,
+        lyricsFontSize: 22,
+        lyricsFontWeight: 800,
+        translationFontSize: 16,
+        translationFontWeight: 600,
+        showTranslation: true,
+        artworkCornerRadius: 10,
+        gridDensity: GridDensity.compact.rawValue,
+        librarySort: LibrarySort.recent.rawValue,
+        favoritesSort: FavoritesSort.followLibrary.rawValue,
+        playlistSort: PlaylistSort.manual.rawValue,
+        playerBottomSpacing: 26,
+        miniPlayerHorizontalInset: 14,
+        playerTextColorHex: "#FFFFFF",
+        playerTextWeight: 800,
+        playerHeaderYOffset: 0,
+        animatedArtworkEnabled: true,
+        lockScreenFullScreenEffect: true
+    )
+
     func setPlayerTextColor(_ color: Color) {
         playerTextColorHex = Self.hexString(from: color)
     }

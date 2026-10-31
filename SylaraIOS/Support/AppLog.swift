@@ -78,6 +78,23 @@ enum AppLog {
         try? fileManager.moveItem(at: url, to: previous)
     }
 
+    /// Closes the open handle and deletes both the active log and its rotated
+    /// predecessor. Used by "clear all data": leaving the handle open would keep
+    /// writing to an unlinked file while the UI claimed the logs were gone.
+    static func clearAll() {
+        queue.sync {
+            try? handle?.close()
+            handle = nil
+            bytesWritten = 0
+            didPrepareDirectories = false
+            let fileManager = FileManager.default
+            try? fileManager.removeItem(at: AppDirectories.logFileURL)
+            try? fileManager.removeItem(
+                at: AppDirectories.logFileURL.appendingPathExtension("1")
+            )
+        }
+    }
+
     static func exportData() throws -> Data {
         try queue.sync {
             // Flush anything written through the open handle.

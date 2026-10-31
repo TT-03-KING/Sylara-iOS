@@ -14,10 +14,6 @@ enum AppDirectories {
         applicationSupport.appendingPathComponent("Lyrics", isDirectory: true)
     }
 
-    static var transferDirectory: URL {
-        applicationSupport.appendingPathComponent("Transfers", isDirectory: true)
-    }
-
     static var logsDirectory: URL {
         applicationSupport.appendingPathComponent("Logs", isDirectory: true)
     }
@@ -35,7 +31,6 @@ enum AppDirectories {
             applicationSupport,
             musicDirectory,
             lyricsDirectory,
-            transferDirectory,
             logsDirectory,
             animatedArtworkDirectory
         ] {

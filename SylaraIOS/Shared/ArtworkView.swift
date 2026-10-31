@@ -341,6 +341,18 @@ final class ArtworkImageCache {
         removeCacheEntries(for: songID, version: version)
     }
 
+    /// Drops every decoded cover, colour and blur at once. Used when the library
+    /// is erased so no artwork from the old songs stays resident in memory.
+    func removeAll() {
+        for songID in artworkVersions.keys {
+            Song.invalidateArtworkKey(for: songID)
+        }
+        images.removeAllObjects()
+        colors.removeAllObjects()
+        blurredImages.removeAllObjects()
+        artworkVersions.removeAll()
+    }
+
     private func cacheKey(for song: Song, prefix: String) -> NSString {
         let version = song.artworkCacheKey
         if let previousVersion = artworkVersions[song.id],
@@ -355,16 +367,6 @@ final class ArtworkImageCache {
         images.removeObject(forKey: "image-\(songID.uuidString)-\(version)" as NSString)
         colors.removeObject(forKey: "color-\(songID.uuidString)-\(version)" as NSString)
         blurredImages.removeObject(forKey: "blur-\(songID.uuidString)-\(version)" as NSString)
-    }
-
-    /// Drops version bookkeeping for songs that are gone, so the dictionary does
-    /// not grow for the lifetime of the process.
-    func pruneVersions(keeping songIDs: Set<UUID>) {
-        guard artworkVersions.count > songIDs.count else { return }
-        for (songID, version) in artworkVersions where !songIDs.contains(songID) {
-            removeCacheEntries(for: songID, version: version)
-            artworkVersions.removeValue(forKey: songID)
-        }
     }
 }
 
