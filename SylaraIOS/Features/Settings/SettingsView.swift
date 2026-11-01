@@ -50,11 +50,6 @@ struct SettingsView: View {
                 .frame(height: LayoutMetrics.miniPlayerTotalHeight)
                 .allowsHitTesting(false)
         }
-        .overlay {
-            if let progress = library.importProgress {
-                ImportProgressOverlay(progress: progress)
-            }
-        }
     }
 
     // MARK: - 播放

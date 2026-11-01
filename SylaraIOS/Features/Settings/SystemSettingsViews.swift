@@ -81,6 +81,10 @@ struct DataBackupView: View {
                     }
                 }
                 .disabled(library.isSyncingMediaLibrary)
+                if library.isSyncingMediaLibrary,
+                   let progress = library.importProgress {
+                    LibrarySyncStatusRow(progress: progress)
+                }
                 Text("只导入新增歌曲、更新变化内容，并移除已经删除的系统歌曲。导入本地文件请用资料库页的导入按钮。")
                     .font(Ty.caption)
                     .foregroundStyle(.secondary)
@@ -254,6 +258,65 @@ struct DataBackupView: View {
 
         library.clearNotices()
         library.notify("已清除所有数据，建议重新打开 App")
+    }
+}
+
+/// The whole sync state in one quiet row, right under the button that
+/// started it. The old overlay sat on the Settings home screen, so starting
+/// a sync from this submenu showed no feedback at all while it ran.
+private struct LibrarySyncStatusRow: View {
+    let progress: ImportProgress
+
+    @State private var pulse = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Sp.s - 2) {
+            HStack(spacing: Sp.s) {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 7, height: 7)
+                    .opacity(pulse ? 0.35 : 1)
+                    .animation(
+                        .easeInOut(duration: 1.1).repeatForever(autoreverses: true),
+                        value: pulse
+                    )
+
+                Text(progress.title)
+                    .font(Ty.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: Sp.s)
+
+                if progress.total > 1 {
+                    Text("\(progress.completed)/\(progress.total)")
+                        .font(Ty.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Text("\(Int((progress.fraction * 100).rounded()))%")
+                        .font(Ty.caption.weight(.semibold).monospacedDigit())
+                        .frame(minWidth: 34, alignment: .trailing)
+                }
+            }
+
+            if progress.total > 1 {
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.10))
+                        Capsule()
+                            .fill(Color.primary.opacity(0.55))
+                            .frame(width: geometry.size.width * progress.fraction)
+                    }
+                }
+                .frame(height: 3)
+                .animation(.easeOut(duration: 0.25), value: progress.fraction)
+            }
+        }
+        .padding(.vertical, Sp.xxs)
+        .transition(.opacity)
+        .onAppear { pulse = true }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(progress.title) \(progress.completed) / \(progress.total)")
     }
 }
 
