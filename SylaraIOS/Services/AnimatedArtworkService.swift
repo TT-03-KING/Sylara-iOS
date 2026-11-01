@@ -11,7 +11,7 @@ enum AnimatedArtworkAspect: String {
     /// Part of both the in-memory key and the on-disk file name. Bump this
     /// whenever the rendered look changes; otherwise every device keeps
     /// replaying the old cached video.
-    static let rendererVersion = "v9"
+    static let rendererVersion = "v10"
 
     var videoSize: CGSize {
         switch self {
@@ -182,7 +182,7 @@ actor AnimatedArtworkService {
                     AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
                 ],
                 AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: 2_800_000,
+                    AVVideoAverageBitRateKey: 3_200_000,
                     AVVideoExpectedSourceFrameRateKey: Int(frameRate),
                     AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
                 ]
@@ -317,6 +317,8 @@ actor AnimatedArtworkService {
         let coverRect: CGRect
         let glowTop: UIColor
         let glowBottom: UIColor
+        let bokehNear: UIImage?
+        let bokehFar: UIImage?
         let tall: Bool
     }
 
@@ -336,8 +338,10 @@ actor AnimatedArtworkService {
             width: size.width,
             height: coverHeight
         )
-        let topMaskHeight = coverRect.minY > 0 ? coverRect.height * 0.16 : 0
-        let bottomMaskHeight = coverRect.maxY < size.height ? coverRect.height * 0.18 : 0
+        // Short dissolves: 16% of the cover used to disappear into the blur,
+        // which cut a wide, soft band out of the artwork.
+        let topMaskHeight = coverRect.minY > 0 ? coverRect.height * 0.075 : 0
+        let bottomMaskHeight = coverRect.maxY < size.height ? coverRect.height * 0.10 : 0
 
         guard let cover = makeCoverLayer(
             from: image,
@@ -356,6 +360,24 @@ actor AnimatedArtworkService {
         let background = hasSurround
             ? makeAmbientBackground(from: image, size: size, context: ciContext)
             : nil
+        let bokehNear = hasSurround
+            ? makeBokehLayer(
+                size: size,
+                count: 26,
+                seed: 0x51_7A_9E,
+                maxRadius: 0.030,
+                alpha: 0.12
+            )
+            : nil
+        let bokehFar = hasSurround
+            ? makeBokehLayer(
+                size: size,
+                count: 12,
+                seed: 0x2C_91_4D,
+                maxRadius: 0.085,
+                alpha: 0.05
+            )
+            : nil
 
         return Composition(
             size: size,
@@ -364,6 +386,8 @@ actor AnimatedArtworkService {
             coverRect: coverRect,
             glowTop: vivid(topColor),
             glowBottom: vivid(bottomColor),
+            bokehNear: bokehNear,
+            bokehFar: bokehFar,
             tall: aspect.isTall
         )
     }
@@ -435,6 +459,26 @@ actor AnimatedArtworkService {
                 alpha: 0.08 + 0.04 * (0.5 - 0.5 * sin(phase + 1.1))
             )
 
+            // Two prerecorded mote fields drift at different speeds, which
+            // reads as depth in the blurred surround without costing a
+            // gradient per particle per frame.
+            if let bokehFar = composition.bokehFar {
+                bokehFar.draw(in: CGRect(
+                    x: -size.width * 0.10 + size.width * 0.016 * sin(phase + 1.3),
+                    y: -size.height * 0.10 + size.height * 0.010 * cos(phase + 2.2),
+                    width: size.width * 1.2,
+                    height: size.height * 1.2
+                ))
+            }
+            if let bokehNear = composition.bokehNear {
+                bokehNear.draw(in: CGRect(
+                    x: -size.width * 0.10 + size.width * 0.024 * sin(phase + 3.4),
+                    y: -size.height * 0.10 + size.height * 0.016 * cos(phase + 1.1),
+                    width: size.width * 1.2,
+                    height: size.height * 1.2
+                ))
+            }
+
             // The artwork only breathes by about one percent and drifts a few
             // points: enough to feel alive, never enough to read as shaking.
             let coverScale = 1.004 + 0.022 * (0.5 - 0.5 * cos(phase + 0.35))
@@ -449,9 +493,50 @@ actor AnimatedArtworkService {
             composition.cover.draw(in: CGRect(origin: .zero, size: size))
             context.restoreGState()
 
+            // A band of reflected light crossing the artwork itself: the one
+            // highlight that sits on top of the cover, like light moving over
+            // a glossy print.
+            drawSheen(in: context, size: size, progress: progress)
+
             drawVignette(in: context, size: size)
             drawScrims(in: context, size: size, tall: composition.tall)
         }.cgImage
+    }
+
+    /// A soft band of reflected light crossing the cover once per loop. The
+    /// alpha envelope fades it in and out, so the loop point never shows a
+    /// jump.
+    private nonisolated static func drawSheen(
+        in context: CGContext,
+        size: CGSize,
+        progress: Double
+    ) {
+        let strength = CGFloat(0.075 * sin(progress * .pi))
+        guard strength > 0.002 else { return }
+
+        let bandWidth = size.width * 0.72
+        let centerX = -size.width * 0.45 + size.width * 1.9 * CGFloat(progress)
+
+        context.saveGState()
+        context.translateBy(x: centerX, y: size.height * 0.5)
+        context.rotate(by: -0.32)
+        if let gradient = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                UIColor.white.withAlphaComponent(0).cgColor,
+                UIColor.white.withAlphaComponent(strength).cgColor,
+                UIColor.white.withAlphaComponent(0).cgColor
+            ] as CFArray,
+            locations: [0, 0.5, 1]
+        ) {
+            context.drawLinearGradient(
+                gradient,
+                start: CGPoint(x: -bandWidth / 2, y: 0),
+                end: CGPoint(x: bandWidth / 2, y: 0),
+                options: []
+            )
+        }
+        context.restoreGState()
     }
 
     private nonisolated static func drawGlow(
@@ -528,11 +613,11 @@ actor AnimatedArtworkService {
         size: CGSize,
         tall: Bool
     ) {
-        let topHeight = size.height * (tall ? 0.30 : 0.20)
+        let topHeight = size.height * (tall ? 0.24 : 0.16)
         if let gradient = CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
             colors: [
-                UIColor.black.withAlphaComponent(tall ? 0.42 : 0.30).cgColor,
+                UIColor.black.withAlphaComponent(tall ? 0.30 : 0.22).cgColor,
                 UIColor.black.withAlphaComponent(0).cgColor
             ] as CFArray,
             locations: [0, 1]
@@ -545,12 +630,12 @@ actor AnimatedArtworkService {
             )
         }
 
-        let bottomHeight = size.height * (tall ? 0.42 : 0.30)
+        let bottomHeight = size.height * (tall ? 0.32 : 0.24)
         if let gradient = CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
             colors: [
                 UIColor.black.withAlphaComponent(0).cgColor,
-                UIColor.black.withAlphaComponent(tall ? 0.55 : 0.42).cgColor
+                UIColor.black.withAlphaComponent(tall ? 0.46 : 0.36).cgColor
             ] as CFArray,
             locations: [0, 1]
         ) {
@@ -661,36 +746,21 @@ actor AnimatedArtworkService {
             let coverBottom = min(size.height, max(coverTop, coverRect.maxY))
             let topEnd = min(size.height, coverTop + topMaskHeight)
             let bottomStart = max(topEnd, coverBottom - bottomMaskHeight)
-            // Long, evenly stepped ramps so the cover dissolves into the blur
-            // instead of ending at a visible edge.
-            let locations = [
-                coverTop / size.height,
-                (coverTop + topMaskHeight * 0.18) / size.height,
-                (coverTop + topMaskHeight * 0.40) / size.height,
-                (coverTop + topMaskHeight * 0.66) / size.height,
-                (coverTop + topMaskHeight * 0.88) / size.height,
-                topEnd / size.height,
-                bottomStart / size.height,
-                (bottomStart + bottomMaskHeight * 0.12) / size.height,
-                (bottomStart + bottomMaskHeight * 0.34) / size.height,
-                (bottomStart + bottomMaskHeight * 0.60) / size.height,
-                (bottomStart + bottomMaskHeight * 0.82) / size.height,
-                coverBottom / size.height
-            ]
-            let colors = [
-                UIColor.white.withAlphaComponent(0).cgColor,
-                UIColor.white.withAlphaComponent(0.08).cgColor,
-                UIColor.white.withAlphaComponent(0.26).cgColor,
-                UIColor.white.withAlphaComponent(0.54).cgColor,
-                UIColor.white.withAlphaComponent(0.80).cgColor,
-                UIColor.white.cgColor,
-                UIColor.white.cgColor,
-                UIColor.white.withAlphaComponent(0.80).cgColor,
-                UIColor.white.withAlphaComponent(0.54).cgColor,
-                UIColor.white.withAlphaComponent(0.26).cgColor,
-                UIColor.white.withAlphaComponent(0.08).cgColor,
-                UIColor.white.withAlphaComponent(0).cgColor
-            ]
+            // Smootherstep across the whole fade, so the cover dissolves into
+            // the blur without a visible kink where the mask starts.
+            let ramp = dissolveRamp(steps: 16)
+            var locations: [CGFloat] = []
+            var colors: [CGColor] = []
+            for value in ramp {
+                locations.append((coverTop + topMaskHeight * value) / size.height)
+                colors.append(UIColor.white.withAlphaComponent(value).cgColor)
+            }
+            locations.append(bottomStart / size.height)
+            colors.append(UIColor.white.cgColor)
+            for value in ramp.reversed() {
+                locations.append((coverBottom - bottomMaskHeight * value) / size.height)
+                colors.append(UIColor.white.withAlphaComponent(value).cgColor)
+            }
             if let gradient = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
                 colors: colors as CFArray,
@@ -732,6 +802,87 @@ actor AnimatedArtworkService {
             )
         }
         UIImage(cgImage: image).draw(in: drawRect)
+    }
+
+    /// Smootherstep ramp used by the cover dissolve. A handful of evenly spaced
+    /// stops left a perceptible kink where the fade began; the same short
+    /// distance spent on this curve reads as a seamless blend.
+    private nonisolated static func dissolveRamp(steps: Int = 16) -> [CGFloat] {
+        (0...steps).map { index in
+            let t = CGFloat(index) / CGFloat(steps)
+            return t * t * t * (t * (t * 6 - 15) + 10)
+        }
+    }
+
+    /// A prerecorded field of soft light motes. Drawing it as a texture costs
+    /// one `draw` per frame instead of a gradient per particle per frame.
+    private nonisolated static func makeBokehLayer(
+        size: CGSize,
+        count: Int,
+        seed: UInt64,
+        maxRadius: CGFloat,
+        alpha: CGFloat
+    ) -> UIImage? {
+        // Half resolution is plenty for out-of-focus dots and keeps the extra
+        // layer from adding megabytes to each composition.
+        let layerScale: CGFloat = 0.5
+        let layerSize = CGSize(
+            width: size.width * 1.2 * layerScale,
+            height: size.height * 1.2 * layerScale
+        )
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = false
+        var generator = SeededGenerator(seed: seed)
+        return UIGraphicsImageRenderer(size: layerSize, format: format).image { rendererContext in
+            let context = rendererContext.cgContext
+            for _ in 0..<count {
+                let center = CGPoint(
+                    x: CGFloat.random(in: 0...layerSize.width, using: &generator),
+                    y: CGFloat.random(in: 0...layerSize.height, using: &generator)
+                )
+                let radius = CGFloat.random(
+                    in: layerSize.width * 0.004...layerSize.width * maxRadius,
+                    using: &generator
+                )
+                let strength = alpha * CGFloat.random(in: 0.35...1, using: &generator)
+                guard let gradient = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [
+                        UIColor.white.withAlphaComponent(strength).cgColor,
+                        UIColor.white.withAlphaComponent(0).cgColor
+                    ] as CFArray,
+                    locations: [0, 1]
+                ) else {
+                    continue
+                }
+                context.drawRadialGradient(
+                    gradient,
+                    startCenter: center,
+                    startRadius: 0,
+                    endCenter: center,
+                    endRadius: radius,
+                    options: []
+                )
+            }
+        }
+    }
+
+    /// Deterministic source for the mote field, so regenerating a song's video
+    /// produces the same pattern every time.
+    private struct SeededGenerator: RandomNumberGenerator {
+        private var state: UInt64
+
+        init(seed: UInt64) {
+            state = seed == 0 ? 0x9E37_79B9_7F4A_7C15 : seed
+        }
+
+        mutating func next() -> UInt64 {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            return state
+        }
     }
 
     // MARK: - Colour

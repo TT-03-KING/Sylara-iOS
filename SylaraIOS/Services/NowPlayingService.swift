@@ -29,6 +29,13 @@ final class NowPlayingService {
     /// The static payload currently published, so a time tick can skip the
     /// rebuild instead of decoding the cover again.
     private var lastPayloadSignature: PayloadSignature?
+    /// The last cover published to the lock screen, kept outside
+    /// `ArtworkImageCache` on purpose: that NSCache evicts under memory
+    /// pressure, and rendering a lock-screen video allocates several full-size
+    /// frames at once. A rebuild that missed the cache published a payload
+    /// without the animated-artwork entries, and the lock screen collapsed out
+    /// of its full-screen mode mid-song.
+    private var lastArtwork: (songID: UUID, artworkKey: String, image: UIImage)?
     private lazy var lyricsLanguageOption = MPNowPlayingInfoLanguageOption(
         type: .legible,
         languageTag: Locale.current.language.languageCode?.identifier ?? "und",
@@ -119,6 +126,27 @@ final class NowPlayingService {
             updateElapsed(elapsed, rate: rate)
             return
         }
+        if let previous = lastPayloadSignature,
+           var existing = infoCenter.nowPlayingInfo,
+           Self.hasSameIdentity(previous, as: signature) {
+            // Only the live-lyric subtitle moved. Mutating the two text fields
+            // keeps the artwork and the animated-artwork object untouched, so
+            // the lock screen never leaves its full-screen mode for a lyric
+            // line.
+            existing[MPMediaItemPropertyTitle] = subtitleLyric.flatMap {
+                $0.isEmpty ? nil : $0
+            } ?? song.title
+            existing[MPMediaItemPropertyArtist] = subtitleLyric?.isEmpty == false
+                ? "\(song.title) - \(song.artist)"
+                : song.artist
+            existing[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, elapsed)
+            existing[MPNowPlayingInfoPropertyPlaybackRate] = rate
+            infoCenter.nowPlayingInfo = existing
+            lastPayloadSignature = signature
+            return
+        }
+        let previousInfo = infoCenter.nowPlayingInfo
+        let previousSongID = lastPayloadSignature?.songID
         lastPayloadSignature = signature
 
         var info: [String: Any] = [
@@ -150,6 +178,11 @@ final class NowPlayingService {
         // `scheduleArtworkFallback`, which decodes at the right size off the main
         // thread.
         let artworkImage = ArtworkImageCache.shared.image(for: song)
+            ?? lastArtwork.flatMap { cached in
+                cached.songID == song.id && cached.artworkKey == song.artworkCacheKey
+                    ? cached.image
+                    : nil
+            }
         if let image = artworkImage {
             applyArtwork(image, for: song, to: &info)
         } else {
@@ -159,8 +192,46 @@ final class NowPlayingService {
             // back. Decode it off the main thread and rebuild once it lands.
             scheduleArtworkFallback(for: song)
         }
+        // A rebuild must never drop the animated artwork just because the cover
+        // cache missed. Keep the object already published for this song.
+        if previousSongID == song.id, let previousInfo {
+            if #available(iOS 26.0, *) {
+                Self.preserveAnimatedArtwork(from: previousInfo, to: &info)
+            }
+        }
         commandCenter.likeCommand.isActive = song.isFavorite
         infoCenter.nowPlayingInfo = info
+    }
+
+    /// Two signatures describe the same now-playing item when everything but
+    /// the live subtitle matches.
+    private static func hasSameIdentity(
+        _ previous: PayloadSignature,
+        as next: PayloadSignature
+    ) -> Bool {
+        var a = previous
+        var b = next
+        a.subtitle = ""
+        b.subtitle = ""
+        return a == b
+    }
+
+    /// Re-publishes the animated artwork of the song that is already playing.
+    /// A full payload rebuild replaces the whole dictionary, and the animated
+    /// entries are the one part that cannot be recreated cheaply.
+    @available(iOS 26.0, *)
+    private static func preserveAnimatedArtwork(
+        from previous: [String: Any],
+        to info: inout [String: Any]
+    ) {
+        for key in [
+            MPNowPlayingInfoProperty1x1AnimatedArtwork,
+            MPNowPlayingInfoProperty3x4AnimatedArtwork
+        ] where info[key] == nil {
+            if let value = previous[key] {
+                info[key] = value
+            }
+        }
     }
 
     /// Decodes a cover the synchronous path could not provide, then rebuilds the
@@ -205,31 +276,49 @@ final class NowPlayingService {
         info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
             image
         }
+        lastArtwork = (song.id, song.artworkCacheKey, image)
         // The lock screen full-screen effect is gated by its own setting.
         if Self.fullScreenEffectEnabled {
             if #available(iOS 26.0, *) {
-                let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
-                if !loggedAnimatedArtworkSupport {
-                    loggedAnimatedArtworkSupport = true
-                    AppLog.log("Animated artwork supported keys: \(supportedKeys)")
-                }
-                if supportedKeys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork),
-                   let squareArtwork = animatedArtwork(
-                    for: song,
+                attachAnimatedArtwork(
+                    songID: song.id,
+                    artworkKey: song.artworkCacheKey,
                     image: image,
-                    aspect: .square
-                   ) {
-                    info[MPNowPlayingInfoProperty1x1AnimatedArtwork] = squareArtwork
-                }
-                if supportedKeys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork),
-                   let tallArtwork = animatedArtwork(
-                    for: song,
-                    image: image,
-                    aspect: .tall
-                   ) {
-                    info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = tallArtwork
-                }
+                    to: &info
+                )
             }
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func attachAnimatedArtwork(
+        songID: UUID,
+        artworkKey: String,
+        image: UIImage,
+        to info: inout [String: Any]
+    ) {
+        let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+        if !loggedAnimatedArtworkSupport {
+            loggedAnimatedArtworkSupport = true
+            AppLog.log("Animated artwork supported keys: \(supportedKeys)")
+        }
+        if supportedKeys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork),
+           let squareArtwork = animatedArtwork(
+               songID: songID,
+               artworkKey: artworkKey,
+               image: image,
+               aspect: .square
+           ) {
+            info[MPNowPlayingInfoProperty1x1AnimatedArtwork] = squareArtwork
+        }
+        if supportedKeys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork),
+           let tallArtwork = animatedArtwork(
+               songID: songID,
+               artworkKey: artworkKey,
+               image: image,
+               aspect: .tall
+           ) {
+            info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = tallArtwork
         }
     }
 
@@ -237,10 +326,9 @@ final class NowPlayingService {
     /// song has not changed while it was being decoded.
     ///
     /// Takes the song's identity rather than the `@Model` itself: this runs after
-    /// an `await`, where the model may already have been invalidated. The animated
-    /// artwork is deliberately not attached here — it needs the model to key its
-    /// cache, and the next full rebuild after a pause or the next track adds it
-    /// without risking a fault on a dead object.
+    /// an `await`, where the model may already have been invalidated. The
+    /// animated artwork is keyed from the same value types, so it is restored
+    /// here as well instead of waiting for a full rebuild that may never come.
     /// Attaches artwork to the payload that is already published.
     ///
     /// Internal rather than private so a caller that decoded the cover itself —
@@ -259,6 +347,20 @@ final class NowPlayingService {
         }
         info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
             image
+        }
+        lastArtwork = (songID, artworkKey, image)
+        // The fallback used to restore only the static cover. When the rebuild
+        // that scheduled it had already dropped the animated entries, the lock
+        // screen stayed in its compact layout for the rest of the song.
+        if Self.fullScreenEffectEnabled {
+            if #available(iOS 26.0, *) {
+                attachAnimatedArtwork(
+                    songID: songID,
+                    artworkKey: artworkKey,
+                    image: image,
+                    to: &info
+                )
+            }
         }
         infoCenter.nowPlayingInfo = info
         AppLog.log("Now playing artwork filled for \(artworkKey.prefix(12))")
@@ -314,6 +416,7 @@ final class NowPlayingService {
         artworkFallback?.cancel()
         artworkFallback = nil
         currentAnimatedArtworkSongID = nil
+        lastArtwork = nil
         animatedArtworkCache.removeAll()
         lastPayloadSignature = nil
         commandCenter.likeCommand.isActive = false
@@ -322,11 +425,12 @@ final class NowPlayingService {
 
     @available(iOS 26.0, *)
     private func animatedArtwork(
-        for song: Song,
+        songID: UUID,
+        artworkKey: String,
         image: UIImage,
         aspect: AnimatedArtworkAspect
     ) -> Any? {
-        let cacheKey = "\(song.id.uuidString)-\(aspect.rawValue)-\(song.artworkCacheKey)-\(AnimatedArtworkAspect.rendererVersion)"
+        let cacheKey = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion)"
         if let cached = animatedArtworkCache[cacheKey] {
             return cached
         }
@@ -340,11 +444,11 @@ final class NowPlayingService {
         let artwork = MPMediaItemAnimatedArtwork(
             artworkID: cacheKey,
             previewImageRequestHandler: { _, completion in
+                AppLog.log("Animated artwork preview requested: \(cacheKey)")
                 completion(previewImage)
             },
             videoAssetFileURLRequestHandler: { [weak self] _, completion in
-                let songID = song.id
-                let artworkKey = song.artworkCacheKey
+                AppLog.log("Animated artwork video requested: \(cacheKey)")
                 Task { @MainActor [weak self] in
                     // The lock screen wanted this song's video: that is the moment
                     // the (expensive) encoder is worth running at all.
@@ -365,8 +469,8 @@ final class NowPlayingService {
             }
         )
         animatedArtworkCache[cacheKey] = artwork
-        currentAnimatedArtworkSongID = song.id
-        trimAnimatedArtworkCache(keeping: song.id)
+        currentAnimatedArtworkSongID = songID
+        trimAnimatedArtworkCache(keeping: songID)
         // The warmup used to start here, i.e. for every song the player touched,
         // whether or not the lock screen was ever opened. It now starts the first
         // time the system actually asks for the video.
