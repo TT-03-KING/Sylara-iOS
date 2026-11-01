@@ -11,7 +11,7 @@ enum AnimatedArtworkAspect: String {
     /// Part of both the in-memory key and the on-disk file name. Bump this
     /// whenever the rendered look changes; otherwise every device keeps
     /// replaying the old cached video.
-    static let rendererVersion = "v11"
+    static let rendererVersion = "v12"
 
     var videoSize: CGSize {
         switch self {
@@ -321,10 +321,8 @@ actor AnimatedArtworkService {
             width: size.width,
             height: coverHeight
         )
-        // Short dissolves: 16% of the cover used to disappear into the blur,
-        // which cut a wide, soft band out of the artwork.
-        let topMaskHeight = coverRect.minY > 0 ? coverRect.height * 0.075 : 0
-        let bottomMaskHeight = coverRect.maxY < size.height ? coverRect.height * 0.10 : 0
+        let topMaskHeight = coverRect.minY > 0 ? coverRect.height * 0.16 : 0
+        let bottomMaskHeight = coverRect.maxY < size.height ? coverRect.height * 0.18 : 0
 
         guard let cover = makeCoverLayer(
             from: image,
@@ -478,11 +476,11 @@ actor AnimatedArtworkService {
         size: CGSize,
         tall: Bool
     ) {
-        let topHeight = size.height * (tall ? 0.24 : 0.16)
+        let topHeight = size.height * (tall ? 0.30 : 0.20)
         if let gradient = CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
             colors: [
-                UIColor.black.withAlphaComponent(tall ? 0.30 : 0.22).cgColor,
+                UIColor.black.withAlphaComponent(tall ? 0.42 : 0.30).cgColor,
                 UIColor.black.withAlphaComponent(0).cgColor
             ] as CFArray,
             locations: [0, 1]
@@ -495,12 +493,12 @@ actor AnimatedArtworkService {
             )
         }
 
-        let bottomHeight = size.height * (tall ? 0.32 : 0.24)
+        let bottomHeight = size.height * (tall ? 0.42 : 0.30)
         if let gradient = CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
             colors: [
                 UIColor.black.withAlphaComponent(0).cgColor,
-                UIColor.black.withAlphaComponent(tall ? 0.46 : 0.36).cgColor
+                UIColor.black.withAlphaComponent(tall ? 0.55 : 0.42).cgColor
             ] as CFArray,
             locations: [0, 1]
         ) {
@@ -611,21 +609,36 @@ actor AnimatedArtworkService {
             let coverBottom = min(size.height, max(coverTop, coverRect.maxY))
             let topEnd = min(size.height, coverTop + topMaskHeight)
             let bottomStart = max(topEnd, coverBottom - bottomMaskHeight)
-            // Smootherstep across the whole fade, so the cover dissolves into
-            // the blur without a visible kink where the mask starts.
-            let ramp = dissolveRamp(steps: 16)
-            var locations: [CGFloat] = []
-            var colors: [CGColor] = []
-            for value in ramp {
-                locations.append((coverTop + topMaskHeight * value) / size.height)
-                colors.append(UIColor.white.withAlphaComponent(value).cgColor)
-            }
-            locations.append(bottomStart / size.height)
-            colors.append(UIColor.white.cgColor)
-            for value in ramp.reversed() {
-                locations.append((coverBottom - bottomMaskHeight * value) / size.height)
-                colors.append(UIColor.white.withAlphaComponent(value).cgColor)
-            }
+            // Long, evenly stepped ramps so the cover dissolves into the blur
+            // instead of ending at a visible edge.
+            let locations = [
+                coverTop / size.height,
+                (coverTop + topMaskHeight * 0.18) / size.height,
+                (coverTop + topMaskHeight * 0.40) / size.height,
+                (coverTop + topMaskHeight * 0.66) / size.height,
+                (coverTop + topMaskHeight * 0.88) / size.height,
+                topEnd / size.height,
+                bottomStart / size.height,
+                (bottomStart + bottomMaskHeight * 0.12) / size.height,
+                (bottomStart + bottomMaskHeight * 0.34) / size.height,
+                (bottomStart + bottomMaskHeight * 0.60) / size.height,
+                (bottomStart + bottomMaskHeight * 0.82) / size.height,
+                coverBottom / size.height
+            ]
+            let colors = [
+                UIColor.white.withAlphaComponent(0).cgColor,
+                UIColor.white.withAlphaComponent(0.08).cgColor,
+                UIColor.white.withAlphaComponent(0.26).cgColor,
+                UIColor.white.withAlphaComponent(0.54).cgColor,
+                UIColor.white.withAlphaComponent(0.80).cgColor,
+                UIColor.white.cgColor,
+                UIColor.white.cgColor,
+                UIColor.white.withAlphaComponent(0.80).cgColor,
+                UIColor.white.withAlphaComponent(0.54).cgColor,
+                UIColor.white.withAlphaComponent(0.26).cgColor,
+                UIColor.white.withAlphaComponent(0.08).cgColor,
+                UIColor.white.withAlphaComponent(0).cgColor
+            ]
             if let gradient = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
                 colors: colors as CFArray,
@@ -669,15 +682,6 @@ actor AnimatedArtworkService {
         UIImage(cgImage: image).draw(in: drawRect)
     }
 
-    /// Smootherstep ramp used by the cover dissolve. A handful of evenly spaced
-    /// stops left a perceptible kink where the fade began; the same short
-    /// distance spent on this curve reads as a seamless blend.
-    private nonisolated static func dissolveRamp(steps: Int = 16) -> [CGFloat] {
-        (0...steps).map { index in
-            let t = CGFloat(index) / CGFloat(steps)
-            return t * t * t * (t * (t * 6 - 15) + 10)
-        }
-    }
     // MARK: - Colour
 
     private nonisolated static func edgeColor(
