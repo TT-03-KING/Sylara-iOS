@@ -11,7 +11,7 @@ enum AnimatedArtworkAspect: String {
     /// Part of both the in-memory key and the on-disk file name. Bump this
     /// whenever the rendered look changes; otherwise every device keeps
     /// replaying the old cached video.
-    static let rendererVersion = "v10"
+    static let rendererVersion = "v11"
 
     var videoSize: CGSize {
         switch self {
@@ -25,20 +25,14 @@ enum AnimatedArtworkAspect: String {
     fileprivate var isTall: Bool { self == .tall }
 }
 
-/// Renders the iOS 26 lock-screen animated artwork.
+/// Renders the iOS 26 lock-screen full-screen artwork.
 ///
-/// The clip is a seamless eight-second loop: the blurred surround drifts and
-/// breathes, two soft colour washes orbit behind the cover, and the artwork
-/// itself scales and drifts by roughly one percent. The still preview uses the
-/// same composition, so the lock screen does not jump when the video takes
-/// over.
+/// The effect is deliberately still: one composed frame is repeated as a short
+/// clip, so the cover fills the lock screen without any motion. Only the way the
+/// cover dissolves into the blurred surround is styled. The preview uses the
+/// same frame, so nothing shifts when the video takes over.
 actor AnimatedArtworkService {
     static let shared = AnimatedArtworkService()
-
-    /// 96 frames at 12 fps. The motion is slow enough that 12 fps is
-    /// indistinguishable from 30, while keeping generation cheap.
-    private static let frameCount = 96
-    private static let frameRate: Int32 = 12
 
     private var generatedURLs: [String: URL] = [:]
     private var generationTasks: [String: Task<URL?, Never>] = [:]
@@ -49,7 +43,7 @@ actor AnimatedArtworkService {
         aspect: AnimatedArtworkAspect
     ) -> UIImage? {
         guard let composition = makeComposition(from: image, aspect: aspect),
-              let frame = renderFrame(composition: composition, progress: 0.18) else {
+              let frame = renderFrame(composition: composition) else {
             return nil
         }
         return UIImage(cgImage: frame)
@@ -160,16 +154,13 @@ actor AnimatedArtworkService {
                 try FileManager.default.removeItem(at: destination)
             }
 
-            // Everything expensive (blur, mask ramp, colour sampling) happens
-            // once here. The frame loop only composites prebuilt layers.
+            // A still composition, repeated as a short clip. The system loops
+            // the clip, so the cover stays full-screen and motionless.
             guard let composition = makeComposition(from: image, aspect: aspect) else {
                 return nil
             }
-
-            let frameFormat = UIGraphicsImageRendererFormat.default()
-            frameFormat.scale = 1
-            frameFormat.opaque = true
-            let renderer = UIGraphicsImageRenderer(size: size, format: frameFormat)
+            let frameRate: Int32 = 15
+            let frameCount = 45
 
             let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
             let outputSettings: [String: Any] = [
@@ -182,7 +173,7 @@ actor AnimatedArtworkService {
                     AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
                 ],
                 AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: 3_200_000,
+                    AVVideoAverageBitRateKey: 2_400_000,
                     AVVideoExpectedSourceFrameRateKey: Int(frameRate),
                     AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
                 ]
@@ -209,6 +200,20 @@ actor AnimatedArtworkService {
                 return nil
             }
 
+            guard let frameImage = renderFrame(composition: composition) else {
+                writer.cancelWriting()
+                try? FileManager.default.removeItem(at: destination)
+                return nil
+            }
+            var pixelBuffer: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer) == kCVReturnSuccess,
+                  let pixelBuffer,
+                  fill(pixelBuffer, with: frameImage, size: size) else {
+                writer.cancelWriting()
+                try? FileManager.default.removeItem(at: destination)
+                return nil
+            }
+
             for frame in 0..<frameCount {
                 try Task.checkCancellation()
                 // The encoder applies back pressure on slower devices. Polling
@@ -227,25 +232,6 @@ actor AnimatedArtworkService {
                     }
                     let delay = spins < 50 ? 2 : 20
                     try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
-                }
-
-                guard let frameImage = renderFrame(
-                    composition: composition,
-                    progress: Double(frame) / Double(frameCount),
-                    renderer: renderer
-                ) else {
-                    writer.cancelWriting()
-                    try? FileManager.default.removeItem(at: destination)
-                    return nil
-                }
-
-                var pixelBuffer: CVPixelBuffer?
-                guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer) == kCVReturnSuccess,
-                      let pixelBuffer,
-                      fill(pixelBuffer, with: frameImage, size: size) else {
-                    writer.cancelWriting()
-                    try? FileManager.default.removeItem(at: destination)
-                    return nil
                 }
 
                 let time = CMTime(
@@ -314,11 +300,8 @@ actor AnimatedArtworkService {
         let size: CGSize
         let background: UIImage?
         let cover: UIImage
-        let coverRect: CGRect
         let glowTop: UIColor
         let glowBottom: UIColor
-        let bokehNear: UIImage?
-        let bokehFar: UIImage?
         let tall: Bool
     }
 
@@ -360,183 +343,65 @@ actor AnimatedArtworkService {
         let background = hasSurround
             ? makeAmbientBackground(from: image, size: size, context: ciContext)
             : nil
-        let bokehNear = hasSurround
-            ? makeBokehLayer(
-                size: size,
-                count: 26,
-                seed: 0x51_7A_9E,
-                maxRadius: 0.030,
-                alpha: 0.12
-            )
-            : nil
-        let bokehFar = hasSurround
-            ? makeBokehLayer(
-                size: size,
-                count: 12,
-                seed: 0x2C_91_4D,
-                maxRadius: 0.085,
-                alpha: 0.05
-            )
-            : nil
-
         return Composition(
             size: size,
             background: background,
             cover: cover,
-            coverRect: coverRect,
             glowTop: vivid(topColor),
             glowBottom: vivid(bottomColor),
-            bokehNear: bokehNear,
-            bokehFar: bokehFar,
             tall: aspect.isTall
         )
     }
 
     private nonisolated static func renderFrame(
-        composition: Composition,
-        progress: Double
+        composition: Composition
     ) -> CGImage? {
+        let size = composition.size
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
         format.opaque = true
-        return renderFrame(
-            composition: composition,
-            progress: progress,
-            renderer: UIGraphicsImageRenderer(size: composition.size, format: format)
-        )
-    }
 
-    private nonisolated static func renderFrame(
-        composition: Composition,
-        progress: Double,
-        renderer: UIGraphicsImageRenderer
-    ) -> CGImage? {
-        let size = composition.size
-        let phase = progress * .pi * 2
-
-        return renderer.image { rendererContext in
+        return UIGraphicsImageRenderer(size: size, format: format).image { rendererContext in
             let context = rendererContext.cgContext
             context.setFillColor(UIColor.black.cgColor)
             context.fill(CGRect(origin: .zero, size: size))
 
-            // The surround drifts and zooms in a slow, never-reversing circle:
-            // every term is periodic over one loop, so the last frame flows
-            // straight back into the first one.
+            // A still composition: the blurred copy is drawn a little
+            // oversized so no edge can show, and the cover is untransformed.
             if let background = composition.background {
-                let zoom = 1.10 + 0.022 * sin(phase + 0.6)
+                let zoom: CGFloat = 1.11
                 let width = size.width * zoom
                 let height = size.height * zoom
-                let dx = size.width * (0.009 * sin(phase + 1.2) + 0.004 * sin(2 * phase + 0.4))
-                let dy = size.height * (0.011 * sin(phase + 2.1))
                 background.draw(in: CGRect(
-                    x: (size.width - width) / 2 + dx,
-                    y: (size.height - height) / 2 + dy,
+                    x: (size.width - width) / 2,
+                    y: (size.height - height) / 2,
                     width: width,
                     height: height
                 ))
             }
 
-            // Two cover-derived washes orbit behind the artwork, so the
-            // blurred area is never a flat slab of colour.
+            // Two cover-derived washes, fixed in place, so the blurred area
+            // is never a flat slab of colour.
             drawGlow(
                 in: context,
                 color: composition.glowTop,
-                center: CGPoint(
-                    x: size.width * (0.5 + 0.24 * cos(phase + 0.4)),
-                    y: size.height * (0.30 + 0.05 * sin(phase + 1.0))
-                ),
+                center: CGPoint(x: size.width * 0.50, y: size.height * 0.28),
                 radius: size.width * 0.62,
-                alpha: 0.10 + 0.05 * (0.5 + 0.5 * sin(phase + 1.7))
+                alpha: 0.14
             )
             drawGlow(
                 in: context,
                 color: composition.glowBottom,
-                center: CGPoint(
-                    x: size.width * (0.5 - 0.20 * cos(phase + 0.9)),
-                    y: size.height * (0.72 + 0.05 * sin(phase + 2.4))
-                ),
+                center: CGPoint(x: size.width * 0.50, y: size.height * 0.74),
                 radius: size.width * 0.55,
-                alpha: 0.08 + 0.04 * (0.5 - 0.5 * sin(phase + 1.1))
+                alpha: 0.11
             )
 
-            // Two prerecorded mote fields drift at different speeds, which
-            // reads as depth in the blurred surround without costing a
-            // gradient per particle per frame.
-            if let bokehFar = composition.bokehFar {
-                bokehFar.draw(in: CGRect(
-                    x: -size.width * 0.10 + size.width * 0.016 * sin(phase + 1.3),
-                    y: -size.height * 0.10 + size.height * 0.010 * cos(phase + 2.2),
-                    width: size.width * 1.2,
-                    height: size.height * 1.2
-                ))
-            }
-            if let bokehNear = composition.bokehNear {
-                bokehNear.draw(in: CGRect(
-                    x: -size.width * 0.10 + size.width * 0.024 * sin(phase + 3.4),
-                    y: -size.height * 0.10 + size.height * 0.016 * cos(phase + 1.1),
-                    width: size.width * 1.2,
-                    height: size.height * 1.2
-                ))
-            }
-
-            // The artwork only breathes by about one percent and drifts a few
-            // points: enough to feel alive, never enough to read as shaking.
-            let coverScale = 1.004 + 0.022 * (0.5 - 0.5 * cos(phase + 0.35))
-            let coverCenter = CGPoint(x: size.width / 2, y: composition.coverRect.midY)
-            context.saveGState()
-            context.translateBy(
-                x: coverCenter.x + size.width * 0.005 * sin(phase + 0.8),
-                y: coverCenter.y + size.height * 0.004 * sin(phase + 2.2)
-            )
-            context.scaleBy(x: coverScale, y: coverScale)
-            context.translateBy(x: -coverCenter.x, y: -coverCenter.y)
             composition.cover.draw(in: CGRect(origin: .zero, size: size))
-            context.restoreGState()
-
-            // A band of reflected light crossing the artwork itself: the one
-            // highlight that sits on top of the cover, like light moving over
-            // a glossy print.
-            drawSheen(in: context, size: size, progress: progress)
 
             drawVignette(in: context, size: size)
             drawScrims(in: context, size: size, tall: composition.tall)
         }.cgImage
-    }
-
-    /// A soft band of reflected light crossing the cover once per loop. The
-    /// alpha envelope fades it in and out, so the loop point never shows a
-    /// jump.
-    private nonisolated static func drawSheen(
-        in context: CGContext,
-        size: CGSize,
-        progress: Double
-    ) {
-        let strength = CGFloat(0.075 * sin(progress * .pi))
-        guard strength > 0.002 else { return }
-
-        let bandWidth = size.width * 0.72
-        let centerX = -size.width * 0.45 + size.width * 1.9 * CGFloat(progress)
-
-        context.saveGState()
-        context.translateBy(x: centerX, y: size.height * 0.5)
-        context.rotate(by: -0.32)
-        if let gradient = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
-            colors: [
-                UIColor.white.withAlphaComponent(0).cgColor,
-                UIColor.white.withAlphaComponent(strength).cgColor,
-                UIColor.white.withAlphaComponent(0).cgColor
-            ] as CFArray,
-            locations: [0, 0.5, 1]
-        ) {
-            context.drawLinearGradient(
-                gradient,
-                start: CGPoint(x: -bandWidth / 2, y: 0),
-                end: CGPoint(x: bandWidth / 2, y: 0),
-                options: []
-            )
-        }
-        context.restoreGState()
     }
 
     private nonisolated static func drawGlow(
@@ -813,78 +678,6 @@ actor AnimatedArtworkService {
             return t * t * t * (t * (t * 6 - 15) + 10)
         }
     }
-
-    /// A prerecorded field of soft light motes. Drawing it as a texture costs
-    /// one `draw` per frame instead of a gradient per particle per frame.
-    private nonisolated static func makeBokehLayer(
-        size: CGSize,
-        count: Int,
-        seed: UInt64,
-        maxRadius: CGFloat,
-        alpha: CGFloat
-    ) -> UIImage? {
-        // Half resolution is plenty for out-of-focus dots and keeps the extra
-        // layer from adding megabytes to each composition.
-        let layerScale: CGFloat = 0.5
-        let layerSize = CGSize(
-            width: size.width * 1.2 * layerScale,
-            height: size.height * 1.2 * layerScale
-        )
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        format.opaque = false
-        var generator = SeededGenerator(seed: seed)
-        return UIGraphicsImageRenderer(size: layerSize, format: format).image { rendererContext in
-            let context = rendererContext.cgContext
-            for _ in 0..<count {
-                let center = CGPoint(
-                    x: CGFloat.random(in: 0...layerSize.width, using: &generator),
-                    y: CGFloat.random(in: 0...layerSize.height, using: &generator)
-                )
-                let radius = CGFloat.random(
-                    in: layerSize.width * 0.004...layerSize.width * maxRadius,
-                    using: &generator
-                )
-                let strength = alpha * CGFloat.random(in: 0.35...1, using: &generator)
-                guard let gradient = CGGradient(
-                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                    colors: [
-                        UIColor.white.withAlphaComponent(strength).cgColor,
-                        UIColor.white.withAlphaComponent(0).cgColor
-                    ] as CFArray,
-                    locations: [0, 1]
-                ) else {
-                    continue
-                }
-                context.drawRadialGradient(
-                    gradient,
-                    startCenter: center,
-                    startRadius: 0,
-                    endCenter: center,
-                    endRadius: radius,
-                    options: []
-                )
-            }
-        }
-    }
-
-    /// Deterministic source for the mote field, so regenerating a song's video
-    /// produces the same pattern every time.
-    private struct SeededGenerator: RandomNumberGenerator {
-        private var state: UInt64
-
-        init(seed: UInt64) {
-            state = seed == 0 ? 0x9E37_79B9_7F4A_7C15 : seed
-        }
-
-        mutating func next() -> UInt64 {
-            state ^= state << 13
-            state ^= state >> 7
-            state ^= state << 17
-            return state
-        }
-    }
-
     // MARK: - Colour
 
     private nonisolated static func edgeColor(

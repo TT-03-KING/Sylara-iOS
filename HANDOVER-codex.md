@@ -166,7 +166,7 @@ Seek landed at 119.18s (requested 119.18s, drift -0.00s, completed=true, ...)
 - CI：Codemagic（`codemagic.yaml`，workflow `ios-unsigned`），GitHub Actions 因账单配额耗尽暂不可用
 - XcodeGen 在**同一 step 内**用 `curl` 下载并 `xcodegen generate`（PATH 不跨 step 保留）
 - 无签名 IPA：`CODE_SIGNING_ALLOWED=NO` + 打包 `Payload`
-- `SylaraIOS/Support/Info.plist`：`CFBundleShortVersionString = 5.0`，`CFBundleVersion = 20`
+- `SylaraIOS/Support/Info.plist`：`CFBundleShortVersionString = 5.1`，`CFBundleVersion = 21`
 
 ---
 
