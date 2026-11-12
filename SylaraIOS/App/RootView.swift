@@ -24,6 +24,17 @@ struct RootView: View {
                 .tag(AppTab.library)
 
                 NavigationStack {
+                    SearchView()
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    miniPlayer
+                }
+                .tabItem {
+                    Label("搜索", systemImage: "magnifyingglass")
+                }
+                .tag(AppTab.search)
+
+                NavigationStack {
                     FavoritesView()
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -129,6 +140,7 @@ struct RootView: View {
 
 enum AppTab: String, Hashable {
     case library
+    case search
     case favorites
     case playlists
     case settings

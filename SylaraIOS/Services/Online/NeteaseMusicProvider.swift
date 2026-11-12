@@ -1,0 +1,494 @@
+import Foundation
+
+/// 网易云音乐适配器，走平台对外的**明文**接口。
+///
+/// 桌面版用的是 `NeteaseCloudMusicApi`，那个包在 Node 里做 weapi/eapi 加密，
+/// 所以能拿 320K 甚至无损。iOS 上没有这个运行环境，这里只使用不需要加密的老接口：
+///
+/// - 搜索  `GET /api/search/get`
+/// - 歌词  `GET /api/song/lyric`
+/// - 直链  `GET /song/media/outer/url`（302 到 CDN，最高 128K MP3）
+///
+/// 代价是音质上限较低，好处是零依赖、不需要任何 Key 或服务端。
+/// 以后要做高音质，需要在这里补 weapi 加密（AES-128-CBC + RSA）后再走
+/// `song_url_v1`，其余调用方不用改。
+struct NeteaseMusicProvider: OnlineMusicProvider {
+    let baseURL: URL
+    /// The signed-in cookie header, empty when anonymous.
+    ///
+    /// Anonymous search works, but the platform answers a narrower result set
+    /// and refuses anything that needs an account. Passed in per request rather
+    /// than read from a global so a signed-out state cannot leak a stale value.
+    let cookie: String
+    private let http: OnlineHTTPClient
+
+    init(
+        baseURL: URL,
+        cookie: String = "",
+        http: OnlineHTTPClient = OnlineHTTPClient()
+    ) {
+        // Normalised once here: the stream URL is built by string concatenation
+        // below, and a base ending in "/" would produce "//song/..." — which the
+        // server answers with a 404 rather than a redirect.
+        let raw = baseURL.absoluteString
+        let trimmed = raw.hasSuffix("/") ? String(raw.dropLast()) : raw
+        self.baseURL = URL(string: trimmed) ?? baseURL
+        self.cookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.http = http
+    }
+
+    var id: String { "netease" }
+    var displayName: String { "网易云音乐" }
+
+    /// The site expects a browser-ish request. Without a referer and a cookie
+    /// the search endpoint answers with an empty result rather than an error,
+    /// which is indistinguishable from "no matches" to the caller.
+    private var headers: [String: String] {
+        // The anonymous fields and the session fields are one header: sending
+        // two `Cookie` headers gets only one of them through.
+        let anonymous = "os=ios; appver=8.10.90; osver=17.0"
+        let combined = cookie.isEmpty ? anonymous : anonymous + "; " + cookie
+        return [
+            "Referer": "https://music.163.com/",
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+                + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+            "Cookie": combined
+        ]
+    }
+
+    // MARK: - 搜索
+
+    func search(query: String, limit: Int, offset: Int) async throws -> OnlineSearchPage {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return OnlineSearchPage(tracks: [], hasMore: false)
+        }
+        let cappedLimit = min(max(limit, 1), 50)
+        let safeOffset = max(offset, 0)
+
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent("api/search/get"),
+            resolvingAgainstBaseURL: false
+        ) else {
+            throw OnlineMusicError.notConfigured
+        }
+        components.queryItems = [
+            URLQueryItem(name: "s", value: trimmed),
+            URLQueryItem(name: "type", value: "1"),
+            URLQueryItem(name: "limit", value: String(cappedLimit)),
+            URLQueryItem(name: "offset", value: String(safeOffset))
+        ]
+        guard let url = components.url else {
+            throw OnlineMusicError.notConfigured
+        }
+
+        let response = try await http.decode(SearchResponse.self, from: url, headers: headers)
+        guard let result = response.result else {
+            // A 200 with no `result` is what the endpoint returns when it wants
+            // a cookie it did not get; reporting it as "no matches" would hide
+            // a broken source behind an empty list.
+            throw OnlineMusicError.malformedResponse
+        }
+        let rawSongs = result.songs ?? []
+        let tracks = rawSongs.compactMap(track(from:))
+        let total = result.songCount ?? tracks.count
+        return OnlineSearchPage(
+            tracks: tracks,
+            hasMore: safeOffset + rawSongs.count < total
+        )
+    }
+
+    private func track(from raw: RawSong) -> OnlineTrack? {
+        let externalID = String(raw.id)
+        guard !externalID.isEmpty else { return nil }
+        // The endpoint answers with `artists`/`album`; the newer v3 shape uses
+        // `ar`/`al`. Both are read so a server-side switch does not empty the
+        // artist and album columns.
+        let artistNames = (raw.artists ?? raw.ar ?? []).compactMap(\.name)
+        let album = raw.album ?? raw.al
+        let durationMs = Double(raw.duration ?? raw.dt ?? 0)
+        return OnlineTrack(
+            providerID: id,
+            externalID: externalID,
+            title: (raw.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            artist: artistNames.joined(separator: " / "),
+            album: (album?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            duration: durationMs > 0 ? durationMs / 1000 : 0,
+            artworkURL: artworkURL(from: album?.picUrl)
+        )
+    }
+
+    /// Covers come back as `http://p1.music.126.net/...` on older rows. ATS
+    /// blocks plain http, and the host serves https, so the scheme is upgraded
+    /// rather than dropped. The `param` suffix asks for a right-sized image
+    /// instead of the full-size original.
+    private func artworkURL(from raw: String?) -> URL? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("//") {
+            text = "https:" + text
+        }
+        guard let upgraded = URL(string: text)?.upgradedToHTTPS else { return nil }
+        return upgraded.appendingQuery(["param": "300y300"])
+    }
+
+    // MARK: - 播放地址
+
+    func streamURL(for track: OnlineTrack) async throws -> URL {
+        // The outer endpoint is a redirect to a signed CDN link that expires, so
+        // nothing here is cached by the app: `AVPlayer` follows the 302 itself
+        // and a failure surfaces as an unplayable item, which the player
+        // already reports in words the user can act on.
+        //
+        // The id is validated before it becomes part of a path: a value with a
+        // slash or a query separator would silently address a different URL.
+        guard track.externalID.allSatisfy({ $0.isNumber }), !track.externalID.isEmpty else {
+            throw OnlineMusicError.noStream
+        }
+        // A signed-in account is usually entitled to well above the anonymous
+        // 128K, so the documented URL route is tried first. Any failure here is
+        // not fatal: the public route below still produces sound, just at a
+        // lower bitrate, which is better than refusing to play.
+        if !cookie.isEmpty, let high = try? await highQualityStreamURL(for: track) {
+            return high
+        }
+        guard let url = URL(
+            string: "\(baseURL.absoluteString)/song/media/outer/url?id=\(track.externalID).mp3"
+        ) else {
+            throw OnlineMusicError.noStream
+        }
+        // The redirect is followed here rather than by AVPlayer: see
+        // `OnlineHTTPClient.resolveRedirect`. The target expires, which is why
+        // this call is made on every playback and the result is never stored.
+        return try await http.resolveRedirect(from: url, headers: headers)
+    }
+
+    // MARK: - 歌词
+
+    func lyrics(for track: OnlineTrack) async throws -> OnlineLyricsPayload? {
+        guard track.externalID.allSatisfy({ $0.isNumber }), !track.externalID.isEmpty else {
+            return nil
+        }
+        guard let url = baseURL
+            .appendingPathComponent("api/song/lyric")
+            .appendingQuery([
+                "id": track.externalID,
+                "lv": "1",
+                "kv": "1",
+                "tv": "-1"
+            ])
+        else {
+            return nil
+        }
+
+        let response = try await http.decode(LyricResponse.self, from: url, headers: headers)
+        // `klyric` is the karaoke body with word-level timing; it is preferred
+        // when present because the parser understands its per-character
+        // timestamps, and it falls back to `lrc` otherwise.
+        let body = response.klyric?.lyric?.nonEmpty
+            ?? response.lrc?.lyric?.nonEmpty
+        guard body != nil || response.tlyric?.lyric?.nonEmpty != nil else { return nil }
+        return OnlineLyricsPayload(
+            lrc: body,
+            translation: response.tlyric?.lyric?.nonEmpty
+        )
+    }
+}
+
+// MARK: - 响应模型
+
+private struct SearchResponse: Decodable {
+    struct Result: Decodable {
+        let songCount: Int?
+        let songs: [RawSong]?
+    }
+
+    let result: Result?
+}
+
+/// Tolerant by design: field names differ between the two search endpoints the
+/// platform serves, and a hard requirement on either shape turns a cosmetic API
+/// change into "no results at all".
+private struct RawSong: Decodable {
+    struct Named: Decodable { let name: String? }
+    struct Album: Decodable {
+        let name: String?
+        let picUrl: String?
+    }
+
+    let id: Int
+    let name: String?
+    let duration: Int?
+    let dt: Int?
+    let artists: [Named]?
+    let ar: [Named]?
+    let album: Album?
+    let al: Album?
+}
+
+private struct LyricResponse: Decodable {
+    struct Body: Decodable { let lyric: String? }
+
+    let lrc: Body?
+    let tlyric: Body?
+    let klyric: Body?
+}
+
+private extension String {
+    var nonEmpty: String? {
+        let value = trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+}
+
+// MARK: - 账号、歌单与推荐（weapi）
+
+/// Everything below requires a signed request.
+///
+/// The public endpoints used by `search` and `lyrics` answer in plain form, but
+/// the account routes were moved behind the platform's request signing years ago
+/// and answer `-460` to anything else. `NeteaseCrypto` produces the two fields
+/// those routes want; this extension only deals in paths and payloads.
+extension NeteaseMusicProvider {
+    /// The signed-in account, or `nil` when the cookie is missing or expired.
+    func account() async throws -> NeteaseAccount? {
+        let data = try await weapiData("w/nuser/account/get", body: [:])
+        let response = try decode(AccountResponse.self, from: data)
+        guard let userID = response.profile?.userId ?? response.account?.id, userID > 0 else {
+            return nil
+        }
+        return NeteaseAccount(
+            userID: userID,
+            nickname: response.profile?.nickname ?? "",
+            avatarURL: response.profile?.avatarUrl.flatMap { URL(string: $0)?.upgradedToHTTPS }
+        )
+    }
+
+    /// Playlists the account created plus the ones it collected.
+    func userPlaylists(userID: Int64) async throws -> [NeteasePlaylist] {
+        let data = try await weapiData(
+            "user/playlist",
+            body: ["uid": userID, "limit": 1000, "offset": 0, "includeVideo": true]
+        )
+        let response = try decode(PlaylistsResponse.self, from: data)
+        return (response.playlist ?? []).compactMap { item in
+            guard let id = item.id else { return nil }
+            let creatorID = item.creator?.userId ?? item.userId ?? 0
+            return NeteasePlaylist(
+                id: String(id),
+                name: item.name ?? "",
+                coverURL: item.coverImgUrl.flatMap { URL(string: $0)?.upgradedToHTTPS },
+                trackCount: item.trackCount ?? 0,
+                creatorID: creatorID,
+                isOwned: creatorID == userID
+            )
+        }
+    }
+
+    /// The tracks of one playlist.
+    ///
+    /// `v6/playlist/detail` answers with the rows inline for most playlists, but
+    /// switches to id-only for large ones; the song-detail route fills those in.
+    /// Handling both here keeps every caller from having to know which shape it
+    /// got.
+    func playlistTracks(playlistID: String) async throws -> [OnlineTrack] {
+        let data = try await weapiData(
+            "v6/playlist/detail",
+            body: ["id": playlistID, "n": 1000, "s": 8]
+        )
+        let response = try decode(PlaylistDetailResponse.self, from: data)
+        guard let detail = response.playlist else { return [] }
+
+        let inline = (detail.tracks ?? []).compactMap(track(from:))
+        if !inline.isEmpty { return inline }
+
+        let ids = (detail.trackIds ?? []).compactMap(\.id)
+        guard !ids.isEmpty else { return [] }
+        return try await songDetails(ids: ids)
+    }
+
+    /// 每日推荐. Requires a signed-in account; anonymous callers get 301.
+    func dailyRecommendations() async throws -> [OnlineTrack] {
+        let data = try await weapiData("v3/discovery/recommend/songs", body: [:])
+        let response = try decode(DailyResponse.self, from: data)
+        return (response.data?.dailySongs ?? []).compactMap(track(from:))
+    }
+
+    /// The best bitrate the account may stream, or `nil` to fall back.
+    ///
+    /// `exhigh` is 320K. The platform decides what the account qualifies for and
+    /// answers with whatever it will serve, so asking for the top tier is safe:
+    /// a free account simply gets a lower one back.
+    func highQualityStreamURL(for track: OnlineTrack) async throws -> URL? {
+        guard !cookie.isEmpty,
+              !track.externalID.isEmpty,
+              track.externalID.allSatisfy(\.isNumber) else {
+            return nil
+        }
+        let data = try await weapiData(
+            "song/enhance/player/url/v1",
+            body: [
+                "ids": "[\(track.externalID)]",
+                "level": "exhigh",
+                "encodeType": "aac"
+            ]
+        )
+        let response = try decode(StreamResponse.self, from: data)
+        guard let raw = response.data?.first?.url, !raw.isEmpty else { return nil }
+        return URL(string: raw)?.upgradedToHTTPS
+    }
+
+    // MARK: - 请求
+
+    private func songDetails(ids: [Int]) async throws -> [OnlineTrack] {
+        guard !ids.isEmpty else { return [] }
+        // This route wants the id list as a JSON *string*, not an array — the
+        // one shape difference that silently returns an empty song list.
+        let payload = "[" + ids.map { "{\"id\":\($0)}" }.joined(separator: ",") + "]"
+        let data = try await weapiData("v3/song/detail", body: ["c": payload])
+        let response = try decode(SongDetailResponse.self, from: data)
+        return (response.songs ?? []).compactMap(track(from:))
+    }
+
+    private var csrfToken: String {
+        guard let range = cookie.range(of: "__csrf=") else { return "" }
+        return String(cookie[range.upperBound...].prefix { $0 != ";" })
+    }
+
+    private func weapiData(_ path: String, body: [String: Any]) async throws -> Data {
+        var object = body
+        // Read routes mostly ignore it, but the platform rejects some of them
+        // without a token that matches the cookie, and sending it costs nothing.
+        let token = csrfToken
+        if !token.isEmpty {
+            object["csrf_token"] = token
+        }
+        guard let signed = NeteaseCrypto.sign(object) else {
+            // Signing failing locally is indistinguishable from the server
+            // rejecting it, and both mean "this request cannot be made".
+            throw OnlineMusicError.encryptionRejected
+        }
+        guard let url = URL(string: "\(baseURL.absoluteString)/weapi/\(path)") else {
+            throw OnlineMusicError.notConfigured
+        }
+        let data = try await http.post(
+            form: ["params": signed.params, "encSecKey": signed.encSecKey],
+            to: url,
+            headers: headers
+        )
+        try checkCode(in: data, path: path)
+        return data
+    }
+
+    /// Turns the platform's numeric codes into errors a person can act on.
+    ///
+    /// A `-460` in particular used to be reported as "no results", which is the
+    /// most misleading outcome available: the request never reached the logic
+    /// that would have produced results.
+    private func checkCode(in data: Data, path: String) throws {
+        struct CodeOnly: Decodable { let code: Int? }
+        let code = (try? JSONDecoder().decode(CodeOnly.self, from: data))?.code
+        switch code {
+        case .some(200), .some(2000):
+            return
+        case .some(301):
+            throw OnlineMusicError.notLoggedIn
+        case .some(-460):
+            AppLog.log("weapi rejected the signed request: \(path)")
+            throw OnlineMusicError.encryptionRejected
+        case .some(let value):
+            AppLog.log("weapi \(path) returned code \(value)")
+            throw OnlineMusicError.providerRejected(value)
+        case .none:
+            // No code at all: let the caller's decode report the real problem.
+            return
+        }
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            AppLog.log("weapi decode failed for \(T.self): \(error)")
+            throw OnlineMusicError.malformedResponse
+        }
+    }
+}
+
+// MARK: - 响应模型
+
+private struct AccountResponse: Decodable {
+    struct Profile: Decodable {
+        let userId: Int64?
+        let nickname: String?
+        let avatarUrl: String?
+    }
+    struct Account: Decodable {
+        let id: Int64?
+    }
+
+    let account: Account?
+    let profile: Profile?
+}
+
+private struct PlaylistsResponse: Decodable {
+    struct Item: Decodable {
+        struct Creator: Decodable {
+            let userId: Int64?
+        }
+
+        let id: Int64?
+        let name: String?
+        let coverImgUrl: String?
+        let trackCount: Int?
+        let userId: Int64?
+        let creator: Creator?
+    }
+
+    let playlist: [Item]?
+}
+
+private struct PlaylistDetailResponse: Decodable {
+    struct Detail: Decodable {
+        struct Creator: Decodable {
+            let userId: Int64?
+        }
+        struct TrackID: Decodable {
+            let id: Int?
+        }
+
+        let id: Int64?
+        let name: String?
+        let coverImgUrl: String?
+        let trackCount: Int?
+        let creator: Creator?
+        let tracks: [RawSong]?
+        let trackIds: [TrackID]?
+    }
+
+    let playlist: Detail?
+}
+
+private struct SongDetailResponse: Decodable {
+    let songs: [RawSong]?
+}
+
+private struct DailyResponse: Decodable {
+    struct Payload: Decodable {
+        let dailySongs: [RawSong]?
+    }
+
+    let data: Payload?
+}
+
+private struct StreamResponse: Decodable {
+    struct Item: Decodable {
+        let url: String?
+        let br: Int?
+        let level: String?
+    }
+
+    let data: [Item]?
+}

@@ -6,6 +6,7 @@ struct SylaraApp: App {
     @State private var settings: AppSettings
     @State private var library: LibraryStore
     @State private var lyricsService: LyricsService
+    @State private var onlineService: OnlineMusicService
     @State private var player: AudioPlayerService
 
     private let container: ModelContainer
@@ -18,9 +19,11 @@ struct SylaraApp: App {
         let container = LibraryStore.makeContainer()
         let library = LibraryStore(container: container)
         let lyricsService = LyricsService()
+        let onlineService = OnlineMusicService(settings: settings)
         let player = AudioPlayerService(
             library: library,
-            lyricsService: lyricsService
+            lyricsService: lyricsService,
+            onlineService: onlineService
         )
         library.onMediaLibrarySongsDeleted = { [weak player] songs in
             player?.handleDeletedSongs(songs)
@@ -29,6 +32,7 @@ struct SylaraApp: App {
         _settings = State(initialValue: settings)
         _library = State(initialValue: library)
         _lyricsService = State(initialValue: lyricsService)
+        _onlineService = State(initialValue: onlineService)
         _player = State(initialValue: player)
         self.container = container
 
@@ -44,6 +48,7 @@ struct SylaraApp: App {
                 .environment(settings)
                 .environment(library)
                 .environment(lyricsService)
+                .environment(onlineService)
                 .environment(player)
                 .modelContainer(container)
                 .preferredColorScheme(settings.appearance.colorScheme)

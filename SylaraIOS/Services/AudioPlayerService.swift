@@ -64,6 +64,9 @@ final class AudioPlayerService {
 
     @ObservationIgnored private let library: LibraryStore
     @ObservationIgnored private let lyricsService: LyricsService
+    /// Resolves stream URLs for songs that live on an online provider. Never
+    /// asked to do anything unless the current song's source is `.online`.
+    @ObservationIgnored private let onlineService: OnlineMusicService
     @ObservationIgnored private let nowPlayingService = NowPlayingService()
     @ObservationIgnored private var avPlayer: AVPlayer?
     @ObservationIgnored private let systemPlayer = MPMusicPlayerController.applicationQueuePlayer
@@ -193,9 +196,15 @@ final class AudioPlayerService {
         case systemPlayer
     }
 
-    init(library: LibraryStore, lyricsService: LyricsService) {
+    /// Identifies the online stream resolution in flight, so a slow answer for a
+    /// song the user has already skipped past cannot start playing under the
+    /// new song.
+    @ObservationIgnored private var onlineResolveToken = 0
+
+    init(library: LibraryStore, lyricsService: LyricsService, onlineService: OnlineMusicService) {
         self.library = library
         self.lyricsService = lyricsService
+        self.onlineService = onlineService
         playbackMode = PlaybackMode(
             rawValue: UserDefaults.standard.string(forKey: SettingKey.playbackMode.rawValue) ?? ""
         ) ?? .stableRandom
@@ -986,6 +995,10 @@ final class AudioPlayerService {
         if song.source == .imported, let url = song.localURL {
             // A sandbox file is a real file URL, and seeking in one is reliable.
             prepareAVPlayer(url: url, song: song, startAt: currentTime, autoplay: autoplay)
+        } else if song.source == .online {
+            // The stream URL does not exist yet: it has to be requested from the
+            // provider, which makes this the only asynchronous branch here.
+            prepareOnlineSong(song, autoplay: autoplay)
         } else if let id = song.mediaLibraryID,
                   let item = MediaLibraryService.mediaItem(withPersistentID: id),
                   let assetURL = item.assetURL {
@@ -1030,7 +1043,8 @@ final class AudioPlayerService {
         url: URL,
         song: Song,
         startAt: TimeInterval,
-        autoplay: Bool
+        autoplay: Bool,
+        preciseTiming: Bool = true
     ) {
         AppLog.log("Preparing AVPlayer: \(url.absoluteString)")
         teardownCurrentBackend()
@@ -1047,10 +1061,16 @@ final class AudioPlayerService {
         // exactly the "lyrics ahead of the sound" and "same spot, different audio"
         // reports. The flag makes AVFoundation parse enough of the stream to seek
         // precisely.
-        let asset = AVURLAsset(
-            url: url,
-            options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
-        )
+        //
+        // It is turned off for online streams, where the opposite is true: a
+        // remote asset cannot supply its summary information without downloading,
+        // so asking for precise timing makes the item stay `.unknown` until a
+        // large part of the file has arrived — the first second of an online song
+        // then takes as long as a download. Progressive MP3 over HTTP already
+        // supports byte-range seeking, which is accurate enough here.
+        let asset = preciseTiming
+            ? AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            : AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
         itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor in
@@ -1101,6 +1121,71 @@ final class AudioPlayerService {
         pendingAutoplay = autoplay
         if !autoplay {
             isPlaying = false
+        }
+    }
+
+    /// Fetches a playable URL for an online song and starts it.
+    ///
+    /// The URL is requested here rather than stored on the song. Providers sign
+    /// their CDN links and they expire within the hour, so a value persisted
+    /// alongside the queue would be dead by the next launch. This is the iOS
+    /// equivalent of the desktop build's `sylara://stream` proxy: the same
+    /// "resolve on demand, never persist" rule, without a local server.
+    private func prepareOnlineSong(_ song: Song, autoplay: Bool) {
+        teardownCurrentBackend()
+        // Restoring the last session must not touch the network. The song is
+        // shown as paused with its stored metadata, and `resume()` prepares it
+        // for real when the user taps play — its `.none` backend case already
+        // re-enters `playCurrent`.
+        guard autoplay else {
+            isPlaying = false
+            isBuffering = false
+            return
+        }
+        // Nothing is playable yet, but the interface should say "缓冲中" rather
+        // than claim a paused song. The flag is cleared by whichever outcome
+        // arrives below.
+        isBuffering = true
+        let songID = song.id
+        onlineResolveToken += 1
+        let token = onlineResolveToken
+        AppLog.log(
+            "Resolving online stream: \(song.title) "
+                + "(provider=\(song.onlineProviderID ?? "nil"), id=\(song.externalID ?? "nil"))"
+        )
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let url = try await self.onlineService.streamURL(for: song)
+                // The user may have skipped on while the provider was answering.
+                // Starting this stream now would play the wrong song under the
+                // right song's name — the exact failure the seek work removed
+                // from the local path.
+                guard token == self.onlineResolveToken, self.currentSong?.id == songID else {
+                    AppLog.log("Online stream resolved but superseded; discarding")
+                    return
+                }
+                AppLog.log("Online stream resolved: \(url.absoluteString)")
+                self.prepareAVPlayer(
+                    url: url,
+                    song: song,
+                    startAt: self.currentTime,
+                    autoplay: autoplay,
+                    preciseTiming: false
+                )
+            } catch {
+                guard token == self.onlineResolveToken, self.currentSong?.id == songID else {
+                    return
+                }
+                self.isBuffering = false
+                self.isPlaying = false
+                AppLog.log("Online stream resolve failed: \(error.localizedDescription)")
+                self.library.errorPresentation = AppErrorPresentation(
+                    title: "无法播放在线歌曲",
+                    message: error.localizedDescription
+                )
+            }
         }
     }
 
@@ -1841,7 +1926,16 @@ final class AudioPlayerService {
         // would fault on the next property access.
         let songID = song.id
         let songDuration = song.duration
-        let document = await lyricsService.lyrics(for: song)
+        var document = await lyricsService.lyrics(for: song)
+        // An online song has no file, so every local source is empty by
+        // definition. Asking the provider (and then lrclib) is the only source
+        // left, and it is worth a network round trip before telling the user
+        // there are no lyrics.
+        if document.lines.isEmpty, song.source == .online {
+            if let fetched = await fetchOnlineLyrics(for: song) {
+                document = fetched
+            }
+        }
         guard currentSong?.id == songID else { return }
         let offset = storedLyricsOffset(for: songID)
         lyricsOffset = offset
@@ -1867,6 +1961,31 @@ final class AudioPlayerService {
         lyricsState = resolved.lines.isEmpty ? .unavailable : .available
         updateLyricIndex()
         updateNowPlaying()
+    }
+
+    /// Fetches lyrics for a song that owns no local file.
+    ///
+    /// The result is written through `attachExternalLyrics`, which stores it as
+    /// an ordinary `.lrc` bound to the song. That means the next launch reads it
+    /// off disk instead of the network, and the per-song lyrics offset keeps
+    /// working exactly as it does for imported files.
+    private func fetchOnlineLyrics(for song: Song) async -> LyricsDocument? {
+        let songID = song.id
+        let songDuration = song.duration
+        guard let payload = await onlineService.lyrics(for: song) else { return nil }
+        guard currentSong?.id == songID else { return nil }
+        // The provider returns the original and the translation as two separate
+        // bodies. The parser groups lines by timestamp rather than by position,
+        // so concatenating the two is enough for a translated line to be paired
+        // with the line it belongs to.
+        let merged = [payload.lrc, payload.translation]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        guard !merged.isEmpty else { return nil }
+        try? lyricsService.attachExternalLyrics(merged, to: song)
+        AppLog.log("Online lyrics fetched for \(song.title), chars=\(merged.count)")
+        return LyricsParser.parse(merged, duration: songDuration)
     }
 
     /// Asks the lyrics service for an instrumented copy without holding the model

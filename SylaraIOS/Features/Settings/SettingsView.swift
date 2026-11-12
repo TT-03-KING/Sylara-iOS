@@ -19,10 +19,14 @@ struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
+    @Environment(OnlineMusicService.self) private var online
 
     /// The picker has no notion of "how long is left", so it reads as "关闭" when
     /// no timer is armed and remembers the last choice otherwise.
     @State private var lastSleepTimerMinutes = 30
+    @State private var showsOnlineLogin = false
+    @State private var isRunningSelfCheck = false
+    @State private var selfCheckReport: String?
 
     var body: some View {
         Form {
@@ -30,6 +34,7 @@ struct SettingsView: View {
             appearanceSection
             lyricsEntrySection
             librarySection
+            onlineSection
             otherSection
         }
         .scrollContentBackground(.hidden)
@@ -49,6 +54,20 @@ struct SettingsView: View {
             Color.clear
                 .frame(height: LayoutMetrics.miniPlayerTotalHeight)
                 .allowsHitTesting(false)
+        }
+        .sheet(isPresented: $showsOnlineLogin) {
+            OnlineLoginSheet()
+        }
+        .alert(
+            "连接自检",
+            isPresented: Binding(
+                get: { selfCheckReport != nil },
+                set: { if !$0 { selfCheckReport = nil } }
+            )
+        ) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(selfCheckReport ?? "")
         }
     }
 
@@ -244,6 +263,84 @@ struct SettingsView: View {
             .onChange(of: settings.playlistSort) { _, _ in
                 library.noteSortPreferenceChanged()
             }
+        }
+    }
+
+    // MARK: - 在线音乐
+
+    /// Off by default, and the address stays editable.
+    ///
+    /// The endpoints behind an online source are not something this app
+    /// controls: they move, they rate-limit, and a user who runs a mirror
+    /// should be able to point at it without waiting for a release.
+    private var onlineSection: some View {
+        @Bindable var settings = settings
+
+        return Section {
+            SettingsRow(
+                title: "在线搜索",
+                detail: "在「搜索」页查找在线歌曲"
+            ) {
+                Toggle("在线搜索", isOn: $settings.onlineSearchEnabled)
+                    .labelsHidden()
+            }
+
+            SettingsRow(
+                title: "账号",
+                detail: online.session.isLoggedIn
+                    ? "已登录，可播放账号权益内的歌曲"
+                    : "未登录，部分歌曲无法播放"
+            ) {
+                Button(online.session.isLoggedIn ? "退出" : "登录") {
+                    if online.session.isLoggedIn {
+                        Task { @MainActor in
+                            await online.session.signOut()
+                            // Cached results belong to the account that produced
+                            // them; keeping them after a logout would show rows
+                            // the new session cannot play.
+                            online.clear()
+                        }
+                    } else {
+                        showsOnlineLogin = true
+                    }
+                }
+                .buttonStyle(.borderless)
+            }
+            .disabled(!settings.onlineSearchEnabled)
+
+            SettingsRow(title: "音源地址") {
+                TextField("https://music.163.com", text: $settings.onlineAPIBaseURL)
+                    .multilineTextAlignment(.trailing)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+            }
+            .disabled(!settings.onlineSearchEnabled)
+
+            SettingsRow(
+                title: "连接自检",
+                detail: "逐个检查搜索、直链和歌词接口"
+            ) {
+                Button(isRunningSelfCheck ? "检查中…" : "开始") {
+                    isRunningSelfCheck = true
+                    Task { @MainActor in
+                        let report = await online.runSelfCheck()
+                        selfCheckReport = report
+                        isRunningSelfCheck = false
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(isRunningSelfCheck)
+            }
+            .disabled(!settings.onlineSearchEnabled)
+        } header: {
+            Text("在线音乐")
+        } footer: {
+            Text(
+                "开启后可在「搜索」页查找在线歌曲。在线歌曲会作为记录加入资料库，"
+                    + "不下载音频，播放时实时向音源请求播放地址。"
+                    + "音质上限取决于音源接口，目前为 128K。"
+            )
         }
     }
 

@@ -46,6 +46,10 @@ enum SettingKey: String {
     case animatedArtworkEnabled = "sylara.ios.animatedArtworkEnabled"
     case lockScreenFullScreenEffect = "sylara.ios.lockScreenFullScreenEffect"
 
+    // Online source
+    case onlineSearchEnabled = "sylara.ios.onlineSearchEnabled"
+    case onlineAPIBaseURL = "sylara.ios.onlineAPIBaseURL"
+
     // Navigation
     case selectedTab = "sylara.ios.selectedTab"
 

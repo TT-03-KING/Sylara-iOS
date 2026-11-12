@@ -388,6 +388,9 @@ final class LibraryStore {
     /// Only songs with non ASCII text can have been decoded with the wrong
     /// charset, so pure ASCII titles are skipped entirely.
     private static func needsTagCheck(_ song: Song) -> Bool {
+        // An online song has no file to read tags from. Trying anyway would
+        // stamp `metadataCheckedAt` on it for nothing and log a failure.
+        guard song.source != .online else { return false }
         let text = song.title + song.artist + song.album
         return !text.unicodeScalars.allSatisfy(\.isASCII)
     }
@@ -712,6 +715,92 @@ final class LibraryStore {
         } catch {
             AppLog.log("System media library import failed: \(error.localizedDescription)")
             present(error, title: "媒体库导入失败")
+        }
+    }
+
+    /// Adds search results to the library as streamable songs.
+    ///
+    /// Written as a separate entry point rather than another `ImportedSongCandidate`
+    /// path on purpose: an online song has no file, no size, no tag reading and
+    /// no post-import maintenance, so it shares none of the import pipeline.
+    ///
+    /// Artwork is fetched by the caller through the closure — the store stays
+    /// unaware of the online service, which keeps the dependency pointing one
+    /// way (service → store) instead of both.
+    @discardableResult
+    func addOnlineSongs(
+        _ tracks: [OnlineTrack],
+        artwork: (OnlineTrack) async -> Data?
+    ) async -> [Song] {
+        guard !tracks.isEmpty else { return [] }
+        importBatchStart = Date()
+
+        do {
+            let existingSongs = try fetchSongs()
+            var existingExternalIDs = Set(
+                existingSongs.compactMap { $0.source == .online ? $0.externalID : nil }
+            )
+            var existingKeys = Set(existingSongs.map(\.matchKey))
+            var added: [Song] = []
+            var skipped = 0
+            var sequence = 0
+
+            for track in tracks {
+                // Dedupe on the provider id first: a re-search returns the same
+                // rows, and the title/artist spelling is not stable enough to
+                // rely on.
+                guard !existingExternalIDs.contains(track.externalID) else {
+                    skipped += 1
+                    continue
+                }
+
+                let song = Song(
+                    title: track.title.isEmpty ? "未知歌曲" : track.title,
+                    artist: track.displayArtist,
+                    album: track.displayAlbum,
+                    duration: track.duration,
+                    source: .online,
+                    externalID: track.externalID,
+                    onlineProviderID: track.providerID,
+                    dateAdded: importTimestamp(sequence: sequence)
+                )
+
+                // A local copy of the same recording already wins: adding a
+                // second row would show the song twice and split its play
+                // count. The exact key includes the duration, so this only
+                // rejects what is genuinely the same recording.
+                if existingKeys.contains(song.matchKey) {
+                    skipped += 1
+                    continue
+                }
+
+                existingExternalIDs.insert(track.externalID)
+                existingKeys.insert(song.matchKey)
+                context.insert(song)
+                sequence += 1
+
+                if let data = await artwork(track) {
+                    ArtworkImageCache.shared.remove(songID: song.id)
+                    song.artworkData = data
+                }
+                added.append(song)
+            }
+
+            try save()
+            if !added.isEmpty {
+                sortRevision += 1
+            }
+            notify(
+                added.isEmpty
+                    ? (skipped > 0 ? "这些歌曲已经在资料库中" : "没有添加任何歌曲")
+                    : "已加入 \(added.count) 首在线歌曲"
+            )
+            AppLog.log("Online songs added: \(added.count), skipped=\(skipped)")
+            return added
+        } catch {
+            AppLog.log("Adding online songs failed: \(error.localizedDescription)")
+            present(error, title: "加入在线歌曲失败")
+            return []
         }
     }
 

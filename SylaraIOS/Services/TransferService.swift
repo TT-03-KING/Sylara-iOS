@@ -55,6 +55,8 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var playerHeaderYOffset: Double?
     var animatedArtworkEnabled: Bool?
     var lockScreenFullScreenEffect: Bool?
+    var onlineSearchEnabled: Bool?
+    var onlineAPIBaseURL: String?
 
     init(
         appearance: String,
@@ -77,7 +79,9 @@ struct AppSettingsSnapshot: Codable, Equatable {
         playerTextWeight: Int?,
         playerHeaderYOffset: Double?,
         animatedArtworkEnabled: Bool?,
-        lockScreenFullScreenEffect: Bool?
+        lockScreenFullScreenEffect: Bool?,
+        onlineSearchEnabled: Bool? = nil,
+        onlineAPIBaseURL: String? = nil
     ) {
         self.appearance = appearance
         self.launchAnimationDuration = launchAnimationDuration
@@ -100,6 +104,8 @@ struct AppSettingsSnapshot: Codable, Equatable {
         self.playerHeaderYOffset = playerHeaderYOffset
         self.animatedArtworkEnabled = animatedArtworkEnabled
         self.lockScreenFullScreenEffect = lockScreenFullScreenEffect
+        self.onlineSearchEnabled = onlineSearchEnabled
+        self.onlineAPIBaseURL = onlineAPIBaseURL
     }
 
     init(from decoder: Decoder) throws {
@@ -125,6 +131,8 @@ struct AppSettingsSnapshot: Codable, Equatable {
         playerHeaderYOffset = try container.decodeIfPresent(Double.self, forKey: .playerHeaderYOffset)
         animatedArtworkEnabled = try container.decodeIfPresent(Bool.self, forKey: .animatedArtworkEnabled)
         lockScreenFullScreenEffect = try container.decodeIfPresent(Bool.self, forKey: .lockScreenFullScreenEffect)
+        onlineSearchEnabled = try container.decodeIfPresent(Bool.self, forKey: .onlineSearchEnabled)
+        onlineAPIBaseURL = try container.decodeIfPresent(String.self, forKey: .onlineAPIBaseURL)
     }
 }
 

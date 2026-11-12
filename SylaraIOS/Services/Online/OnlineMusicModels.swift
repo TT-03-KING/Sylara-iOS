@@ -1,0 +1,132 @@
+import Foundation
+
+/// One result row from an online provider.
+///
+/// A value type on purpose. Search results are transient: they live in the
+/// search screen only, and the few a user keeps are copied into a `Song` row.
+/// Keeping them out of SwiftData means a search that returns 30 hits does not
+/// touch the library database at all.
+struct OnlineTrack: Identifiable, Hashable, Sendable {
+    /// Which provider produced this row ("netease"). Stored with the song so a
+    /// later playback knows where to ask for a stream.
+    let providerID: String
+    /// The provider's own id for the track. Together with `providerID` this is
+    /// what makes a song identifiable across syncs — the title/artist pair is
+    /// not, because tags differ between the provider and the local file.
+    let externalID: String
+    var title: String
+    var artist: String
+    var album: String
+    var duration: TimeInterval
+    /// Already normalised to https by the provider. `nil` when the provider
+    /// returned no cover.
+    var artworkURL: URL?
+
+    var id: String { "\(providerID):\(externalID)" }
+
+    var displayArtist: String {
+        let trimmed = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "未知歌手" : trimmed
+    }
+
+    var displayAlbum: String {
+        let trimmed = album.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "未知专辑" : trimmed
+    }
+
+    var durationText: String {
+        guard duration.isFinite, duration > 0 else { return "--:--" }
+        let total = Int(duration.rounded())
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+/// One page of search results.
+struct OnlineSearchPage: Sendable {
+    var tracks: [OnlineTrack]
+    /// Whether the provider believes there are more results behind this page.
+    var hasMore: Bool
+}
+
+/// Lyrics as the provider returns them: an LRC body plus an optional
+/// translation body, both still unparsed.
+///
+/// Kept as raw text because the existing `LyricsParser` already understands
+/// every dialect that matters here — line-timed LRC, karaoke multi-timestamp
+/// lines, word-level timing and paired translation lines.
+struct OnlineLyricsPayload: Sendable {
+    var lrc: String?
+    var translation: String?
+
+    var isEmpty: Bool {
+        (lrc?.isEmpty ?? true) && (translation?.isEmpty ?? true)
+    }
+}
+
+enum OnlineMusicError: LocalizedError {
+    case notConfigured
+    case badResponse(Int)
+    case serviceUnavailable
+    case noStream
+    case malformedResponse
+    /// The provider answered 301: the cookie is missing or expired.
+    case notLoggedIn
+    /// The provider answered -460: the signed request was rejected.
+    ///
+    /// This is the one failure that looks identical to every other from the
+    /// outside — the body simply carries a code. Naming it makes the difference
+    /// between "sign in again" and "the request signing is wrong" visible in the
+    /// self check.
+    case encryptionRejected
+    /// Any other non-200 code the provider returned.
+    case providerRejected(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .notConfigured:
+            return "还没有配置在线音源地址，请到设置里填写。"
+        case .badResponse(let status):
+            return "在线音源返回了错误状态（HTTP \(status)），接口可能已失效或暂时不可用。"
+        case .serviceUnavailable:
+            return "无法连接在线音源，请检查网络后重试。"
+        case .noStream:
+            return "这首歌暂时没有可用音源，可能已下架或受版权限制。"
+        case .malformedResponse:
+            return "在线音源的返回内容无法解析，接口格式可能已经变了。"
+        case .notLoggedIn:
+            return "登录状态已失效，请到「设置 › 在线音乐」重新登录。"
+        case .encryptionRejected:
+            return "音源拒绝了加密请求（-460），可能是请求签名不对，或该地区不可用。"
+        case .providerRejected(let code):
+            return "音源返回了错误码 \(code)。"
+        }
+    }
+}
+
+/// The signed-in account, as the provider describes it.
+struct NeteaseAccount: Sendable, Equatable {
+    var userID: Int64
+    var nickname: String
+    var avatarURL: URL?
+
+    var displayName: String {
+        nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "网易云用户" : nickname
+    }
+}
+
+/// A playlist on the provider's side.
+///
+/// Not to be confused with the app's own `Playlist` model: this one lives on the
+/// account, is read-only here, and its tracks are streamed rather than stored.
+struct NeteasePlaylist: Identifiable, Sendable, Equatable {
+    let id: String
+    var name: String
+    var coverURL: URL?
+    var trackCount: Int
+    var creatorID: Int64
+    var isOwned: Bool
+
+    var displayName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名歌单" : name
+    }
+}

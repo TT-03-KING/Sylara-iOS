@@ -1,0 +1,439 @@
+import Foundation
+import Observation
+import UIKit
+
+/// Drives online search: debouncing, paging, and the provider call that turns a
+/// stored song back into something playable.
+///
+/// This is the iOS counterpart of `services/music/index.js` on the desktop side,
+/// with one structural difference: there is no local proxy process, so the
+/// stream URL is resolved here, on demand, right before playback. Nothing about
+/// a resolved URL is persisted — those links expire, and a queue that stored one
+/// would be dead within the hour.
+@MainActor
+@Observable
+final class OnlineMusicService {
+    /// Text the user is searching for, mirrored so the view can bind to it.
+    private(set) var query = ""
+    private(set) var tracks: [OnlineTrack] = []
+    private(set) var isSearching = false
+    private(set) var isLoadingMore = false
+    private(set) var hasMore = false
+    private(set) var errorMessage: String?
+    /// True once a search has produced an answer, so the empty state can tell
+    /// "nothing typed yet" from "nothing found".
+    private(set) var hasSearched = false
+
+    // MARK: 首页（账号 / 每日推荐 / 我的歌单）
+
+    private(set) var account: NeteaseAccount?
+    private(set) var myPlaylists: [NeteasePlaylist] = []
+    private(set) var dailyTracks: [OnlineTrack] = []
+    private(set) var isLoadingHome = false
+    private(set) var homeError: String?
+    @ObservationIgnored private var hasLoadedHome = false
+
+    @ObservationIgnored private let settings: AppSettings
+    /// The signed-in account. Exposed because the settings screen and the login
+    /// sheet both read and write it.
+    let session: OnlineSession
+    @ObservationIgnored private let http = OnlineHTTPClient()
+    @ObservationIgnored private let lyricsFallback = LRCLIBLyricsFallback()
+    @ObservationIgnored private var offset = 0
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    /// Bumped per search so a slow response from an abandoned query cannot
+    /// overwrite the results of the query that replaced it.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var lyricsCache: [String: OnlineLyricsPayload] = [:]
+    @ObservationIgnored private var lyricsMisses: Set<String> = []
+    @ObservationIgnored private var artworkCache: [String: Data] = [:]
+
+    init(settings: AppSettings) {
+        self.settings = settings
+        self.session = OnlineSession()
+    }
+
+    var isEnabled: Bool { settings.onlineSearchEnabled }
+
+    var providerName: String { provider?.displayName ?? "在线音源" }
+
+    private var netease: NeteaseMusicProvider? {
+        guard settings.onlineSearchEnabled else { return nil }
+        let raw = settings.onlineAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, let url = URL(string: raw), let scheme = url.scheme else {
+            return nil
+        }
+        // Plain http would be blocked by App Transport Security on the device,
+        // and a silent block reads as "the server is down".
+        guard scheme.lowercased() == "https" else { return nil }
+        return NeteaseMusicProvider(baseURL: url, cookie: session.cookie)
+    }
+
+    private var provider: OnlineMusicProvider? { netease }
+
+    // MARK: - 搜索
+
+    /// Debounced entry point, called on every keystroke.
+    ///
+    /// Typing "七里香" used to be three requests; each one replaced the results
+    /// under the user's finger and could finish out of order.
+    func search(_ text: String) {
+        query = text
+        searchTask?.cancel()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            generation += 1
+            tracks = []
+            offset = 0
+            hasMore = false
+            hasSearched = false
+            errorMessage = nil
+            isSearching = false
+            return
+        }
+        isSearching = true
+        errorMessage = nil
+        searchTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, let self else { return }
+            await self.runSearch(trimmed, resetting: true)
+        }
+    }
+
+    func searchImmediately(_ text: String) {
+        searchTask?.cancel()
+        query = text
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isSearching = true
+        errorMessage = nil
+        searchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runSearch(trimmed, resetting: true)
+        }
+    }
+
+    func loadMore() {
+        guard hasMore, !isSearching, !isLoadingMore else { return }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isLoadingMore = true
+        let currentGeneration = generation
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runSearch(trimmed, resetting: false, generation: currentGeneration)
+        }
+    }
+
+    /// Called when the last row scrolls into view.
+    func loadMoreIfNeeded(current track: OnlineTrack) {
+        guard let index = tracks.firstIndex(of: track) else { return }
+        guard index >= tracks.count - 3 else { return }
+        loadMore()
+    }
+
+    private func runSearch(
+        _ text: String,
+        resetting: Bool,
+        generation expectedGeneration: Int? = nil
+    ) async {
+        if resetting {
+            generation += 1
+            offset = 0
+        }
+        let currentGeneration = expectedGeneration ?? generation
+        guard let provider else {
+            isSearching = false
+            isLoadingMore = false
+            errorMessage = OnlineMusicError.notConfigured.localizedDescription
+            return
+        }
+
+        do {
+            let page = try await provider.search(query: text, limit: 30, offset: offset)
+            guard currentGeneration == generation else { return }
+            tracks = resetting ? page.tracks : tracks + page.tracks
+            offset += page.tracks.count
+            hasMore = page.hasMore && !page.tracks.isEmpty
+            hasSearched = true
+            errorMessage = nil
+            AppLog.log("Online search '\(text)' returned \(page.tracks.count) (offset \(offset))")
+        } catch is CancellationError {
+            // A cancelled request is the expected outcome of typing fast.
+        } catch {
+            guard currentGeneration == generation else { return }
+            AppLog.log("Online search failed: \(error.localizedDescription)")
+            errorMessage = error.localizedDescription
+            if resetting {
+                tracks = []
+                hasSearched = true
+            }
+            hasMore = false
+        }
+        // Only the search that is still current owns the progress flags. A
+        // response that arrived late must not clear the spinner of the query
+        // the user has already typed.
+        if currentGeneration == generation {
+            isSearching = false
+            isLoadingMore = false
+        }
+    }
+
+    func clear() {
+        searchTask?.cancel()
+        generation += 1
+        query = ""
+        tracks = []
+        offset = 0
+        hasMore = false
+        hasSearched = false
+        isSearching = false
+        isLoadingMore = false
+        errorMessage = nil
+        // Signing in or out changes what the account routes will answer, so the
+        // cached home is dropped here rather than being shown under a different
+        // session.
+        clearHome()
+    }
+
+    // MARK: - 播放
+
+    /// A stored online song expressed as a provider row, so it can be handed to
+    /// the same code that resolved the URL when it was first searched.
+    func track(for song: Song) -> OnlineTrack? {
+        guard song.source == .online,
+              let externalID = song.externalID,
+              let providerID = song.onlineProviderID else {
+            return nil
+        }
+        return OnlineTrack(
+            providerID: providerID,
+            externalID: externalID,
+            title: song.title,
+            artist: song.artist,
+            album: song.album,
+            duration: song.duration,
+            artworkURL: nil
+        )
+    }
+
+    /// Resolves a playable URL. Called every time playback starts — never cached
+    /// across launches, see the type comment.
+    func streamURL(for song: Song) async throws -> URL {
+        guard let provider else { throw OnlineMusicError.notConfigured }
+        guard let track = track(for: song) else { throw OnlineMusicError.noStream }
+        return try await provider.streamURL(for: track)
+    }
+
+    // MARK: - 歌词
+
+    /// Provider lyrics first, lrclib second.
+    ///
+    /// Order matters: the platform's own lyric is timed against the exact
+    /// master being streamed, while lrclib's is timed against whatever release
+    /// its uploader had. A wrong offset is worse than no lyrics.
+    func lyrics(for song: Song) async -> OnlineLyricsPayload? {
+        guard let track = track(for: song) else { return nil }
+        let cacheKey = track.id
+        if let cached = lyricsCache[cacheKey] { return cached }
+        if lyricsMisses.contains(cacheKey) { return nil }
+
+        if let provider, let payload = try? await provider.lyrics(for: track), !payload.isEmpty {
+            lyricsCache[cacheKey] = payload
+            return payload
+        }
+
+        if let text = await lyricsFallback.lyrics(
+            title: track.title,
+            artist: track.artist,
+            album: track.album
+        ) {
+            let payload = OnlineLyricsPayload(lrc: text, translation: nil)
+            lyricsCache[cacheKey] = payload
+            return payload
+        }
+
+        // Negative results are remembered for the session only. Keeping them
+        // forever would hide a lyric that appears later on either service.
+        lyricsMisses.insert(cacheKey)
+        return nil
+    }
+
+    // MARK: - 首页
+
+    /// Loads the account, its playlists and the daily recommendations.
+    ///
+    /// Cached for the session unless `force` is set: the daily list changes once
+    /// a day, and re-requesting it on every tab switch spends the endpoint's
+    /// rate limit for nothing.
+    func loadHome(force: Bool = false) async {
+        guard let netease else {
+            homeError = OnlineMusicError.notConfigured.localizedDescription
+            return
+        }
+        if !force, hasLoadedHome { return }
+        if isLoadingHome { return }
+
+        isLoadingHome = true
+        homeError = nil
+        defer { isLoadingHome = false }
+
+        do {
+            guard let resolved = try await netease.account() else {
+                // A rejected cookie answers 301 rather than throw here, so this
+                // is the "signed out or expired" path.
+                account = nil
+                myPlaylists = []
+                dailyTracks = []
+                hasLoadedHome = true
+                return
+            }
+            account = resolved
+
+            // Sequential rather than concurrent: two failures need to be told
+            // apart, and one of them blanking the other's result is exactly the
+            // confusing outcome this is meant to avoid.
+            do {
+                myPlaylists = try await netease.userPlaylists(userID: resolved.userID)
+            } catch is CancellationError {
+                return
+            } catch {
+                myPlaylists = []
+                homeError = error.localizedDescription
+                AppLog.log("Online playlists failed: \(error.localizedDescription)")
+            }
+            do {
+                dailyTracks = try await netease.dailyRecommendations()
+            } catch is CancellationError {
+                return
+            } catch {
+                dailyTracks = []
+                if homeError == nil {
+                    homeError = error.localizedDescription
+                }
+                AppLog.log("Online daily failed: \(error.localizedDescription)")
+            }
+            hasLoadedHome = true
+        } catch is CancellationError {
+            // The tab was left while the request was in flight. Reporting that
+            // as a network failure would show an error the user cannot act on.
+            return
+        } catch {
+            account = nil
+            myPlaylists = []
+            dailyTracks = []
+            homeError = error.localizedDescription
+            AppLog.log("Online home failed: \(error.localizedDescription)")
+        }
+    }
+
+    func clearHome() {
+        hasLoadedHome = false
+        account = nil
+        myPlaylists = []
+        dailyTracks = []
+        homeError = nil
+    }
+
+    /// Tracks of an online playlist. Named apart from the `tracks` property so a
+    /// call site cannot accidentally read the search results instead.
+    func playlistTracks(of playlist: NeteasePlaylist) async throws -> [OnlineTrack] {
+        guard let netease else { throw OnlineMusicError.notConfigured }
+        return try await netease.playlistTracks(playlistID: playlist.id)
+    }
+
+    // MARK: - 自检
+
+    /// Walks the four calls the feature depends on and reports what each one
+    /// actually answered.
+    ///
+    /// This exists because an online source fails in ways that all look the same
+    /// from the outside: the region blocks the endpoint, the platform wants an
+    /// encrypted request, the cookie is stale, the CDN refuses the scheme. A
+    /// plain search box cannot tell those apart, and neither can a reader of the
+    /// code. Returning the real outcome of each step is what makes a remote
+    /// report actionable instead of "在线播放不了".
+    func runSelfCheck() async -> String {
+        guard let provider else {
+            return "在线搜索未开启，或音源地址不是有效的 https 地址。"
+        }
+        var lines: [String] = []
+        lines.append("音源：\(provider.displayName)")
+        lines.append("地址：\(settings.onlineAPIBaseURL)")
+        lines.append("账号：\(session.isLoggedIn ? "已登录" : "未登录")")
+
+        // The signed routes are checked first: they are the ones that fail with
+        // a bare code, and a code is only actionable when labelled.
+        if session.isLoggedIn, let netease {
+            do {
+                if let resolved = try await netease.account() {
+                    lines.append("账号信息：\(resolved.displayName)（uid \(resolved.userID)）")
+                    do {
+                        let playlists = try await netease.userPlaylists(userID: resolved.userID)
+                        lines.append("我的歌单：正常，\(playlists.count) 个")
+                    } catch {
+                        lines.append("我的歌单：失败 · \(error.localizedDescription)")
+                    }
+                    do {
+                        let daily = try await netease.dailyRecommendations()
+                        lines.append("每日推荐：正常，\(daily.count) 首")
+                    } catch {
+                        lines.append("每日推荐：失败 · \(error.localizedDescription)")
+                    }
+                } else {
+                    lines.append("账号信息：cookie 已失效，需要重新登录")
+                }
+            } catch {
+                lines.append("账号信息：失败 · \(error.localizedDescription)")
+            }
+        } else if !session.isLoggedIn {
+            lines.append("歌单 / 推荐：未登录，不可用")
+        }
+
+        do {
+            let page = try await provider.search(query: "周杰伦", limit: 3, offset: 0)
+            lines.append("搜索：正常，返回 \(page.tracks.count) 首")
+            guard let first = page.tracks.first else {
+                lines.append("搜索：返回了 0 条，接口可通但结果为空")
+                return lines.joined(separator: "\n")
+            }
+            lines.append("示例：\(first.title) — \(first.displayArtist)")
+
+            do {
+                let url = try await provider.streamURL(for: first)
+                lines.append("直链：\(url.scheme ?? "?")://\(url.host ?? "?")")
+            } catch {
+                lines.append("直链：失败 · \(error.localizedDescription)")
+            }
+
+            do {
+                let payload = try await provider.lyrics(for: first)
+                let hasLyrics = !(payload?.isEmpty ?? true)
+                lines.append("歌词：\(hasLyrics ? "正常" : "该曲无歌词")")
+            } catch {
+                lines.append("歌词：失败 · \(error.localizedDescription)")
+            }
+        } catch {
+            lines.append("搜索：失败 · \(error.localizedDescription)")
+            lines.append("提示：搜不到且提示解析失败时，接口可能需要加密请求，或该地区不可用。")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: - 封面
+    /// Downloads a cover so it can be stored with the song.
+    ///
+    /// The app's artwork cache is keyed by stored `Data` (or a media-library
+    /// id), so an online song has to own its cover bytes — an `https` URL alone
+    /// would not survive the existing artwork pipeline.
+    func artworkData(for track: OnlineTrack) async -> Data? {
+        if let cached = artworkCache[track.id] { return cached }
+        guard let url = track.artworkURL else { return nil }
+        guard let data = try? await http.data(for: url), !data.isEmpty else { return nil }
+        // A redirect to an error page would otherwise be stored as the cover.
+        guard data.count <= 4 * 1024 * 1024 else { return nil }
+        guard UIImage(data: data) != nil else { return nil }
+        artworkCache[track.id] = data
+        return data
+    }
+}

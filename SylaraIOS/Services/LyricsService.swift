@@ -10,6 +10,10 @@ enum LyricsOrigin {
     case storedMetadata
     case embeddedMetadata
     case mediaLibrary
+    /// Fetched from the online source (or the lrclib fallback) for a song that
+    /// owns no local file. Cached as an LRC next to the other lyrics files, so
+    /// it resolves through the same path on the next launch.
+    case online
 
     var label: String {
         switch self {
@@ -23,6 +27,8 @@ enum LyricsOrigin {
             return "embeddedMetadata"
         case .mediaLibrary:
             return "mediaLibrary"
+        case .online:
+            return "online"
         }
     }
 }

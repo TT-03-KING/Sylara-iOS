@@ -86,6 +86,24 @@ final class AppSettings {
         didSet { defaults.set(lockScreenFullScreenEffect, forKey: SettingKey.lockScreenFullScreenEffect.rawValue) }
     }
 
+    /// Whether the 搜索 screen talks to an online source at all.
+    ///
+    /// Off by default. An app that starts calling a third-party endpoint on the
+    /// first launch, without the user asking for it, is not a reasonable
+    /// default — and while it is off the search screen stays a pure local
+    /// experience with no network traffic.
+    var onlineSearchEnabled: Bool {
+        didSet { defaults.set(onlineSearchEnabled, forKey: SettingKey.onlineSearchEnabled.rawValue) }
+    }
+
+    /// Base address of the online source.
+    ///
+    /// Configurable rather than compiled in: the public endpoints move without
+    /// notice, and a user who runs their own mirror should not need a new build.
+    var onlineAPIBaseURL: String {
+        didSet { defaults.set(onlineAPIBaseURL, forKey: SettingKey.onlineAPIBaseURL.rawValue) }
+    }
+
     /// True when the device can render the full-screen lock screen effect.
     var supportsLockScreenFullScreenEffect: Bool {
         if #available(iOS 26.0, *) { return true }
@@ -129,6 +147,8 @@ final class AppSettings {
         playerHeaderYOffset = defaults.object(forKey: SettingKey.playerHeaderYOffset.rawValue) as? Double ?? 0
         animatedArtworkEnabled = defaults.object(forKey: SettingKey.animatedArtworkEnabled.rawValue) as? Bool ?? true
         lockScreenFullScreenEffect = defaults.object(forKey: SettingKey.lockScreenFullScreenEffect.rawValue) as? Bool ?? true
+        onlineSearchEnabled = defaults.object(forKey: SettingKey.onlineSearchEnabled.rawValue) as? Bool ?? false
+        onlineAPIBaseURL = defaults.string(forKey: SettingKey.onlineAPIBaseURL.rawValue) ?? "https://music.163.com"
     }
 
     func snapshot() -> AppSettingsSnapshot {
@@ -153,7 +173,9 @@ final class AppSettings {
             playerTextWeight: playerTextWeight,
             playerHeaderYOffset: playerHeaderYOffset,
             animatedArtworkEnabled: animatedArtworkEnabled,
-            lockScreenFullScreenEffect: lockScreenFullScreenEffect
+            lockScreenFullScreenEffect: lockScreenFullScreenEffect,
+            onlineSearchEnabled: onlineSearchEnabled,
+            onlineAPIBaseURL: onlineAPIBaseURL
         )
     }
 
@@ -181,6 +203,11 @@ final class AppSettings {
         playerHeaderYOffset = min(80, max(0, snapshot.playerHeaderYOffset ?? playerHeaderYOffset))
         animatedArtworkEnabled = snapshot.animatedArtworkEnabled ?? animatedArtworkEnabled
         lockScreenFullScreenEffect = snapshot.lockScreenFullScreenEffect ?? lockScreenFullScreenEffect
+        onlineSearchEnabled = snapshot.onlineSearchEnabled ?? onlineSearchEnabled
+        if let baseURL = snapshot.onlineAPIBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !baseURL.isEmpty {
+            onlineAPIBaseURL = baseURL
+        }
     }
 
     /// Restores every setting to the value a fresh install would read. The
@@ -212,7 +239,9 @@ final class AppSettings {
         playerTextWeight: 800,
         playerHeaderYOffset: 0,
         animatedArtworkEnabled: true,
-        lockScreenFullScreenEffect: true
+        lockScreenFullScreenEffect: true,
+        onlineSearchEnabled: false,
+        onlineAPIBaseURL: "https://music.163.com"
     )
 
     func setPlayerTextColor(_ color: Color) {

@@ -4,6 +4,10 @@ import SwiftData
 enum SongSource: String, Codable, CaseIterable {
     case imported
     case mediaLibrary
+    /// A song that lives on an online provider. It owns no audio file: the
+    /// stream URL is resolved again on every playback because the provider's
+    /// links are signed and expire.
+    case online
 }
 
 extension Notification.Name {
@@ -21,6 +25,15 @@ final class Song {
     var sourceRaw: String
     var localPath: String?
     var mediaLibraryID: String?
+    /// The provider's own id for an online song ("1234567" for NetEase).
+    ///
+    /// This, not the title/artist pair, is what identifies the song: the same
+    /// track is spelled differently by the provider and by a local file's tags,
+    /// so `matchKey` alone would let a duplicate in on every re-search.
+    var externalID: String?
+    /// Which provider `externalID` belongs to. Stored rather than assumed, so a
+    /// second source can be added without migrating existing rows.
+    var onlineProviderID: String?
     var dateAdded: Date
     /// The audio file's own timestamp, read once when the song is imported.
     ///
@@ -49,6 +62,8 @@ final class Song {
         source: SongSource,
         localPath: String? = nil,
         mediaLibraryID: String? = nil,
+        externalID: String? = nil,
+        onlineProviderID: String? = nil,
         artworkData: Data? = nil,
         embeddedLyrics: String? = nil,
         isUnavailable: Bool = false,
@@ -63,6 +78,8 @@ final class Song {
         self.sourceRaw = source.rawValue
         self.localPath = localPath
         self.mediaLibraryID = mediaLibraryID
+        self.externalID = externalID
+        self.onlineProviderID = onlineProviderID
         self.dateAdded = dateAdded
         self.modifiedAt = modifiedAt
         self.metadataCheckedAt = nil
@@ -110,9 +127,14 @@ final class Song {
 
     /// Confirmation text shown next to the removal action.
     var removalExplanation: String {
-        isReferenceOnly
-            ? "只移除 Sylara 中的记录，不会删除系统音乐库里的原文件。"
-            : "同时从 Sylara 的沙盒中删除这个音频文件。"
+        switch source {
+        case .imported:
+            return "同时从 Sylara 的沙盒中删除这个音频文件。"
+        case .mediaLibrary:
+            return "只移除 Sylara 中的记录，不会删除系统音乐库里的原文件。"
+        case .online:
+            return "只从资料库移除这条在线歌曲，不会影响音源平台上的内容。"
+        }
     }
 
     var displayArtist: String {

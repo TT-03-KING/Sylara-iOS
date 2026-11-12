@@ -1,0 +1,164 @@
+import SwiftData
+import SwiftUI
+
+/// The tracks of one online playlist.
+///
+/// Read-only on purpose. The app can play these and copy them into the library,
+/// but it does not pretend to edit a playlist that lives on someone's account:
+/// adding or removing tracks remotely needs a write-signed request, and a
+/// half-working editor is worse than none.
+struct OnlinePlaylistDetailView: View {
+    let playlist: NeteasePlaylist
+
+    @Environment(OnlineMusicService.self) private var online
+    @Environment(LibraryStore.self) private var library
+    @Environment(AudioPlayerService.self) private var player
+    @Query private var songs: [Song]
+
+    @State private var tracks: [OnlineTrack] = []
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+    @State private var isPreparing = false
+
+    private var addedExternalIDs: Set<String> {
+        Set(songs.compactMap { $0.source == .online ? $0.externalID : nil })
+    }
+
+    var body: some View {
+        Group {
+            if isLoading {
+                ProgressView("正在读取歌单…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMessage {
+                EmptyStateView(
+                    icon: "exclamationmark.triangle",
+                    title: "歌单读取失败",
+                    message: errorMessage,
+                    actionTitle: "重试",
+                    action: { Task { await load(force: true) } }
+                )
+            } else if tracks.isEmpty {
+                EmptyStateView(
+                    icon: "music.note.list",
+                    title: "这个歌单是空的",
+                    message: "歌单里还没有可以播放的曲目。"
+                )
+            } else {
+                list
+            }
+        }
+        .navigationTitle(playlist.displayName)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !tracks.isEmpty {
+                    Menu {
+                        Button {
+                            prepareAll(thenPlay: true)
+                        } label: {
+                            Label("播放全部", systemImage: "play.circle")
+                        }
+                        Button {
+                            prepareAll(thenPlay: false)
+                        } label: {
+                            Label("全部加入资料库", systemImage: "plus.circle")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .foregroundStyle(.primary)
+                    }
+                    .disabled(isPreparing)
+                    .accessibilityLabel("歌单操作")
+                }
+            }
+        }
+        .task { await load() }
+    }
+
+    private var list: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                header
+                ForEach(tracks) { track in
+                    row(track)
+                    Divider()
+                        .padding(.leading, LayoutMetrics.songRowSeparatorInset)
+                }
+            }
+            .padding(.bottom, Sp.l)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private var header: some View {
+        HStack(spacing: Sp.m) {
+            RemoteArtwork(url: playlist.coverURL, side: 96, cornerRadius: Rd.card)
+            VStack(alignment: .leading, spacing: Sp.xxs) {
+                Text(playlist.displayName)
+                    .font(Ty.sectionTitle)
+                    .lineLimit(2)
+                Text("\(tracks.count) 首 · 在线")
+                    .font(Ty.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Sp.gutter)
+        .padding(.vertical, Sp.l)
+    }
+
+    private func row(_ track: OnlineTrack) -> some View {
+        OnlineTrackRow(
+            track: track,
+            isAdded: addedExternalIDs.contains(track.externalID),
+            isCurrent: player.currentSong?.source == .online
+                && player.currentSong?.externalID == track.externalID
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { play(track) }
+    }
+
+    private func load(force: Bool = false) async {
+        if !force, !tracks.isEmpty { return }
+        isLoading = true
+        errorMessage = nil
+        do {
+            tracks = try await online.playlistTracks(of: playlist)
+        } catch {
+            tracks = []
+            errorMessage = error.localizedDescription
+            AppLog.log("Playlist \(playlist.id) failed: \(error.localizedDescription)")
+        }
+        isLoading = false
+    }
+
+    private func play(_ track: OnlineTrack) {
+        Task { @MainActor in
+            let resolved = await OnlinePlayback.resolve(
+                [track],
+                service: online,
+                library: library,
+                existing: songs
+            )
+            guard let song = resolved.first else { return }
+            player.play(song: song, in: [song], title: playlist.displayName)
+        }
+    }
+
+    private func prepareAll(thenPlay: Bool) {
+        guard !isPreparing else { return }
+        isPreparing = true
+        let snapshot = tracks
+        Task { @MainActor in
+            defer { isPreparing = false }
+            let resolved = await OnlinePlayback.resolve(
+                snapshot,
+                service: online,
+                library: library,
+                existing: songs
+            )
+            guard thenPlay, !resolved.isEmpty else { return }
+            player.playAll(in: resolved, title: playlist.displayName)
+        }
+    }
+}
