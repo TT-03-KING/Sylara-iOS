@@ -31,8 +31,12 @@ struct SearchView: View {
         content
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    PageTitle(title: hasQuery ? "搜索" : "在线")
+                // The home screen has no title of its own: the greeting is the
+                // heading, and a "在线" label above it only added noise.
+                if hasQuery {
+                    ToolbarItem(placement: .principal) {
+                        PageTitle(title: "搜索")
+                    }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if hasQuery, !online.tracks.isEmpty {

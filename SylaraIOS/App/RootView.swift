@@ -14,6 +14,9 @@ struct RootView: View {
             TabView(selection: $selectedTab) {
                 NavigationStack {
                     LibraryView()
+                        .background {
+                            PageBackgroundLayer(isActive: selectedTab == .library)
+                        }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
@@ -25,6 +28,9 @@ struct RootView: View {
 
                 NavigationStack {
                     SearchView()
+                        .background {
+                            PageBackgroundLayer(isActive: selectedTab == .search)
+                        }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
@@ -36,6 +42,9 @@ struct RootView: View {
 
                 NavigationStack {
                     FavoritesView()
+                        .background {
+                            PageBackgroundLayer(isActive: selectedTab == .favorites)
+                        }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
@@ -47,6 +56,9 @@ struct RootView: View {
 
                 NavigationStack {
                     PlaylistsView()
+                        .background {
+                            PageBackgroundLayer(isActive: selectedTab == .playlists)
+                        }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
@@ -58,17 +70,14 @@ struct RootView: View {
 
                 NavigationStack {
                     SettingsView()
+                        .background {
+                            PageBackgroundLayer(isActive: selectedTab == .settings)
+                        }
                 }
                 .tabItem {
                     Label("设置", systemImage: "slider.horizontal.3")
                 }
                 .tag(AppTab.settings)
-            }
-            // A background, not a ZStack sibling: a background is laid out
-            // against the parent's size and never contributes its own, so the
-            // photo cannot influence how large the interface is.
-            .background {
-                PageBackgroundLayer()
             }
 
             if showsNowPlaying {
