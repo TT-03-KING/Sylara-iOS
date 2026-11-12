@@ -18,6 +18,16 @@ enum BackgroundImageStore {
         return directory.appendingPathComponent(name)
     }
 
+    /// Cache hit for callers that must draw on the very first frame.
+    ///
+    /// `load` is async even on a hit, so a screen that is entered a second time
+    /// drew the placeholder gradient for one frame and swapped to the photo
+    /// after — the flash.
+    static func cached(name: String?) -> UIImage? {
+        guard let name, !name.isEmpty, let cache, cache.name == name else { return nil }
+        return cache.image
+    }
+
     static func load(name: String?) async -> UIImage? {
         guard let name, !name.isEmpty else { return nil }
         if let cache, cache.name == name {
@@ -167,8 +177,10 @@ struct PageBackgroundLayer: View {
     /// to cover the screen.
     @ViewBuilder
     private var customImageLayer: some View {
-        if let customImage {
-            Image(uiImage: customImage)
+        if let shown = customImage ?? BackgroundImageStore.cached(
+            name: settings.pageBackgroundImageName
+        ) {
+            Image(uiImage: shown)
                 .resizable()
                 .scaledToFill()
                 // Pushed slightly past the frame before blurring: a blurred edge
@@ -176,7 +188,6 @@ struct PageBackgroundLayer: View {
                 // pale rim around the screen.
                 .scaleEffect(1.12)
                 .blur(radius: settings.pageBackgroundBlur)
-                .transition(.opacity)
         } else {
             placeholderGradient
         }
@@ -190,19 +201,33 @@ struct PageBackgroundLayer: View {
     /// the same base-plus-artwork arrangement the player uses.
     @ViewBuilder
     private var artworkLayer: some View {
-        if let artworkImage {
+        if let song = player.currentSong, let shown = shownArtwork(for: song) {
             ZStack {
-                Color(uiColor: artworkTint ?? UIColor.secondarySystemBackground)
-                Image(uiImage: artworkImage)
+                Color(uiColor: shownTint(for: song) ?? UIColor.systemBackground)
+                Image(uiImage: shown)
                     .resizable()
                     .scaledToFit()
                     .blur(radius: settings.pageBackgroundBlur)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .transition(.opacity)
         } else {
             placeholderGradient
         }
+    }
+
+    /// The cover as a cache hit, so the first frame already has it.
+    private func shownArtwork(for song: Song) -> UIImage? {
+        if loadedArtworkSongID == song.id, let artworkImage {
+            return artworkImage
+        }
+        return ArtworkImageCache.shared.cachedImage(for: song, maxSide: 600)
+    }
+
+    private func shownTint(for song: Song) -> UIColor? {
+        if loadedArtworkSongID == song.id, let artworkTint {
+            return artworkTint
+        }
+        return ArtworkImageCache.shared.cachedColor(for: song)
     }
 
     /// Shown while a picture is still loading — and as a telltale: if this is

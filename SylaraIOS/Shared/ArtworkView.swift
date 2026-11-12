@@ -137,6 +137,16 @@ final class ArtworkImageCache {
         return await Self.renderImage(request)
     }
 
+    /// Cache hit for the accent colour, without sampling anything.
+    ///
+    /// The background layer needs it on its very first frame; going through the
+    /// async path meant one frame of grey behind the cover, which reads as a
+    /// flash when a screen is entered the second time and everything else is
+    /// already drawn.
+    func cachedColor(for song: Song) -> UIColor? {
+        colors.object(forKey: "color-\(song.id.uuidString)-\(song.artworkCacheKey)" as NSString)
+    }
+
     func colorAsync(for song: Song) async -> UIColor? {
         let key = "color-\(song.id.uuidString)-\(song.artworkCacheKey)" as NSString
         if let cached = colors.object(forKey: key) {

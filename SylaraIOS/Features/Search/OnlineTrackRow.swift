@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import UIKit
 
 /// One online row, shared by search results, daily recommendations and playlist
 /// tracks: the three places differ only in what the caller does on tap.
@@ -84,25 +85,61 @@ struct RemoteArtworkFill: View {
     }
 }
 
+/// Decoded remote covers, kept for the session.
+///
+/// `AsyncImage` restarts its load every time the view is rebuilt, so scrolling a
+/// grid back up or re-entering the tab drew the placeholder for a frame even
+/// though the bytes were already cached by URLSession. Holding the decoded image
+/// here makes the first frame after a rebuild the real one.
+@MainActor
+enum RemoteImageStore {
+    private static let cache = NSCache<NSURL, UIImage>()
+
+    static func cached(_ url: URL) -> UIImage? {
+        cache.object(forKey: url as NSURL)
+    }
+
+    static func load(_ url: URL?) async -> UIImage? {
+        guard let url else { return nil }
+        if let cached = cached(url) { return cached }
+        guard let data = try? await URLSession.shared.data(from: url).0,
+              let image = UIImage(data: data) else { return nil }
+        cache.setObject(image, forKey: url as NSURL)
+        return image
+    }
+}
+
 /// Remote image with a music-note placeholder, shared by the two shapes above.
 struct RemoteImage: View {
     let url: URL?
     var symbolSize: CGFloat = 16
 
+    @State private var image: UIImage?
+
+    private var shown: UIImage? {
+        if let image { return image }
+        guard let url else { return nil }
+        return RemoteImageStore.cached(url)
+    }
+
     var body: some View {
         Group {
-            if let url {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        placeholder
+            if let shown {
+                Image(uiImage: shown)
+                    .resizable()
+                    .scaledToFill()
+            } else if url != nil {
+                placeholder
+                    .task(id: url) {
+                        image = await RemoteImageStore.load(url)
                     }
-                }
             } else {
                 placeholder
             }
         }
+        // A recycled row must not draw the previous cover while the new one
+        // loads; the placeholder is the honest frame there.
+        .onChange(of: url) { _, _ in image = nil }
     }
 
     private var placeholder: some View {

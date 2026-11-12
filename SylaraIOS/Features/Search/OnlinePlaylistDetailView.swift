@@ -23,13 +23,28 @@ struct OnlinePlaylistDetailView: View {
     /// not replace the whole list with an error screen.
     @State private var actionError: String?
 
+    /// Set once this screen has its own copy. Until then the session cache is
+    /// used, so a playlist opened a second time is drawn on the first frame
+    /// instead of showing a spinner for a beat.
+    @State private var hasLoaded = false
+
+    /// What the screen draws. After the first load it is `tracks` alone —
+    /// falling back to the cache then would resurrect tracks the user just
+    /// removed, for as long as the delete request is in flight.
+    private var displayedTracks: [OnlineTrack] {
+        if hasLoaded { return tracks }
+        return online.cachedPlaylistTracks(for: playlist.id) ?? []
+    }
+
     private var addedExternalIDs: Set<String> {
         Set(songs.compactMap { $0.source == .online ? $0.externalID : nil })
     }
 
     var body: some View {
         Group {
-            if isLoading {
+            // Only a cold list gets the spinner: with a session cache hit there is
+        // something to draw immediately.
+        if isLoading, displayedTracks.isEmpty {
                 ProgressView("正在读取歌单…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let errorMessage {
@@ -40,7 +55,7 @@ struct OnlinePlaylistDetailView: View {
                     actionTitle: "重试",
                     action: { Task { await load(force: true) } }
                 )
-            } else if tracks.isEmpty {
+            } else if displayedTracks.isEmpty {
                 EmptyStateView(
                     icon: "music.note.list",
                     title: "这个歌单是空的",
@@ -58,7 +73,7 @@ struct OnlinePlaylistDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if !tracks.isEmpty {
+                if !displayedTracks.isEmpty {
                     Menu {
                         Button {
                             prepareAll(thenPlay: true)
@@ -97,7 +112,7 @@ struct OnlinePlaylistDetailView: View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 header
-                ForEach(tracks) { track in
+                ForEach(displayedTracks) { track in
                     row(track)
                     Divider()
                         .padding(.leading, LayoutMetrics.songRowSeparatorInset)
@@ -115,7 +130,7 @@ struct OnlinePlaylistDetailView: View {
                 Text(playlist.displayName)
                     .font(Ty.sectionTitle)
                     .lineLimit(2)
-                Text("\(tracks.count) 首 · 在线")
+                Text("\(displayedTracks.count) 首 · 在线")
                     .font(Ty.caption)
                     .foregroundStyle(.secondary)
             }
@@ -166,6 +181,7 @@ struct OnlinePlaylistDetailView: View {
         // memory.
         if !force, let cached = online.cachedPlaylistTracks(for: playlist.id) {
             tracks = cached
+            hasLoaded = true
             isLoading = false
             errorMessage = nil
             return
@@ -179,6 +195,7 @@ struct OnlinePlaylistDetailView: View {
             errorMessage = error.localizedDescription
             AppLog.log("Playlist \(playlist.id) failed: \(error.localizedDescription)")
         }
+        hasLoaded = true
         isLoading = false
     }
 
@@ -186,7 +203,7 @@ struct OnlinePlaylistDetailView: View {
         Task { @MainActor in
             await OnlinePlayback.play(
                 track,
-                from: tracks,
+                from: displayedTracks,
                 title: playlist.displayName,
                 service: online,
                 library: library,
@@ -199,7 +216,7 @@ struct OnlinePlaylistDetailView: View {
     private func prepareAll(thenPlay: Bool) {
         guard !isPreparing else { return }
         isPreparing = true
-        let snapshot = tracks
+        let snapshot = displayedTracks
         Task { @MainActor in
             defer { isPreparing = false }
             let resolved = await OnlinePlayback.resolve(
