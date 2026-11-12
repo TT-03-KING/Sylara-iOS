@@ -397,8 +397,9 @@ extension NeteaseMusicProvider {
     /// Personalized playlist recommendations, shown on the online home.
     ///
     /// Independent of the account: this route answers anonymously, so the shelf
-    /// is filled even before signing in.
-    func recommendedPlaylists(limit: Int = 9) async throws -> [NeteasePlaylist] {
+    /// is filled even before signing in. Eight, not nine: the home prepends its
+    /// own 每日推荐 card, so eight here makes the shelf exactly three grid rows.
+    func recommendedPlaylists(limit: Int = 8) async throws -> [NeteasePlaylist] {
         let data = try await weapiData(
             "personalized/playlist",
             body: ["limit": limit, "total": true, "n": 1000]

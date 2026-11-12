@@ -164,7 +164,9 @@ struct OnlineHomeView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                ForEach(online.recommendedPlaylists) { playlist in
+                // 每日推荐之后固定再取八个：加上每日推荐刚好一屏三行，再多
+                // 就该去歌单页看了。
+                ForEach(online.recommendedPlaylists.prefix(8)) { playlist in
                     NavigationLink {
                         OnlinePlaylistDetailView(playlist: playlist)
                     } label: {

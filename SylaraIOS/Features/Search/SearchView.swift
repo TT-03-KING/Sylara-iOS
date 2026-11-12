@@ -65,7 +65,17 @@ struct SearchView: View {
                     }
                 }
             }
-            .searchable(text: $searchText, prompt: "搜索在线歌曲")
+            // The drawer is pinned to `.always` rather than left on the default
+            // automatic placement: the default shows and hides the field's row
+            // based on scroll offset, so the pull-to-refresh stretch — which
+            // swings the offset negative — made the field re-layout and jump
+            // down for a moment. A always-drawn drawer has no transition, and
+            // the field stays put through the pull.
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "搜索在线歌曲"
+            )
             .dismissesKeyboardOnInteraction()
             .onChange(of: searchText) { _, newValue in
                 online.search(newValue)

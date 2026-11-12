@@ -290,18 +290,28 @@ final class OnlineMusicService {
     /// Cached for the session unless `force` is set: the daily list changes once
     /// a day, and re-requesting it on every tab switch spends the endpoint's
     /// rate limit for nothing.
+    ///
+    /// `force` also supersedes a load that is still in flight: the pull-to-
+    /// refresh often happens while the cold load from entering the tab is still
+    /// running, and returning early there would spin the indicator for nothing
+    /// and leave the shelf stale.
     func loadHome(force: Bool = false) async {
         guard let netease else {
             homeError = configurationIssue ?? OnlineMusicError.notConfigured.localizedDescription
             return
         }
         if !force, hasLoadedHome { return }
-        if isLoadingHome { return }
+        if isLoadingHome, !force { return }
 
         // Everything below runs after an `await`, and the account or the source
         // address can change in between — a sign-out, a settings import, a new
         // address. Without this counter a request that started before the change
         // wrote the previous account's shelf onto the new, empty one.
+        //
+        // Bumping it here also strands the writes of any load that was already
+        // running: every one of its results is checked against the generation,
+        // so the superseded run can never land stale data on top of the fresh
+        // one.
         homeGeneration += 1
         let generation = homeGeneration
         isLoadingHome = true
