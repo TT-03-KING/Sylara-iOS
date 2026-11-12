@@ -68,6 +68,12 @@ final class AudioPlayerService {
     /// asked to do anything unless the current song's source is `.online`.
     @ObservationIgnored private let onlineService: OnlineMusicService
     @ObservationIgnored private let nowPlayingService = NowPlayingService()
+    /// Identifies the latest system-player switch request.
+    @ObservationIgnored private var systemSwitchToken = 0
+    /// Fails a buffer that never resolves, instead of waiting forever.
+    @ObservationIgnored private var bufferWatchdog: Task<Void, Never>?
+    /// Collapses the several timer ticks that all see "the song ended".
+    @ObservationIgnored private var lastSystemEndHandled: (songID: UUID, at: Date)?
     @ObservationIgnored private var avPlayer: AVPlayer?
     @ObservationIgnored private let systemPlayer = MPMusicPlayerController.applicationQueuePlayer
     /// The persistent ids last handed to `setQueue(with:)`, in order.
@@ -296,6 +302,15 @@ final class AudioPlayerService {
 
         switch backend {
         case .avPlayer:
+            // An item that failed, or one sitting at its end, ignores `rate` —
+            // the play button simply did nothing until the user picked another
+            // song. Reload from the top instead.
+            if let item = avPlayer?.currentItem,
+               item.status == .failed
+                || (duration > 0 && currentTime >= duration - 0.35) {
+                playCurrent(startAt: 0, autoplay: true)
+                return
+            }
             // Resume at the user's speed rather than at a hard-coded 1×.
             avPlayer?.rate = Float(rate)
         case .systemPlayer:
@@ -368,6 +383,25 @@ final class AudioPlayerService {
 
     func cancelSleepTimer() {
         setSleepTimer(minutes: nil)
+    }
+
+    /// Re-arms the sleep timer against the wall clock after a suspension.
+    ///
+    /// `Timer` does not advance while the app is suspended, so a 30-minute timer
+    /// set before locking the phone would fire long after the user came back —
+    /// or, if it had already expired while suspended, at an arbitrary moment.
+    private func reconcileSleepTimer() {
+        guard let end = sleepTimerEndDate else { return }
+        let remaining = end.timeIntervalSinceNow
+        if remaining <= 0 {
+            AppLog.log("Sleep timer expired while suspended; pausing now")
+            sleepTimer?.invalidate()
+            sleepTimer = nil
+            sleepTimerEndDate = nil
+            pause(recordPlayed: false)
+        } else if sleepTimer == nil || abs((sleepTimer?.fireDate.timeIntervalSinceNow ?? 0) - remaining) > 1 {
+            setSleepTimer(minutes: max(1, Int(remaining / 60)))
+        }
     }
 
     /// Fades the current audio out and pauses.
@@ -527,7 +561,10 @@ final class AudioPlayerService {
             )
             return
         }
-        if now - lastSeekRequestTime < Self.seekCoalesceWindow {
+        // Only a finger needs coalescing. Programmatic seeks — restarting the
+        // current song, resetting to the end of the queue — are single events and
+        // were being swallowed when they landed within the window.
+        if isScrubGestureActive, now - lastSeekRequestTime < Self.seekCoalesceWindow {
             AppLog.log(
                 "Seek ignored (coalesced, \(String(format: "%.3f", now - lastSeekRequestTime))s since last): "
                     + "\(String(format: "%.2f", target))s"
@@ -804,6 +841,7 @@ final class AudioPlayerService {
     }
 
     func refreshPlaybackState() {
+        reconcileSleepTimer()
         // A scrub cannot survive the app leaving the foreground, and its gesture
         // is cancelled without `seek(to:)` ever running, so the previewed
         // position would otherwise stay frozen for the rest of the song.
@@ -1016,7 +1054,12 @@ final class AudioPlayerService {
                   let item = MediaLibraryService.mediaItem(withPersistentID: id) {
             prepareSystemPlayer(around: song, item: item, startAt: currentTime, autoplay: autoplay)
         } else {
+            // Nothing can play this. The previous backend has to go too: without
+            // it the old song keeps sounding while the interface already shows
+            // the new one, and no control can stop it.
+            teardownCurrentBackend()
             isPlaying = false
+            isBuffering = false
             library.errorPresentation = AppErrorPresentation(
                 title: "无法播放",
                 message: "歌曲文件不可用，可能已移动、被删除或受系统版权保护。"
@@ -1074,7 +1117,10 @@ final class AudioPlayerService {
         let item = AVPlayerItem(asset: asset)
         itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor in
-                self?.handleAVPlayerItemStatus(item, autoplay: autoplay)
+                // `invalidate()` does not unqueue a callback that is already on
+                // its way, so the item has to prove it is still the one loaded.
+                guard let self, item === self.avPlayer?.currentItem else { return }
+                self.handleAVPlayerItemStatus(item, autoplay: autoplay)
             }
         }
         let player = AVPlayer(playerItem: item)
@@ -1225,7 +1271,7 @@ final class AudioPlayerService {
                     "Start position applied at \(String(format: "%.2f", landed))s "
                         + "(requested \(String(format: "%.2f", startAt))s, completed=\(finished))"
                 )
-                guard let self else { return }
+                guard let self, item === self.avPlayer?.currentItem else { return }
                 self.currentTime = landed.isFinite ? max(0, landed) : startAt
                 self.syncPlaybackAnchor()
                 self.updateLyricIndex()
@@ -1317,6 +1363,28 @@ final class AudioPlayerService {
         syncPlaybackAnchor()
     }
 
+    /// Gives up on a buffer that never resolves.
+    ///
+    /// `waitingToPlayAtSpecifiedRate` has no built-in deadline: a CDN that stops
+    /// answering leaves the player waiting for ever, and the interface sits on
+    /// "缓冲中" with no error and no way out. Fifteen seconds is long enough for
+    /// a slow cell connection and short enough that the user is still watching.
+    private func startBufferWatchdog() {
+        bufferWatchdog?.cancel()
+        bufferWatchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard !Task.isCancelled, let self, self.isBuffering else { return }
+            AppLog.log("Buffering timed out after 15s")
+            self.bufferWatchdog = nil
+            self.teardownCurrentBackend()
+            self.isPlaying = false
+            self.library.errorPresentation = AppErrorPresentation(
+                title: "播放超时",
+                message: "这首歌加载太久没有响应，请检查网络后重试。"
+            )
+        }
+    }
+
     /// Single source of truth for `isPlaying` on the AVPlayer path.
     ///
     /// The flag used to be assigned by hand in four places as well as from this
@@ -1328,6 +1396,8 @@ final class AudioPlayerService {
     ) {
         switch status {
         case .playing:
+            bufferWatchdog?.cancel()
+            bufferWatchdog = nil
             isBuffering = false
             if !isPlaying || forced {
                 isPlaying = true
@@ -1343,7 +1413,10 @@ final class AudioPlayerService {
                 isPlaying = true
                 updateNowPlaying()
             }
+            startBufferWatchdog()
         case .paused:
+            bufferWatchdog?.cancel()
+            bufferWatchdog = nil
             isBuffering = false
             guard isPlaying || forced else { return }
             isPlaying = false
@@ -1427,7 +1500,13 @@ final class AudioPlayerService {
             isPlaying = false
         }
         startSystemTimer()
-        verifySystemPlayerSwitched(to: item, startAt: startTime, autoplay: autoplay)
+        systemSwitchToken += 1
+        verifySystemPlayerSwitched(
+            to: item,
+            startAt: startTime,
+            autoplay: autoplay,
+            token: systemSwitchToken
+        )
     }
 
     /// Checks that the system player really switched to the requested item.
@@ -1440,11 +1519,18 @@ final class AudioPlayerService {
     private func verifySystemPlayerSwitched(
         to item: MPMediaItem,
         startAt: TimeInterval,
-        autoplay: Bool
+        autoplay: Bool,
+        token: Int
     ) {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard let self, self.backend == .systemPlayer else { return }
+            // The token is what makes this check belong to *this* request. Without
+            // it, a second song started inside the 1.5s window also "did not
+            // switch", and the check would build a player from the old item's URL
+            // while the interface shows the new song.
+            guard let self, self.backend == .systemPlayer, token == self.systemSwitchToken else {
+                return
+            }
             let current = self.systemPlayer.nowPlayingItem?.persistentID
             guard current != item.persistentID else { return }
             AppLog.log(
@@ -1453,6 +1539,7 @@ final class AudioPlayerService {
             )
             guard let song = self.currentSong,
                   song.source == .mediaLibrary,
+                  song.mediaLibraryID == String(item.persistentID),
                   let assetURL = item.assetURL else {
                 self.library.errorPresentation = AppErrorPresentation(
                     title: "无法播放",
@@ -1470,6 +1557,9 @@ final class AudioPlayerService {
     }
 
     private func teardownCurrentBackend(keepingSystemQueue: Bool = false) {
+        bufferWatchdog?.cancel()
+        bufferWatchdog = nil
+        isBuffering = false
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
         timeControlObservation?.invalidate()
@@ -1660,7 +1750,14 @@ final class AudioPlayerService {
         currentSong = queue[index]
         duration = max(queue[index].duration, 0)
         currentTime = 0
+        // Reset the lyric state explicitly: `updateLyricIndex()` returns early
+        // when both songs have no lyrics, and the whole payload then kept showing
+        // the previous track on the lock screen.
+        lyricsDocument = .empty
+        lyricsState = .loading
+        currentLyricIndex = nil
         syncPlaybackAnchor()
+        updateNowPlaying()
         updateLyricIndex()
         positionRevision += 1
         Task {
@@ -1677,18 +1774,25 @@ final class AudioPlayerService {
         guard let song = currentSong, duration > 0 else { return }
         guard time.isFinite, time >= duration - 0.6 else { return }
         guard systemPlayer.playbackState == .playing else { return }
-        switch repeatMode {
-        case .off:
+        // The window `duration - 0.6` covers about three ticks of the 0.2s timer,
+        // so the old code counted the same ending up to three times. One count per
+        // song ending, the same rule the AVPlayer path uses.
+        if let last = lastSystemEndHandled,
+           last.songID == song.id,
+           Date().timeIntervalSince(last.at) < 5 {
             return
+        }
+        lastSystemEndHandled = (song.id, Date())
+        library.updatePlaybackState(for: song, completed: true)
+        switch repeatMode {
         case .one:
-            library.updatePlaybackState(for: song, completed: true)
             systemPlayer.currentPlaybackTime = 0
             currentTime = 0
             syncPlaybackAnchor()
             updateLyricIndex()
             positionRevision += 1
-        case .all:
-            library.updatePlaybackState(for: song, completed: true)
+        case .off, .all:
+            break
         }
     }
 
@@ -2150,12 +2254,14 @@ final class AudioPlayerService {
     private func activateAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
         if session.category != .playback || session.mode != .default {
+            // Not degradable. With an ambient category the app is silent while the
+            // ring/silent switch is on and dies as soon as it goes to background,
+            // yet the interface would keep claiming it is playing.
             do {
                 try session.setCategory(.playback, mode: .default, options: [])
             } catch {
-                AppLog.log(
-                    "AVAudioSession setCategory failed, continuing with current category: \(error.localizedDescription)"
-                )
+                AppLog.log("AVAudioSession setCategory failed: \(error.localizedDescription)")
+                throw AudioPlayerError.sessionActivationFailed(error)
             }
         }
         do {

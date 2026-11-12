@@ -85,8 +85,10 @@ enum OnlineMusicError: LocalizedError {
         switch self {
         case .notConfigured:
             return "还没有配置在线音源地址，请到设置里填写。"
-        case .badResponse(let status):
-            return "在线音源返回了错误状态（HTTP \(status)），接口可能已失效或暂时不可用。"
+        case .badResponse:
+            // The status code goes to the log and the self-check report; on screen
+            // it is noise the user cannot act on.
+            return "在线音源暂时不可用，请稍后再试。如果一直这样，检查一下音源地址。"
         case .serviceUnavailable:
             return "无法连接在线音源，请检查网络后重试。"
         case .noStream:
@@ -96,9 +98,9 @@ enum OnlineMusicError: LocalizedError {
         case .notLoggedIn:
             return "登录状态已失效，请到「设置 › 在线音乐」重新登录。"
         case .encryptionRejected:
-            return "音源拒绝了加密请求（-460），可能是请求签名不对，或该地区不可用。"
-        case .providerRejected(let code):
-            return "音源返回了错误码 \(code)。"
+            return "音源拒绝了这次请求，可能需要重新登录，或这个地区用不了。"
+        case .providerRejected:
+            return "音源拒绝了这次请求，稍后再试或重新登录。"
         }
     }
 }

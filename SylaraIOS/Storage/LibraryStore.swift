@@ -97,10 +97,39 @@ final class LibraryStore {
                 ) else {
                     fatalError("无法创建 Sylara 数据库：\(error.localizedDescription)")
                 }
+                // Recorded so the interface can say so out loud. Without it the
+                // app runs normally and silently drops every write.
+                isReadOnlyFallback = true
                 return container
             }
         }
     }
+
+    /// Persists, and tells the user when it does not stick.
+    ///
+    /// Every write in this store used `try?`, so a failed save left the interface
+    /// showing success and the change disappeared on the next launch.
+    private func persist(_ title: String) {
+        do {
+            try save()
+        } catch {
+            AppLog.log("Save failed (\(title)): \(error.localizedDescription)")
+            present(error, title: title)
+        }
+    }
+
+    /// For writes the user did not ask for — play counts, timestamps. A dialog
+    /// here would interrupt playback for something they never see.
+    private func persistQuietly(_ reason: String) {
+        do {
+            try save()
+        } catch {
+            AppLog.log("Save failed (\(reason)): \(error.localizedDescription)")
+        }
+    }
+
+    /// True when the store could not be opened and everything is in memory.
+    private(set) static var isReadOnlyFallback = false
 
     /// Moves a store file and its journal aside so a new one can be created.
     private static func quarantineStore(named name: String) {
@@ -130,17 +159,46 @@ final class LibraryStore {
         }
     }
 
+    /// Re-checks that imported audio is still on disk, off the launch path.
+    private func refreshAvailability(of songs: [Song]) {
+        for song in songs where song.source == .imported {
+            let available: Bool
+            if let url = song.localURL {
+                available = FileManager.default.fileExists(atPath: url.path)
+            } else {
+                available = false
+            }
+            if song.isUnavailable != !available {
+                song.isUnavailable = !available
+            }
+        }
+    }
+
     func prepare() {
         AppLog.log("Library prepare started")
+        if Self.isReadOnlyFallback {
+            // Say it once, loudly. Everything else in this session appears to
+            // work and is thrown away on quit.
+            present(
+                NSError(
+                    domain: "Sylara",
+                    code: -1,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "资料库无法打开，已切换到只读模式。本次运行中的收藏、歌单和导入都不会保存。"
+                    ]
+                ),
+                title: "资料库处于只读模式"
+            )
+        }
         do {
             try AppDirectories.prepare()
             let songs = try fetchSongs()
-            for song in songs where song.source == .imported {
-                guard let url = song.localURL else {
-                    song.isUnavailable = true
-                    continue
-                }
-                song.isUnavailable = !FileManager.default.fileExists(atPath: url.path)
+            // Checking every file synchronously here meant one `stat` per song on
+            // the main thread during launch — thousands of them on a large
+            // library, all before the first frame.
+            Task { @MainActor [weak self] in
+                self?.refreshAvailability(of: songs)
             }
             let needsMigration = UserDefaults.standard.integer(forKey: Self.textMigrationKey)
                 < Self.textMigrationVersion
@@ -337,7 +395,7 @@ final class LibraryStore {
             // cached sort on every chunk once a single tag had been repaired —
             // hundreds of redundant full re-sorts during a large sweep.
 
-            try? save()
+            persistQuietly("import progress")
             importProgress = ImportProgress(
                 title: "正在整理歌曲信息",
                 completed: checked,
@@ -436,18 +494,24 @@ final class LibraryStore {
                     allItems.append(contentsOf: extra)
                 }
             }
-            guard let raw = await FileImportService.artworkPayload(in: allItems),
-                  let compressed = FileImportService.compressArtworkForBackfill(raw) else {
+            guard let raw = await FileImportService.artworkPayload(in: allItems) else {
+                continue
+            }
+            // Decoding and re-encoding on the main actor stalled the import
+            // overlay; the import path already moved this work off it.
+            guard let compressed = await Task.detached(priority: .utility, operation: {
+                FileImportService.compressArtworkForBackfill(raw)
+            }).value else {
                 continue
             }
             ArtworkImageCache.shared.remove(songID: song.id)
             song.artworkData = compressed
             filled += 1
             if filled.isMultiple(of: 8) {
-                try? save()
+                persistQuietly("artwork backfill")
             }
         }
-        try? save()
+        persistQuietly("artwork backfill")
         if filled > 0 {
             AppLog.log("Artwork backfill finished, filled=\(filled), pending=\(pending.count)")
         }
@@ -462,7 +526,7 @@ final class LibraryStore {
             }
             ArtworkImageCache.shared.remove(songID: song.id)
             song.artworkData = data
-            try? self?.save()
+            self?.persistQuietly("preload artwork")
         }
     }
 
@@ -474,9 +538,13 @@ final class LibraryStore {
     /// resolves the row.
     func storeArtwork(_ data: Data, for song: Song) {
         guard song.artworkData == nil, !data.isEmpty else { return }
+        // The CDN sends its original rendition. Storing it verbatim put
+        // hundreds of megabytes into the database for a large online playlist;
+        // the same ceiling an imported cover gets keeps that bounded.
+        let payload = FileImportService.compressArtworkForBackfill(data) ?? data
         ArtworkImageCache.shared.remove(songID: song.id)
-        song.artworkData = data
-        try? save()
+        song.artworkData = payload
+        persistQuietly("store artwork")
     }
 
     private func fillMissingArtwork() async {
@@ -494,11 +562,11 @@ final class LibraryStore {
             song.artworkData = data
             filled += 1
             if index.isMultiple(of: 8) {
-                try? save()
+                persistQuietly("artwork fill")
             }
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
-        try? save()
+        persistQuietly("artwork fill")
         AppLog.log("Artwork fill finished, filled=\(filled), pending=\(pending.count)")
     }
 
@@ -751,8 +819,13 @@ final class LibraryStore {
 
         do {
             let existingSongs = try fetchSongs()
+            // Keyed by provider *and* id. The provider id alone is not unique
+            // across sources — two platforms happily use the same numeric id.
             var existingExternalIDs = Set(
-                existingSongs.compactMap { $0.source == .online ? $0.externalID : nil }
+                existingSongs.compactMap { song -> String? in
+                    guard song.source == .online, let id = song.externalID else { return nil }
+                    return "\(song.onlineProviderID ?? "netease"):\(id)"
+                }
             )
             var existingKeys = Set(existingSongs.map(\.matchKey))
             var added: [Song] = []
@@ -763,7 +836,8 @@ final class LibraryStore {
                 // Dedupe on the provider id first: a re-search returns the same
                 // rows, and the title/artist spelling is not stable enough to
                 // rely on.
-                guard !existingExternalIDs.contains(track.externalID) else {
+                let externalKey = "\(track.providerID):\(track.externalID)"
+                guard !existingExternalIDs.contains(externalKey) else {
                     skipped += 1
                     continue
                 }
@@ -788,7 +862,7 @@ final class LibraryStore {
                     continue
                 }
 
-                existingExternalIDs.insert(track.externalID)
+                existingExternalIDs.insert(externalKey)
                 existingKeys.insert(song.matchKey)
                 context.insert(song)
                 sequence += 1
@@ -825,7 +899,7 @@ final class LibraryStore {
 
     func toggleFavorite(_ song: Song) {
         song.isFavorite.toggle()
-        try? save()
+        persist("保存收藏失败")
         notifyFavoriteStateChanged(for: [song])
     }
 
@@ -834,7 +908,7 @@ final class LibraryStore {
         for song in uniqueSongs {
             song.isFavorite = favorite
         }
-        try? save()
+        persist("保存收藏失败")
         notifyFavoriteStateChanged(for: uniqueSongs)
     }
 
@@ -859,12 +933,12 @@ final class LibraryStore {
         guard !name.isEmpty else { return }
         playlist.name = name
         playlist.updatedAt = Date()
-        try? save()
+        persist("保存歌单名称失败")
     }
 
     func deletePlaylist(_ playlist: Playlist) {
         context.delete(playlist)
-        try? save()
+        persist("删除歌单失败")
     }
 
     /// Sets or clears a playlist's hand-picked cover.
@@ -877,7 +951,7 @@ final class LibraryStore {
             guard playlist.items.contains(where: { $0.song?.id == song.id }) else { return }
         }
         playlist.setCoverSong(song)
-        try? save()
+        persist("保存歌单封面失败")
     }
 
     func addSongs(_ songs: [Song], to playlist: Playlist) {
@@ -1025,6 +1099,10 @@ final class LibraryStore {
             let removedSongs = Song.uniqueList(missingSongs + duplicateSongs)
             if !removedSongs.isEmpty {
                 onMediaLibrarySongsDeleted?(removedSongs)
+                removeSongReferences(
+                    ids: Set(removedSongs.map(\.id)),
+                    in: (try? fetchPlaylists()) ?? []
+                )
                 for song in removedSongs {
                     ArtworkImageCache.shared.remove(songID: song.id)
                     context.delete(song)
@@ -1056,7 +1134,7 @@ final class LibraryStore {
     /// longer stamps `modifiedAt`, which now holds the file's own timestamp and
     /// backs the "recently added" sort.
     func touch(_ song: Song) {
-        try? save()
+        persistQuietly("touch")
     }
 
     private func canonicalMediaLibrarySongs(
@@ -1208,7 +1286,7 @@ final class LibraryStore {
         }
         normalizePositions(in: playlist)
         playlist.updatedAt = Date()
-        try? save()
+        persist("保存歌单失败")
     }
 
     /// Moves songs within a playlist to match a new manual order.
@@ -1234,22 +1312,24 @@ final class LibraryStore {
             position += 1
         }
         playlist.updatedAt = Date()
-        try? save()
+        persist("保存歌单失败")
     }
 
-    func removePlaylistItems(_ items: [PlaylistItem], from playlist: Playlist) {        // Only touch items that really belong to this playlist. The check was
+    func removePlaylistItems(_ items: [PlaylistItem], from playlist: Playlist) {
+        // Only touch items that really belong to this playlist. The check was
         // missing, so passing items from another playlist deleted them outright —
         // `context.delete` removes the object from the store regardless of which
         // playlist's array it was removed from.
         let ids = Set(items.map(\.id))
-        let owned = playlist.items.filter { ids.contains($0.id) }
-        for item in owned {
-            playlist.items.removeAll { $0.id == item.id }
+        // One pass, not a `removeAll` per item.
+        playlist.items.removeAll { item in
+            guard ids.contains(item.id) else { return false }
             context.delete(item)
+            return true
         }
         normalizePositions(in: playlist)
         playlist.updatedAt = Date()
-        try? save()
+        persist("保存歌单失败")
     }
 
     /// Removes songs from Sylara.
@@ -1261,50 +1341,64 @@ final class LibraryStore {
     /// their UI around that difference rather than promising a deletion.
     func deleteSongs(_ songs: [Song]) {
         let playlists = (try? fetchPlaylists()) ?? []
-        var deletedFiles = 0
-        var removedReferences = 0
+        let ids = Set(songs.map(\.id))
+
+        // Files are noted now and removed after the rows are persisted. The other
+        // order is how a failed save left the app with songs whose audio was
+        // already gone — grey, unplayable rows that only a rescan could clear.
+        let filesToDelete: [URL] = songs.compactMap { $0.ownsAudioFile ? $0.localURL : nil }
+        let removedReferences = songs.filter { !$0.ownsAudioFile }.count
+
+        removeSongReferences(ids: ids, in: playlists)
 
         for song in songs {
-            for playlist in playlists {
-                let matchingItems = playlist.items.filter { $0.song?.id == song.id }
-                for item in matchingItems {
-                    playlist.items.removeAll { $0.id == item.id }
-                    context.delete(item)
-                }
-                // A deleted song cannot stay the cover. Clearing the id lets the
-                // playlist fall back to its automatic cover instead of holding a
-                // reference that would never resolve again.
-                if playlist.coverSongID == song.id {
-                    playlist.coverSongID = nil
-                    playlist.updatedAt = Date()
-                }
-                normalizePositions(in: playlist)
-            }
-
-            if song.ownsAudioFile, let localURL = song.localURL {
-                do {
-                    try FileManager.default.removeItem(at: localURL)
-                    deletedFiles += 1
-                } catch let error as CocoaError where error.code == .fileNoSuchFile {
-                    // Already gone; the reference still has to go.
-                    AppLog.log("Audio file already absent for \(song.title)")
-                } catch {
-                    AppLog.log(
-                        "Failed to delete audio for \(song.title): \(error.localizedDescription)"
-                    )
-                }
-            } else {
-                removedReferences += 1
-            }
-
             ArtworkImageCache.shared.remove(songID: song.id)
             context.delete(song)
         }
 
-        try? save()
+        do {
+            try save()
+        } catch {
+            present(error, title: "删除失败")
+            return
+        }
+
+        var deletedFiles = 0
+        for url in filesToDelete {
+            do {
+                try FileManager.default.removeItem(at: url)
+                deletedFiles += 1
+            } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                AppLog.log("Audio file already absent: \(url.lastPathComponent)")
+            } catch {
+                AppLog.log("Failed to delete audio: \(error.localizedDescription)")
+            }
+        }
         AppLog.log(
             "Delete finished, removed=\(songs.count), files=\(deletedFiles), references=\(removedReferences)"
         )
+    }
+
+    /// Drops playlist entries that point at songs which no longer exist.
+    ///
+    /// Both the user-initiated delete and the system-library sync end up here.
+    /// They used to differ: the sync deleted the songs and left every playlist
+    /// entry behind as an orphan row, which `orderedSongs` hid but the store kept
+    /// growing.
+    private func removeSongReferences(ids: Set<UUID>, in playlists: [Playlist]) {
+        guard !ids.isEmpty else { return }
+        for playlist in playlists {
+            playlist.items.removeAll { item in
+                guard let songID = item.song?.id, ids.contains(songID) else { return false }
+                context.delete(item)
+                return true
+            }
+            if let cover = playlist.coverSongID, ids.contains(cover) {
+                playlist.coverSongID = nil
+                playlist.updatedAt = Date()
+            }
+            normalizePositions(in: playlist)
+        }
     }
 
     /// Removes every song, favorite and playlist. Imported audio files go with
@@ -1318,7 +1412,7 @@ final class LibraryStore {
         for playlist in playlists {
             context.delete(playlist)
         }
-        try? save()
+        persist("清空资料库失败")
         sortRevision += 1
     }
 
@@ -1330,7 +1424,7 @@ final class LibraryStore {
         if completed {
             song.playCount += 1
         }
-        try? save()
+        persistQuietly("playback state")
     }
 
     /// Records that the song has been listened to without writing on every
@@ -1343,7 +1437,7 @@ final class LibraryStore {
     func markPlayed(_ song: Song) {
         song.lastPlayedAt = Date()
         song.lastPosition = 0
-        try? save()
+        persistQuietly("mark played")
     }
 
     func exportFavorites() throws -> Data {
@@ -1490,7 +1584,10 @@ final class LibraryStore {
 
             let matchedSongs = match(tracks: portable.tracks, in: existingSongs)
             insertSongs(matchedSongs, into: playlist)
-            if let coverTrack = portable.coverTrack,
+            // Only fills a gap. An imported file used to overwrite a cover the
+            // user picked on this device, with no way back.
+            if playlist.coverSongID == nil,
+               let coverTrack = portable.coverTrack,
                let coverSong = match(tracks: [coverTrack], in: matchedSongs).first {
                 playlist.coverSongID = coverSong.id
             }
@@ -1658,7 +1755,9 @@ final class LibraryStore {
     }
 
     private func normalizePlaylistName(_ rawName: String) -> String {
-        rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Long enough for any real name, short enough that one pasted paragraph
+        // cannot break the list layout or the exported file.
+        String(rawName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
     }
 
     private func normalizePositions(in playlist: Playlist) {

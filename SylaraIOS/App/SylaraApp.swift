@@ -52,6 +52,18 @@ struct SylaraApp: App {
                 await onlineService.loadHome()
             }
         }
+
+        // Read the chosen background now, not on first appearance.
+        //
+        // `PageBackgroundLayer` can draw from cache on its very first frame, but
+        // the cache is only filled by that same first read. Without this, each
+        // tab's first visit had one frame of the placeholder gradient — the
+        // flash seen when switching from 音乐 to 喜爱 for the first time.
+        if settings.pageBackgroundStyle != .system {
+            Task { @MainActor in
+                _ = await BackgroundImageStore.load(name: settings.pageBackgroundImageName)
+            }
+        }
     }
 
     var body: some Scene {

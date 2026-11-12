@@ -199,9 +199,31 @@ enum TransferService {
     }
 
     static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        // Checked before the full decode: a file written by a newer build should
+        // say so, not fail with "格式不正确" halfway through a missing field.
+        if let version = try? JSONDecoder().decode(FormatVersionProbe.self, from: data),
+           version.formatVersion > 1 {
+            throw TransferError.unsupportedVersion(version.formatVersion)
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(type, from: data)
+    }
+}
+
+/// Reads just the version stamp, so a newer file can be rejected politely.
+private struct FormatVersionProbe: Decodable {
+    var formatVersion: Int?
+}
+
+enum TransferError: LocalizedError {
+    case unsupportedVersion(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedVersion(let version):
+            return "这个文件由更新版本的 Sylara 导出（格式 v\(version)），当前版本无法读取。"
+        }
     }
 }
 

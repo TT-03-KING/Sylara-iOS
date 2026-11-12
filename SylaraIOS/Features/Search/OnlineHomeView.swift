@@ -4,12 +4,7 @@ import SwiftUI
 ///
 /// Laid out as shelves of three-column cards, matching the desktop app: this
 /// screen is a browse surface, and the individual tracks live one level down.
-struct OnlineHomeView<SearchField: View>: View {
-    /// Supplied by `SearchView` so the field sits between the greeting and the
-    /// shelves — the system search bar could only live in the navigation bar,
-    /// which is what pushed everything down by a whole bar's height.
-    @ViewBuilder var searchField: () -> SearchField
-
+struct OnlineHomeView: View {
     @Environment(OnlineMusicService.self) private var online
     @Environment(AppSettings.self) private var settings
 
@@ -23,8 +18,6 @@ struct OnlineHomeView<SearchField: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Sp.xl) {
-                greeting
-                searchField()
 
                 if !online.session.isLoggedIn {
                     loginCard
@@ -53,8 +46,6 @@ struct OnlineHomeView<SearchField: View>: View {
                     myPlaylistsSection
                 }
             }
-            // Tight on top so the greeting lines up with the first row of the
-            // other tabs instead of floating lower than all of them.
             .padding(.top, Sp.xs)
             .padding(.bottom, Sp.xxl)
         }
@@ -68,42 +59,10 @@ struct OnlineHomeView<SearchField: View>: View {
 
     // MARK: - 问候语
 
-    /// Headline and its tail on one row.
-    ///
-    /// They used to stack, which pushed the greeting to two lines and made the
-    /// top of the page feel off-centre. The head is the fixed part ("中午好"),
-    /// the tail is either a daily phrase or the fixed ending of that bucket.
-    private var greeting: some View {
-        let copy = Self.greeting(for: Date())
-        // One Text, not two: two `Text` views needed two fonts, and the halves
-        // read as one sentence at different sizes. Concatenating the string and
-        // shrinking to fit keeps them identical in size on one line.
-        let sentence = copy.headline + (copy.subtitle.map { " " + $0 } ?? "")
-
-        return VStack(spacing: Sp.xs) {
-            Text(sentence)
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity)
-
-            if online.session.isLoggedIn {
-                HStack(spacing: Sp.xs) {
-                    Text(online.account?.displayName ?? "网易云用户")
-                        .font(Ty.caption)
-                        .foregroundStyle(.tertiary)
-                    if let level = online.account?.vipLevel, level != .none {
-                        VipBadge(level: level)
-                    }
-                }
-            }
-        }
-        .multilineTextAlignment(.center)
-        .padding(.horizontal, Sp.gutter)
-    }
-
     /// Five buckets, with the boundaries the design calls for.
+    ///
+    /// Rendered by `SearchView` in the navigation bar, not in this scroll view:
+    /// that is what keeps this tab's top level with the other four.
     static func greeting(for date: Date) -> (headline: String, subtitle: String?) {
         let hour = Calendar.current.component(.hour, from: date)
         switch hour {

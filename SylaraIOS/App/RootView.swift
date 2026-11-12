@@ -36,12 +36,6 @@ struct RootView: View {
                             PageBackgroundLayer()
                         }
                 }
-                // On the stack, not on the page. The keyboard shrinks the page
-                // from the outside in, so a page that opts out of the inset has
-                // already been given a smaller frame by its parent — the picture
-                // still moved. Opting out here keeps the frame itself constant.
-                // Safe because this tab's only text field sits at the top.
-                .ignoresSafeArea(.keyboard, edges: .bottom)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
                 }

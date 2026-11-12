@@ -4,3 +4,6 @@ build/
 *.xcuserstate
 xcuserdata/
 SylaraIOS.xcodeproj/project.xcworkspace/xcuserdata/
+
+# Local assistant workspace (development notes, not app source)
+.workbuddy/

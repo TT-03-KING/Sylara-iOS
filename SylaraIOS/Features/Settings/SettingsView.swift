@@ -59,6 +59,16 @@ struct SettingsView: View {
         .sheet(isPresented: $showsOnlineLogin) {
             OnlineLoginSheet()
         }
+        // A different source, or turning the feature off, invalidates everything
+        // fetched for the previous one — otherwise the shelf keeps showing
+        // results from an address the user no longer uses.
+        .onChange(of: settings.onlineAPIBaseURL) { _, _ in
+            online.clearHome()
+        }
+        .onChange(of: settings.onlineSearchEnabled) { _, enabled in
+            online.clearHome()
+            if enabled { Task { await online.loadHome(force: true) } }
+        }
         .alert(
             "连接自检",
             isPresented: Binding(
@@ -337,6 +347,14 @@ struct SettingsView: View {
                     .keyboardType(.URL)
             }
             .disabled(!settings.onlineSearchEnabled)
+
+            // Says *why* the address cannot be used instead of letting the search
+            // page claim nothing is configured.
+            if settings.onlineSearchEnabled, let issue = online.configurationIssue {
+                Text(issue)
+                    .font(Ty.caption)
+                    .foregroundStyle(.red)
+            }
 
             SettingsRow(
                 title: "连接自检",

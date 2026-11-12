@@ -36,6 +36,8 @@ final class OnlineMusicService {
     private(set) var isLoadingHome = false
     private(set) var homeError: String?
     @ObservationIgnored private var hasLoadedHome = false
+    /// Bumped whenever the cached home is invalidated.
+    @ObservationIgnored private var homeGeneration = 0
 
     @ObservationIgnored private let settings: AppSettings
     /// The signed-in account. Exposed because the settings screen and the login
@@ -71,6 +73,23 @@ final class OnlineMusicService {
         // and a silent block reads as "the server is down".
         guard scheme.lowercased() == "https" else { return nil }
         return NeteaseMusicProvider(baseURL: url, cookie: session.cookie)
+    }
+
+    /// Why the configured source cannot be used, in words the user can act on.
+    ///
+    /// The provider used to be `nil` for three different reasons — empty, not a
+    /// URL, not https — and every one of them surfaced as "还没有配置在线音源地址",
+    /// which is wrong and unhelpful for two of the three.
+    var configurationIssue: String? {
+        let raw = settings.onlineAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty { return "还没有填写音源地址。" }
+        guard let url = URL(string: raw), let scheme = url.scheme else {
+            return "地址格式不正确，需要以 https:// 开头。"
+        }
+        if scheme.lowercased() != "https" {
+            return "只支持 https 地址；http 会被系统直接拦截，表现为“没有反应”。"
+        }
+        return nil
     }
 
     private var provider: OnlineMusicProvider? { netease }
@@ -272,29 +291,40 @@ final class OnlineMusicService {
     /// rate limit for nothing.
     func loadHome(force: Bool = false) async {
         guard let netease else {
-            homeError = OnlineMusicError.notConfigured.localizedDescription
+            homeError = configurationIssue ?? OnlineMusicError.notConfigured.localizedDescription
             return
         }
         if !force, hasLoadedHome { return }
         if isLoadingHome { return }
 
+        // Everything below runs after an `await`, and the account or the source
+        // address can change in between — a sign-out, a settings import, a new
+        // address. Without this counter a request that started before the change
+        // wrote the previous account's shelf onto the new, empty one.
+        homeGeneration += 1
+        let generation = homeGeneration
         isLoadingHome = true
         homeError = nil
-        defer { isLoadingHome = false }
+        defer {
+            if generation == homeGeneration { isLoadingHome = false }
+        }
 
-        // Recommendations are anonymous, so this block runs before the account
-        // is known and a signed-out home still has something to show.
         do {
-            recommendedPlaylists = try await netease.recommendedPlaylists()
+            let playlists = try await netease.recommendedPlaylists()
+            guard generation == homeGeneration else { return }
+            recommendedPlaylists = playlists
         } catch is CancellationError {
             return
         } catch {
+            guard generation == homeGeneration else { return }
             recommendedPlaylists = []
             AppLog.log("Online recommended playlists failed: \(error.localizedDescription)")
         }
 
         do {
-            guard let resolved = try await netease.account() else {
+            let resolved = try await netease.account()
+            guard generation == homeGeneration else { return }
+            guard let resolved else {
                 // A rejected cookie answers 301 rather than throw here, so this
                 // is the "signed out or expired" path.
                 account = nil
@@ -310,19 +340,25 @@ final class OnlineMusicService {
             // apart, and one of them blanking another's result is exactly the
             // confusing outcome this is meant to avoid.
             do {
-                myPlaylists = try await netease.userPlaylists(userID: resolved.userID)
+                let playlists = try await netease.userPlaylists(userID: resolved.userID)
+                guard generation == homeGeneration else { return }
+                myPlaylists = playlists
             } catch is CancellationError {
                 return
             } catch {
+                guard generation == homeGeneration else { return }
                 myPlaylists = []
                 homeError = error.localizedDescription
                 AppLog.log("Online playlists failed: \(error.localizedDescription)")
             }
             do {
-                dailyTracks = try await netease.dailyRecommendations()
+                let daily = try await netease.dailyRecommendations()
+                guard generation == homeGeneration else { return }
+                dailyTracks = daily
             } catch is CancellationError {
                 return
             } catch {
+                guard generation == homeGeneration else { return }
                 dailyTracks = []
                 if homeError == nil {
                     homeError = error.localizedDescription
@@ -330,21 +366,26 @@ final class OnlineMusicService {
                 AppLog.log("Online daily failed: \(error.localizedDescription)")
             }
             do {
-                recentTracks = try await netease.recentSongs()
+                let recent = try await netease.recentSongs()
+                guard generation == homeGeneration else { return }
+                recentTracks = recent
             } catch is CancellationError {
                 return
             } catch {
                 // A recent list is a convenience; an empty one simply hides the
                 // section instead of reporting an error over the whole page.
+                guard generation == homeGeneration else { return }
                 recentTracks = []
                 AppLog.log("Online recent failed: \(error.localizedDescription)")
             }
+            guard generation == homeGeneration else { return }
             hasLoadedHome = true
         } catch is CancellationError {
             // The tab was left while the request was in flight. Reporting that
             // as a network failure would show an error the user cannot act on.
             return
         } catch {
+            guard generation == homeGeneration else { return }
             account = nil
             myPlaylists = []
             dailyTracks = []
@@ -355,6 +396,9 @@ final class OnlineMusicService {
     }
 
     func clearHome() {
+        // Invalidates anything already in flight; see `loadHome`.
+        homeGeneration += 1
+        isLoadingHome = false
         hasLoadedHome = false
         account = nil
         myPlaylists = []

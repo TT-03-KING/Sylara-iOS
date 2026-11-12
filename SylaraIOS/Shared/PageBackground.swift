@@ -113,27 +113,29 @@ struct PageBackgroundLayer: View {
     @State private var artworkImage: UIImage?
     @State private var loadedArtworkSongID: UUID?
     @State private var artworkTint: UIColor?
-    @State private var isVisible = false
 
-    var body: some View {
+    private var screenSize: CGSize {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.coordinateSpace.bounds.size ?? CGSize(width: 390, height: 844)
+    }
+
+    private var canvas: some View {
         ZStack {
             Color(uiColor: .systemBackground)
 
-            if isVisible {
-                switch settings.pageBackgroundStyle {
-                case .system:
-                    EmptyView()
-                case .image:
-                    customImageLayer
-                case .artwork:
-                    artworkLayer
-                }
+            switch settings.pageBackgroundStyle {
+            case .system:
+                EmptyView()
+            case .image:
+                customImageLayer
+            case .artwork:
+                artworkLayer
             }
-        }
-        // One scrim for both styles, and its direction depends on the mode:
-        // dark mode lightens the text on top, so the picture is pushed darker;
-        // light mode has dark text, which needs the picture lighter.
-        .overlay {
+
+            // One scrim for both styles, and its direction depends on the mode:
+            // dark mode lightens the text on top, so the picture is pushed
+            // darker; light mode has dark text, which needs it lighter.
             if settings.pageBackgroundStyle != .system {
                 Color(colorScheme == .dark ? .black : .white)
                     .opacity(
@@ -143,12 +145,33 @@ struct PageBackgroundLayer: View {
                     )
             }
         }
-        // No `.clipped()` here. `clipped()` crops to the view's layout bounds,
-        // and `ignoresSafeArea()` only lets the view paint past the safe area —
-        // it does not move those bounds. So the clip was cutting the picture off
-        // at the safe-area line and leaving bands of the system background above
-        // and below it. The `scaleEffect` overflow this was meant to trim ends up
-        // off-screen anyway, and this layer is the bottom one.
+        .clipped()
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            // Anchored to the screen, not to the page.
+            //
+            // Each page hands its background a different rectangle: a page under
+            // a search field starts lower than one without, so filling that
+            // shorter rectangle scaled the photo differently and the picture
+            // appeared to sit lower on that tab. Both the size and the offset
+            // here are derived from the window, so every tab paints the same
+            // picture in the same place.
+            let origin = proxy.frame(in: .global).origin
+            let size = CGSize(
+                width: max(proxy.size.width, screenSize.width),
+                height: max(proxy.size.height, screenSize.height)
+            )
+
+            canvas
+                .frame(width: size.width, height: size.height)
+                .offset(x: -origin.x, y: -origin.y)
+        }
+        // The reader itself is pushed out to the screen edges first; the offset
+        // above then only has to correct whatever a hosting container still
+        // applies. When this works fully, the origin is already zero and the
+        // offset does nothing.
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .animation(Motion.panel, value: settings.pageBackgroundStyle)
@@ -166,10 +189,6 @@ struct PageBackgroundLayer: View {
         .task(id: player.currentSong?.id) {
             await loadArtwork()
         }
-        // Only the screen actually in front of the user decodes and blurs the
-        // picture; a covered tab keeps its base colour and nothing else.
-        .onAppear { isVisible = true }
-        .onDisappear { isVisible = false }
     }
 
     /// A chosen photo: filled edge to edge and blurred, because there is no
