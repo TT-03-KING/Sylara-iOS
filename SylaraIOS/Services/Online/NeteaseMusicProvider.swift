@@ -373,6 +373,70 @@ extension NeteaseMusicProvider {
         return (response.data?.dailySongs ?? []).compactMap(track(from:))
     }
 
+    /// The tracks this account played most recently.
+    ///
+    /// Each row nests the song under `data`, but the shape has moved around
+    /// between versions — `RecentEntry` accepts both the wrapped and the flat
+    /// form, because an empty "最近播放" is indistinguishable from a broken one.
+    func recentSongs(limit: Int = 30) async throws -> [OnlineTrack] {
+        let data = try await weapiData("play-record/song/list", body: ["limit": limit])
+        // The list has been served both nested (`data.list`) and flat
+        // (`data` as an array). Trying both costs one decode and turns a silent
+        // empty shelf into a working one.
+        if let response = try? decode(RecentResponse.self, from: data) {
+            return (response.data?.list ?? []).compactMap(track(from:))
+        }
+        if let response = try? decode(RecentFlatResponse.self, from: data) {
+            return (response.data ?? []).compactMap(track(from:))
+        }
+        AppLog.log("Recent plays could not be decoded; the route's shape may have changed")
+        return []
+    }
+
+    /// Personalized playlist recommendations, shown on the online home.
+    ///
+    /// Independent of the account: this route answers anonymously, so the shelf
+    /// is filled even before signing in.
+    func recommendedPlaylists(limit: Int = 9) async throws -> [NeteasePlaylist] {
+        let data = try await weapiData(
+            "personalized/playlist",
+            body: ["limit": limit, "total": true, "n": 1000]
+        )
+        let response = try decode(RecommendedPlaylistsResponse.self, from: data)
+        return (response.result ?? []).compactMap { item in
+            guard let id = item.id else { return nil }
+            return NeteasePlaylist(
+                id: String(id),
+                name: item.name ?? "",
+                // This route calls the cover `picUrl`, not `coverImgUrl`.
+                coverURL: item.picUrl.flatMap { URL(string: $0)?.upgradedToHTTPS },
+                trackCount: item.trackCount ?? 0,
+                creatorID: 0,
+                isOwned: false
+            )
+        }
+    }
+
+    private func track(from entry: RecentEntry) -> OnlineTrack? {
+        if let raw = entry.data ?? entry.song ?? entry.track {
+            return track(from: raw)
+        }
+        // Flat form: the song fields sit on the entry itself.
+        guard let id = entry.id else { return nil }
+        return track(
+            from: RawSong(
+                id: id,
+                name: entry.name,
+                duration: entry.dt,
+                dt: entry.dt,
+                artists: nil,
+                ar: entry.ar,
+                album: nil,
+                al: entry.al
+            )
+        )
+    }
+
     /// The best bitrate the account may stream, or `nil` to fall back.
     ///
     /// `exhigh` is 320K. The platform decides what the account qualifies for and
@@ -659,4 +723,43 @@ private struct VipResponse: Decodable {
     }
 
     let data: Info?
+}
+
+/// One row of `play-record/song/list`.
+///
+/// Accepts both shapes the route has used: the song nested under `data` (or
+/// `song`/`track`), and the song fields sitting directly on the entry.
+private struct RecentEntry: Decodable {
+    let data: RawSong?
+    let song: RawSong?
+    let track: RawSong?
+    let id: Int?
+    let name: String?
+    let ar: [RawSong.Named]?
+    let al: RawSong.Album?
+    let dt: Int?
+}
+
+private struct RecentResponse: Decodable {
+    struct Payload: Decodable {
+        let list: [RecentEntry]?
+    }
+
+    let data: Payload?
+}
+
+/// The flat variant of the same response: `data` is the array itself.
+private struct RecentFlatResponse: Decodable {
+    let data: [RecentEntry]?
+}
+
+private struct RecommendedPlaylistsResponse: Decodable {
+    struct Item: Decodable {
+        let id: Int64?
+        let name: String?
+        let picUrl: String?
+        let trackCount: Int?
+    }
+
+    let result: [Item]?
 }

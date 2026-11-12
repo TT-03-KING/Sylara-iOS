@@ -29,6 +29,8 @@ final class OnlineMusicService {
     private(set) var account: NeteaseAccount?
     private(set) var myPlaylists: [NeteasePlaylist] = []
     private(set) var dailyTracks: [OnlineTrack] = []
+    private(set) var recentTracks: [OnlineTrack] = []
+    private(set) var recommendedPlaylists: [NeteasePlaylist] = []
     private(set) var isLoadingHome = false
     private(set) var homeError: String?
     @ObservationIgnored private var hasLoadedHome = false
@@ -278,6 +280,17 @@ final class OnlineMusicService {
         homeError = nil
         defer { isLoadingHome = false }
 
+        // Recommendations are anonymous, so this block runs before the account
+        // is known and a signed-out home still has something to show.
+        do {
+            recommendedPlaylists = try await netease.recommendedPlaylists()
+        } catch is CancellationError {
+            return
+        } catch {
+            recommendedPlaylists = []
+            AppLog.log("Online recommended playlists failed: \(error.localizedDescription)")
+        }
+
         do {
             guard let resolved = try await netease.account() else {
                 // A rejected cookie answers 301 rather than throw here, so this
@@ -285,13 +298,14 @@ final class OnlineMusicService {
                 account = nil
                 myPlaylists = []
                 dailyTracks = []
+                recentTracks = []
                 hasLoadedHome = true
                 return
             }
             account = resolved
 
-            // Sequential rather than concurrent: two failures need to be told
-            // apart, and one of them blanking the other's result is exactly the
+            // Sequential rather than concurrent: each failure needs to be told
+            // apart, and one of them blanking another's result is exactly the
             // confusing outcome this is meant to avoid.
             do {
                 myPlaylists = try await netease.userPlaylists(userID: resolved.userID)
@@ -313,6 +327,16 @@ final class OnlineMusicService {
                 }
                 AppLog.log("Online daily failed: \(error.localizedDescription)")
             }
+            do {
+                recentTracks = try await netease.recentSongs()
+            } catch is CancellationError {
+                return
+            } catch {
+                // A recent list is a convenience; an empty one simply hides the
+                // section instead of reporting an error over the whole page.
+                recentTracks = []
+                AppLog.log("Online recent failed: \(error.localizedDescription)")
+            }
             hasLoadedHome = true
         } catch is CancellationError {
             // The tab was left while the request was in flight. Reporting that
@@ -322,6 +346,7 @@ final class OnlineMusicService {
             account = nil
             myPlaylists = []
             dailyTracks = []
+            recentTracks = []
             homeError = error.localizedDescription
             AppLog.log("Online home failed: \(error.localizedDescription)")
         }
@@ -332,6 +357,8 @@ final class OnlineMusicService {
         account = nil
         myPlaylists = []
         dailyTracks = []
+        recentTracks = []
+        recommendedPlaylists = []
         homeError = nil
     }
 
