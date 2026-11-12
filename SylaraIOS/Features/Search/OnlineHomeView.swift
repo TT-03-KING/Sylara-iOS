@@ -122,25 +122,9 @@ struct OnlineHomeView<SearchField: View>: View {
         }
     }
 
-    /// One phrase per day, stable for the whole day.
-    ///
-    /// Seeded by the day of the year rather than picked at random so the same
-    /// sentence stays put while the tab is switched back and forth — a greeting
-    /// that changes on every redraw reads as a glitch rather than a flourish.
-    private static let dailyPhrases = [
-        "今天也要听点喜欢的",
-        "来点不一样的吧",
-        "想把好歌都放给你听",
-        "今天的耳朵归你了",
-        "找到你的循环曲了吗",
-        "有几首歌，值得再听一遍",
-        "让音乐替你说话",
-        "今天的风适合听歌"
-    ]
-
     static func dailyPhrase(for date: Date) -> String {
         let day = Calendar.current.ordinality(of: .day, in: .year, for: date) ?? 1
-        return dailyPhrases[day % dailyPhrases.count]
+        return OnlineGreetingPhrases.daily[day % OnlineGreetingPhrases.daily.count]
     }
 
     // MARK: - 未登录
@@ -250,6 +234,29 @@ struct OnlineHomeView<SearchField: View>: View {
         .padding(.horizontal, Sp.gutter)
     }
 }
+/// Greeting copy, kept outside the view.
+///
+/// `OnlineHomeView` is generic — it takes the search field from `SearchView` — and
+/// a generic type cannot declare a static stored property, which is exactly what
+/// this list is.
+private enum OnlineGreetingPhrases {
+    /// One phrase per day, stable for the whole day.
+    ///
+    /// Seeded by the day of the year rather than picked at random so the same
+    /// sentence stays put while the tab is switched back and forth — a greeting
+    /// that changes on every redraw reads as a glitch rather than a flourish.
+    static let daily = [
+        "今天也要听点喜欢的",
+        "来点不一样的吧",
+        "想把好歌都放给你听",
+        "今天的耳朵归你了",
+        "找到你的循环曲了吗",
+        "有几首歌，值得再听一遍",
+        "让音乐替你说话",
+        "今天的风适合听歌"
+    ]
+}
+
 
 /// A three-column shelf card: square cover, centred title underneath.
 ///
