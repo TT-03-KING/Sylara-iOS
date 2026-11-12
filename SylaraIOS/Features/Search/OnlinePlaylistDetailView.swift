@@ -160,6 +160,15 @@ struct OnlinePlaylistDetailView: View {
 
     private func load(force: Bool = false) async {
         if !force, !tracks.isEmpty { return }
+        // Reopening a playlist this session already fetched should show its
+        // tracks at once rather than a spinner over data that is already in
+        // memory.
+        if !force, let cached = online.cachedPlaylistTracks(for: playlist.id) {
+            tracks = cached
+            isLoading = false
+            errorMessage = nil
+            return
+        }
         isLoading = true
         errorMessage = nil
         do {

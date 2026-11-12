@@ -47,7 +47,9 @@ struct OnlineHomeView: View {
                     myPlaylistsSection
                 }
             }
-            .padding(.top, Sp.m)
+            // Tight on top so the greeting lines up with the first row of the
+            // other tabs instead of floating lower than all of them.
+            .padding(.top, Sp.xs)
             .padding(.bottom, Sp.xxl)
         }
         .scrollIndicators(.hidden)

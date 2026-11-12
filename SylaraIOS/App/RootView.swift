@@ -32,6 +32,12 @@ struct RootView: View {
 
                 NavigationStack {
                     SearchView()
+                        // The keyboard shrinks the page, and the background is
+                        // sized from the page: without this the whole layer
+                        // slid up when the field was focused and back down when
+                        // it was dismissed. The search field lives in the
+                        // navigation bar, so nothing needs the extra inset.
+                        .ignoresSafeArea(.keyboard, edges: .bottom)
                         .background {
                             PageBackgroundLayer()
                         }

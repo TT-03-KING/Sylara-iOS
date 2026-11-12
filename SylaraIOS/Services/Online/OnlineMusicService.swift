@@ -30,6 +30,8 @@ final class OnlineMusicService {
     private(set) var myPlaylists: [NeteasePlaylist] = []
     private(set) var dailyTracks: [OnlineTrack] = []
     private(set) var recentTracks: [OnlineTrack] = []
+    /// Track lists fetched this session, keyed by playlist id.
+    @ObservationIgnored private var playlistTrackCache: [String: [OnlineTrack]] = [:]
     private(set) var recommendedPlaylists: [NeteasePlaylist] = []
     private(set) var isLoadingHome = false
     private(set) var homeError: String?
@@ -359,14 +361,32 @@ final class OnlineMusicService {
         dailyTracks = []
         recentTracks = []
         recommendedPlaylists = []
+        // Track lists belong to the account that fetched them; a different
+        // session can see a different set for the same playlist id.
+        playlistTrackCache.removeAll()
         homeError = nil
+    }
+
+    /// What the session already knows about a playlist, without a round trip.
+    func cachedPlaylistTracks(for playlistID: String) -> [OnlineTrack]? {
+        playlistTrackCache[playlistID]
     }
 
     /// Tracks of an online playlist. Named apart from the `tracks` property so a
     /// call site cannot accidentally read the search results instead.
+    ///
+    /// Cached for the session: opening the same playlist twice used to fetch the
+    /// full track list again, which is a round trip of a few hundred kilobytes
+    /// for data that has not changed. The cache is dropped when the account
+    /// changes and whenever a track is added to or removed from the playlist.
     func playlistTracks(of playlist: NeteasePlaylist) async throws -> [OnlineTrack] {
+        if let cached = playlistTrackCache[playlist.id] {
+            return cached
+        }
         guard let netease else { throw OnlineMusicError.notConfigured }
-        return try await netease.playlistTracks(playlistID: playlist.id)
+        let tracks = try await netease.playlistTracks(playlistID: playlist.id)
+        playlistTrackCache[playlist.id] = tracks
+        return tracks
     }
 
     /// Writes to the account's own playlist.
@@ -377,12 +397,14 @@ final class OnlineMusicService {
     func addToPlaylist(_ playlist: NeteasePlaylist, tracks: [OnlineTrack]) async throws {
         guard let netease else { throw OnlineMusicError.notConfigured }
         try await netease.addTracks(tracks.map(\.externalID), to: playlist.id)
+        playlistTrackCache[playlist.id] = nil
         await loadHome(force: true)
     }
 
     func removeFromPlaylist(_ playlist: NeteasePlaylist, track: OnlineTrack) async throws {
         guard let netease else { throw OnlineMusicError.notConfigured }
         try await netease.removeTracks([track.externalID], from: playlist.id)
+        playlistTrackCache[playlist.id] = nil
         await loadHome(force: true)
     }
 
