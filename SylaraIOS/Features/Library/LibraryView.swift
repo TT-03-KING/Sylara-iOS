@@ -3,6 +3,30 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
+/// Which sheet the library tab is presenting.
+///
+/// One enum driving a single `.sheet(item:)` instead of several `Bool` states
+/// with several `.sheet` modifiers: stacked sheet modifiers on the same view
+/// are undefined behaviour — on some iOS builds only the last one ever
+/// presents, which reads to the user as "this button does nothing". The same
+/// pattern as `OnlineSheet` in the online tab.
+private enum LibrarySheet: Identifiable {
+    case audioImporter
+    case playlistPicker([Song])
+    case lyrics(Song)
+
+    var id: String {
+        switch self {
+        case .audioImporter:
+            return "audioImporter"
+        case .playlistPicker(let songs):
+            return "playlistPicker-\(songs.map(\.id))"
+        case .lyrics(let song):
+            return "lyrics-\(song.id.uuidString)"
+        }
+    }
+}
+
 struct LibraryView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
@@ -22,14 +46,10 @@ struct LibraryView: View {
 
     @State private var searchText = ""
     @AppStorage("sylara.ios.libraryViewStyle") private var viewStyle: LibraryViewStyle = .grid
-    @State private var showsImporter = false
+    @State private var sheet: LibrarySheet?
     @State private var isSelecting = false
     @State private var selectedIDs = Set<UUID>()
-    @State private var playlistPickerSongs: [Song] = []
-    @State private var showsPlaylistPicker = false
     @State private var showsDeleteConfirmation = false
-    @State private var lyricsTarget: Song?
-    @State private var showsLyricsImporter = false
 
     /// The rendered order, recomputed only when one of its real inputs changes.
     ///
@@ -80,7 +100,7 @@ struct LibraryView: View {
                     title: "资料库还是空的",
                     message: "导入本地音频，或从系统媒体库读取歌曲。",
                     actionTitle: "导入歌曲",
-                    action: { showsImporter = true }
+                    action: { sheet = .audioImporter }
                 )
             } else if filteredSongs.isEmpty {
                 EmptyStateView(
@@ -129,7 +149,7 @@ struct LibraryView: View {
 
                 Menu {
                     Button {
-                        showsImporter = true
+                        sheet = .audioImporter
                     } label: {
                         Label("导入本地文件", systemImage: "folder.badge.plus")
                     }
@@ -158,8 +178,7 @@ struct LibraryView: View {
                         library.setFavorite(selectedSongs, favorite: true)
                     },
                     onAddToPlaylist: {
-                        playlistPickerSongs = selectedSongs
-                        showsPlaylistPicker = true
+                        sheet = .playlistPicker(selectedSongs)
                     },
                     onDelete: {
                         showsDeleteConfirmation = true
@@ -172,26 +191,29 @@ struct LibraryView: View {
                 // player and reserved that space twice in `listBottomPadding`.
             }
         }
-        .sheet(isPresented: $showsImporter) {
-            AudioDocumentPicker(
-                onSelect: { urls in
-                    showsImporter = false
-                    // Only the store is captured: reaching through the view here
-                    // would pull `Song` (not `Sendable`) into the task.
-                    Task {
-                        await library.importPickedFiles(urls)
+        .sheet(item: $sheet) { presented in
+            switch presented {
+            case .audioImporter:
+                AudioDocumentPicker(
+                    onSelect: { urls in
+                        sheet = nil
+                        // Only the store is captured: reaching through the view here
+                        // would pull `Song` (not `Sendable`) into the task.
+                        Task {
+                            await library.importPickedFiles(urls)
+                        }
+                    },
+                    onCancel: {
+                        sheet = nil
                     }
-                },
-                onCancel: {
-                    showsImporter = false
-                }
-            )
-            .ignoresSafeArea()
+                )
+                .ignoresSafeArea()
+            case .playlistPicker(let songs):
+                PlaylistPickerSheet(songs: songs)
+            case .lyrics(let song):
+                LyricsImportSheet(song: song)
+            }
         }
-        .sheet(isPresented: $showsPlaylistPicker) {
-            PlaylistPickerSheet(songs: playlistPickerSongs)
-        }
-        .lyricsImporter(target: $lyricsTarget, isPresented: $showsLyricsImporter)
         .alert(
             "移除所选歌曲？",
             isPresented: $showsDeleteConfirmation
@@ -406,14 +428,12 @@ struct LibraryView: View {
             Label(song.isFavorite ? "取消喜爱" : "加入喜爱", systemImage: song.isFavorite ? "heart.slash" : "heart")
         }
         Button {
-            playlistPickerSongs = [song]
-            showsPlaylistPicker = true
+            sheet = .playlistPicker([song])
         } label: {
             Label("加入歌单", systemImage: "text.badge.plus")
         }
         Button {
-            lyricsTarget = song
-            showsLyricsImporter = true
+            sheet = .lyrics(song)
         } label: {
             Label("导入歌词", systemImage: "captions.bubble")
         }

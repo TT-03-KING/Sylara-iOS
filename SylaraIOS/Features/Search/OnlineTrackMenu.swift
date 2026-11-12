@@ -6,19 +6,33 @@ import SwiftUI
 /// Sheets hang off the list rather than off the menu itself: a context menu is
 /// dismissed before its action runs, and a sheet presented from inside one often
 /// never appears at all.
+/// Which sheet the menu asked for.
+///
+/// One enum rather than three separate `Bool`/optional states: three `.sheet`
+/// modifiers stacked on the same view is the same trap as two `.fileImporter`s —
+/// SwiftUI keeps a single presentation per view, so on some iOS versions only the
+/// last one ever appears and the other menu entries look dead.
+enum OnlineSheet: Identifiable {
+    case onlinePlaylist(OnlineTrack)
+    case localPlaylist(Song)
+    case login
+
+    var id: String {
+        switch self {
+        case .onlinePlaylist(let track):
+            return "online-\(track.providerID)-\(track.externalID)"
+        case .localPlaylist(let song):
+            return "local-\(song.id.uuidString)"
+        case .login:
+            return "login"
+        }
+    }
+}
+
 @Observable
 final class OnlineTrackActions {
-    /// The track whose "加入在线歌单" was tapped.
-    var onlinePickerTarget: OnlineTrack?
-    /// The library row whose "加入本地歌单" was tapped.
-    ///
-    /// A `Bool` + optional pair rather than `.sheet(item:)`: a SwiftData model
-    /// carries two `Identifiable` conformances (its own `id` and the one
-    /// `PersistentModel` supplies), which makes the `item:` overload ambiguous.
-    /// The rest of the app avoids it for the same reason.
-    var localPlaylistSong: Song?
-    var showsLocalPlaylist = false
-    var showsLogin = false
+    /// The sheet currently being presented, if any.
+    var sheet: OnlineSheet?
     /// One resolution at a time — tapping two rows quickly would otherwise
     /// insert the same song twice.
     var isResolving = false
@@ -36,16 +50,15 @@ private struct OnlineTrackSheetModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: $actions.onlinePickerTarget) { track in
-                OnlinePlaylistPickerSheet(track: track)
-            }
-            .sheet(isPresented: $actions.showsLocalPlaylist) {
-                if let song = actions.localPlaylistSong {
+            .sheet(item: $actions.sheet) { sheet in
+                switch sheet {
+                case .onlinePlaylist(let track):
+                    OnlinePlaylistPickerSheet(track: track)
+                case .localPlaylist(let song):
                     PlaylistPickerSheet(songs: [song])
+                case .login:
+                    OnlineLoginSheet()
                 }
-            }
-            .sheet(isPresented: $actions.showsLogin) {
-                OnlineLoginSheet()
             }
     }
 }
@@ -75,13 +88,13 @@ struct OnlineTrackMenuItems: View {
                 Label("收藏到我喜欢", systemImage: "heart")
             }
             Button {
-                actions.onlinePickerTarget = track
+                actions.sheet = .onlinePlaylist(track)
             } label: {
                 Label("加入在线歌单", systemImage: "text.badge.plus")
             }
         } else {
             Button {
-                actions.showsLogin = true
+                actions.sheet = .login
             } label: {
                 Label("登录后可收藏", systemImage: "person.crop.circle")
             }
@@ -143,8 +156,7 @@ struct OnlineTrackMenuItems: View {
                 )
                 return
             }
-            actions.localPlaylistSong = song
-            actions.showsLocalPlaylist = true
+            actions.sheet = .localPlaylist(song)
         }
     }
 }

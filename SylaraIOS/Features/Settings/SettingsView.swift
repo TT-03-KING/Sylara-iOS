@@ -363,9 +363,10 @@ struct SettingsView: View {
                 Button(isRunningSelfCheck ? "检查中…" : "开始") {
                     isRunningSelfCheck = true
                     Task { @MainActor in
-                        let report = await online.runSelfCheck()
-                        selfCheckReport = report
-                        isRunningSelfCheck = false
+                        // Reset on every exit path. A flag left true by an early
+                        // return disabled the button for the rest of the session.
+                        defer { isRunningSelfCheck = false }
+                        selfCheckReport = await online.runSelfCheck()
                     }
                 }
                 .buttonStyle(.borderless)

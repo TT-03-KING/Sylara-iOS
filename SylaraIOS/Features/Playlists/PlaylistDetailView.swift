@@ -2,6 +2,33 @@ import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Which sheet the detail screen is presenting.
+///
+/// One enum rather than several `Bool` states driving several `.sheet`
+/// modifiers: stacking multiple sheet modifiers on the same view is undefined
+/// behaviour — on some iOS builds only the last one ever presents, so the
+/// other menu entries look dead (the same trap as two `.fileImporter`s, and
+/// the same fix already used by the online tab's `OnlineSheet`).
+private enum PlaylistSheet: Identifiable {
+    case addSongs
+    case playlistPicker([Song])
+    case coverPicker
+    case lyrics(Song)
+
+    var id: String {
+        switch self {
+        case .addSongs:
+            return "addSongs"
+        case .playlistPicker(let songs):
+            return "playlistPicker-\(songs.map(\.id))"
+        case .coverPicker:
+            return "coverPicker"
+        case .lyrics(let song):
+            return "lyrics-\(song.id.uuidString)"
+        }
+    }
+}
+
 struct PlaylistDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettings.self) private var settings
@@ -11,18 +38,13 @@ struct PlaylistDetailView: View {
     @State private var searchText = ""
     @State private var isSelecting = false
     @State private var selectedIDs = Set<UUID>()
-    @State private var showsAddSongs = false
+    @State private var sheet: PlaylistSheet?
     @State private var showsRename = false
     @State private var renameText = ""
     @State private var showsDelete = false
-    @State private var playlistPickerSongs: [Song] = []
-    @State private var showsPlaylistPicker = false
     @State private var transferDocument: TransferDocument?
     @State private var showsExporter = false
     @State private var transferError: String?
-    @State private var lyricsTarget: Song?
-    @State private var showsLyricsImporter = false
-    @State private var showsCoverPicker = false
     /// Whether the playlist is shown as a draggable list. Edit mode is how a
     /// playlist gets reordered: a grid has no natural "drag a row" gesture.
     @State private var isEditingOrder = false
@@ -67,7 +89,7 @@ struct PlaylistDetailView: View {
                         title: "请先添加歌曲",
                         message: "点击右上角加号，从资料库中选择歌曲加入这个歌单。",
                         actionTitle: "添加歌曲",
-                        action: { showsAddSongs = true }
+                        action: { sheet = .addSongs }
                     )
                     Spacer(minLength: 0)
                 }
@@ -132,8 +154,7 @@ struct PlaylistDetailView: View {
                         library.setFavorite(selectedSongs, favorite: true)
                     },
                     onAddToPlaylist: {
-                        playlistPickerSongs = selectedSongs
-                        showsPlaylistPicker = true
+                        sheet = .playlistPicker(selectedSongs)
                     },
                     onDelete: {
                         library.removeSongs(selectedSongs, from: playlist)
@@ -143,16 +164,18 @@ struct PlaylistDetailView: View {
                 )
             }
         }
-        .sheet(isPresented: $showsAddSongs) {
-            AddSongsToPlaylistSheet(playlist: playlist)
+        .sheet(item: $sheet) { presented in
+            switch presented {
+            case .addSongs:
+                AddSongsToPlaylistSheet(playlist: playlist)
+            case .playlistPicker(let songs):
+                PlaylistPickerSheet(songs: songs)
+            case .coverPicker:
+                PlaylistCoverPickerSheet(playlist: playlist)
+            case .lyrics(let song):
+                LyricsImportSheet(song: song)
+            }
         }
-        .sheet(isPresented: $showsPlaylistPicker) {
-            PlaylistPickerSheet(songs: playlistPickerSongs)
-        }
-        .sheet(isPresented: $showsCoverPicker) {
-            PlaylistCoverPickerSheet(playlist: playlist)
-        }
-        .lyricsImporter(target: $lyricsTarget, isPresented: $showsLyricsImporter)
         .alert("重命名歌单", isPresented: $showsRename) {
             TextField("歌单名称", text: $renameText)
             Button("取消", role: .cancel) {}
@@ -275,13 +298,13 @@ struct PlaylistDetailView: View {
             }
             // 4 characters.
             Button {
-                showsAddSongs = true
+                sheet = .addSongs
             } label: {
                 Label("添加歌曲", systemImage: "plus")
             }
             // 5 characters.
             Button {
-                showsCoverPicker = true
+                sheet = .coverPicker
             } label: {
                 Label("选择封面", systemImage: "photo.on.rectangle")
             }
@@ -408,14 +431,12 @@ struct PlaylistDetailView: View {
                 )
             }
             Button {
-                playlistPickerSongs = [song]
-                showsPlaylistPicker = true
+                sheet = .playlistPicker([song])
             } label: {
                 Label("加入其他歌单", systemImage: "text.badge.plus")
             }
             Button {
-                lyricsTarget = song
-                showsLyricsImporter = true
+                sheet = .lyrics(song)
             } label: {
                 Label("导入歌词", systemImage: "captions.bubble")
             }

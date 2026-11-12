@@ -7,6 +7,12 @@ import UniformTypeIdentifiers
 /// Import/export used to sit in one section of the main list with three identical
 /// look-alike buttons and no explanation of what each file was. Grouped by what
 /// the user is trying to do, each one says what it carries.
+/// What the shared document picker is currently importing.
+private enum ImportKind {
+    case settings
+    case collections
+}
+
 struct DataBackupView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
@@ -18,8 +24,14 @@ struct DataBackupView: View {
     @State private var showsExporter = false
     @State private var exportFilename = "Sylara-Settings"
     @State private var exportContentType: UTType = .json
-    @State private var showsSettingsImporter = false
-    @State private var showsCollectionsImporter = false
+    /// One picker for both imports.
+    ///
+    /// Two `.fileImporter` modifiers on the same view do not coexist: SwiftUI
+    /// keeps a single document-picker presentation per view, so the second
+    /// replaced the first and one of the two buttons did nothing at all — which
+    /// button varied by iOS version, which is why it only broke on some devices.
+    @State private var showsFileImporter = false
+    @State private var importKind: ImportKind = .settings
     @State private var transferError: String?
     @State private var showsClearConfirmation = false
     @State private var isClearing = false
@@ -40,7 +52,8 @@ struct DataBackupView: View {
                     .pageRow()
 
                     Button {
-                        showsCollectionsImporter = true
+                        importKind = .collections
+                        showsFileImporter = true
                     } label: {
                         Label("导入所有歌单与喜爱", systemImage: "square.and.arrow.down")
                     }
@@ -61,7 +74,8 @@ struct DataBackupView: View {
                     .pageRow()
 
                     Button {
-                        showsSettingsImporter = true
+                        importKind = .settings
+                        showsFileImporter = true
                     } label: {
                         Label("导入设置", systemImage: "square.and.arrow.down")
                     }
@@ -176,19 +190,22 @@ struct DataBackupView: View {
                 transferError = error.localizedDescription
             }
         }
+        // One picker, two meanings. `allowedContentTypes` includes plain text and
+        // generic data as well as JSON: a backup that has been through a chat app
+        // or iCloud Drive can lose its `.json` type, and the picker then greys it
+        // out — which reads as "the button does nothing" because nothing at all
+        // happens after tapping the file.
         .fileImporter(
-            isPresented: $showsSettingsImporter,
-            allowedContentTypes: [.json],
+            isPresented: $showsFileImporter,
+            allowedContentTypes: [.json, .plainText, .data],
             allowsMultipleSelection: false
         ) { result in
-            importSettings(result)
-        }
-        .fileImporter(
-            isPresented: $showsCollectionsImporter,
-            allowedContentTypes: [.json],
-            allowsMultipleSelection: false
-        ) { result in
-            importCollections(result)
+            switch importKind {
+            case .settings:
+                importSettings(result)
+            case .collections:
+                importCollections(result)
+            }
         }
         .alert("导入导出失败", isPresented: errorBinding) {
             Button("知道了", role: .cancel) {}
@@ -263,8 +280,24 @@ struct DataBackupView: View {
         }
     }
 
+    /// Reports a picker failure, except a cancellation.
+    ///
+    /// The old code returned silently for every non-success, so a real problem —
+    /// an unreadable file, a failed download from iCloud Drive — looked exactly
+    /// like the button being dead.
+    private func reportPickerFailure(_ result: Result<[URL], Error>) {
+        guard case let .failure(error) = result else { return }
+        let nsError = error as NSError
+        guard !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError)
+        else { return }
+        transferError = error.localizedDescription
+    }
+
     private func importSettings(_ result: Result<[URL], Error>) {
-        guard case let .success(urls) = result, let url = urls.first else { return }
+        guard case let .success(urls) = result, let url = urls.first else {
+            reportPickerFailure(result)
+            return
+        }
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
             if accessed {
@@ -292,7 +325,10 @@ struct DataBackupView: View {
     }
 
     private func importCollections(_ result: Result<[URL], Error>) {
-        guard case let .success(urls) = result, let url = urls.first else { return }
+        guard case let .success(urls) = result, let url = urls.first else {
+            reportPickerFailure(result)
+            return
+        }
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
             if accessed {

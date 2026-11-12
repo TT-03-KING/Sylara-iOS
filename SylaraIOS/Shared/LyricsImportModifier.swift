@@ -3,26 +3,33 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
-private struct LyricsImportModifier: ViewModifier {
+/// The document picker for attaching an LRC file to one song, plus the import
+/// that follows the pick.
+///
+/// Presented as a case of the host view's single `.sheet(item:)` enum rather
+/// than through its own sheet modifier: stacking several `.sheet` modifiers on
+/// one view is undefined behaviour — on some iOS builds only the last one ever
+/// presents, which reads to the user as "this button does nothing" (the same
+/// trap as two `.fileImporter`s).
+struct LyricsImportSheet: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(LibraryStore.self) private var library
     @Environment(LyricsService.self) private var lyricsService
     @Environment(AudioPlayerService.self) private var player
 
-    @Binding var target: Song?
-    @Binding var isPresented: Bool
+    let song: Song
 
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: $isPresented) {
-            LyricsDocumentPicker { url in
-                isPresented = false
-                importLyrics(from: url)
-            }
-            .ignoresSafeArea()
+    var body: some View {
+        LyricsDocumentPicker { url in
+            // The system picker's own UI is gone once a file is chosen; the
+            // wrapping sheet has to go too, or an empty one is left behind.
+            dismiss()
+            importLyrics(from: url)
         }
+        .ignoresSafeArea()
     }
 
     private func importLyrics(from url: URL) {
-        guard let target else { return }
         // Reading and decoding an LRC can take a moment, and this callback runs
         // on the main actor, so the file work moves off it first.
         Task {
@@ -41,36 +48,21 @@ private struct LyricsImportModifier: ViewModifier {
                     throw CocoaError(.fileReadInapplicableStringEncoding)
                 }
                 // Imported lyrics always replace whatever the audio file carries.
-                try lyricsService.attachExternalLyrics(decoded, to: target)
+                try lyricsService.attachExternalLyrics(decoded, to: song)
                 // Only needed to persist the change; the sort timestamp is not
                 // touched, and the lyrics cache was already invalidated above.
-                library.touch(target)
-                if player.currentSong?.id == target.id {
+                library.touch(song)
+                if player.currentSong?.id == song.id {
                     player.refreshCurrentSong()
                 }
-                library.notify("歌词已绑定到《\(target.title)》，将优先于文件内嵌歌词")
+                library.notify("歌词已绑定到《\(song.title)》，将优先于文件内嵌歌词")
             } catch {
                 library.errorPresentation = AppErrorPresentation(
                     title: "导入歌词失败",
                     message: error.localizedDescription
                 )
             }
-            _target.wrappedValue = nil
         }
-    }
-}
-
-extension View {
-    func lyricsImporter(
-        target: Binding<Song?>,
-        isPresented: Binding<Bool>
-    ) -> some View {
-        modifier(
-            LyricsImportModifier(
-                target: target,
-                isPresented: isPresented
-            )
-        )
     }
 }
 

@@ -2,6 +2,33 @@ import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Which sheet the favorites tab is presenting.
+///
+/// One enum driving a single `.sheet(item:)` instead of several `Bool` states
+/// with several `.sheet` modifiers: stacked sheet modifiers on the same view
+/// are undefined behaviour — on some iOS builds only the last one ever
+/// presents, which reads to the user as "this button does nothing". The same
+/// pattern as `OnlineSheet` in the online tab.
+private enum FavoritesSheet: Identifiable {
+    case playlistPicker([Song])
+    case batchPicker
+    case audioImporter
+    case lyrics(Song)
+
+    var id: String {
+        switch self {
+        case .playlistPicker(let songs):
+            return "playlistPicker-\(songs.map(\.id))"
+        case .batchPicker:
+            return "batchPicker"
+        case .audioImporter:
+            return "audioImporter"
+        case .lyrics(let song):
+            return "lyrics-\(song.id.uuidString)"
+        }
+    }
+}
+
 struct FavoritesView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
@@ -12,16 +39,11 @@ struct FavoritesView: View {
     @AppStorage("sylara.ios.favoritesViewStyle") private var viewStyle: FavoritesViewStyle = .grid
     @State private var isSelecting = false
     @State private var selectedIDs = Set<UUID>()
-    @State private var playlistPickerSongs: [Song] = []
-    @State private var showsPlaylistPicker = false
+    @State private var sheet: FavoritesSheet?
     @State private var transferDocument: TransferDocument?
     @State private var showsExporter = false
     @State private var showsImporter = false
-    @State private var showsAudioImporter = false
     @State private var transferError: String?
-    @State private var lyricsTarget: Song?
-    @State private var showsLyricsImporter = false
-    @State private var showsBatchPicker = false
     /// Cached so the view does not re-filter and re-sort on every redraw; the
     /// player publishes five time updates a second.
     @State private var displayedSongs: [Song] = []
@@ -117,12 +139,12 @@ struct FavoritesView: View {
 
                 Menu {
                     Button {
-                        showsAudioImporter = true
+                        sheet = .audioImporter
                     } label: {
                         Label("导入本地歌曲", systemImage: "folder.badge.plus")
                     }
                     Button {
-                        showsBatchPicker = true
+                        sheet = .batchPicker
                     } label: {
                         Label("从资料库批量添加", systemImage: "text.badge.plus")
                     }
@@ -154,20 +176,35 @@ struct FavoritesView: View {
                         library.setFavorite(selectedSongs, favorite: false)
                     },
                     onAddToPlaylist: {
-                        playlistPickerSongs = selectedSongs
-                        showsPlaylistPicker = true
+                        sheet = .playlistPicker(selectedSongs)
                     },
                     onDelete: nil
                 )
             }
         }
-        .sheet(isPresented: $showsPlaylistPicker) {
-            PlaylistPickerSheet(songs: playlistPickerSongs)
+        .sheet(item: $sheet) { presented in
+            switch presented {
+            case .playlistPicker(let songs):
+                PlaylistPickerSheet(songs: songs)
+            case .batchPicker:
+                AddFavoritesSheet()
+            case .audioImporter:
+                AudioDocumentPicker(
+                    onSelect: { urls in
+                        sheet = nil
+                        Task {
+                            await library.importPickedFiles(urls, markFavorite: true)
+                        }
+                    },
+                    onCancel: {
+                        sheet = nil
+                    }
+                )
+                .ignoresSafeArea()
+            case .lyrics(let song):
+                LyricsImportSheet(song: song)
+            }
         }
-        .sheet(isPresented: $showsBatchPicker) {
-            AddFavoritesSheet()
-        }
-        .lyricsImporter(target: $lyricsTarget, isPresented: $showsLyricsImporter)
         .fileExporter(
             isPresented: $showsExporter,
             document: transferDocument,
@@ -184,20 +221,6 @@ struct FavoritesView: View {
             allowsMultipleSelection: false
         ) { result in
             importFavorites(result)
-        }
-        .sheet(isPresented: $showsAudioImporter) {
-            AudioDocumentPicker(
-                onSelect: { urls in
-                    showsAudioImporter = false
-                    Task {
-                        await library.importPickedFiles(urls, markFavorite: true)
-                    }
-                },
-                onCancel: {
-                    showsAudioImporter = false
-                }
-            )
-            .ignoresSafeArea()
         }
         .overlay {
             if let progress = library.importProgress {
@@ -337,14 +360,12 @@ struct FavoritesView: View {
             Label("取消喜爱", systemImage: "heart.slash")
         }
         Button {
-            playlistPickerSongs = [song]
-            showsPlaylistPicker = true
+            sheet = .playlistPicker([song])
         } label: {
             Label("加入歌单", systemImage: "text.badge.plus")
         }
         Button {
-            lyricsTarget = song
-            showsLyricsImporter = true
+            sheet = .lyrics(song)
         } label: {
             Label("导入歌词", systemImage: "captions.bubble")
         }
