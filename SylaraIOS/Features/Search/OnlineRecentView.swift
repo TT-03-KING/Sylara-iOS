@@ -13,6 +13,8 @@ struct OnlineRecentView: View {
     @Query private var songs: [Song]
 
     @State private var isPreparing = false
+    /// Backs the long-press menu's sheets.
+    @State private var actions = OnlineTrackActions()
 
     private var tracks: [OnlineTrack] { online.recentTracks }
 
@@ -33,6 +35,7 @@ struct OnlineRecentView: View {
             }
         }
         .pageBackdrop(grouped: false)
+        .onlineTrackSheets(actions)
         .navigationTitle("最近播放")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -73,18 +76,7 @@ struct OnlineRecentView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { play(track) }
                     .contextMenu {
-                        Button {
-                            Task { @MainActor in
-                                await OnlinePlayback.setLiked(
-                                    true,
-                                    track: track,
-                                    service: online,
-                                    library: library
-                                )
-                            }
-                        } label: {
-                            Label("收藏到「我喜欢的音乐」", systemImage: "heart")
-                        }
+                        OnlineTrackMenuItems(track: track, actions: actions)
                     }
                     Divider()
                         .padding(.leading, LayoutMetrics.songRowSeparatorInset)

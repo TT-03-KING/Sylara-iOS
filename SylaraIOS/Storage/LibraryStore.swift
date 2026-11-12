@@ -536,12 +536,21 @@ final class LibraryStore {
     /// added before covers were fetched have none, and a missing cover is very
     /// visible in 喜爱, so the online flow fills them in the next time it
     /// resolves the row.
-    func storeArtwork(_ data: Data, for song: Song, save: Bool = true) {
+    func storeArtwork(_ data: Data, for song: Song, save: Bool = true) async {
         guard song.artworkData == nil, !data.isEmpty else { return }
         // The CDN sends its original rendition. Storing it verbatim put
         // hundreds of megabytes into the database for a large online playlist;
         // the same ceiling an imported cover gets keeps that bounded.
-        let payload = FileImportService.compressArtworkForBackfill(data) ?? data
+        //
+        // Resizing and re-encoding happen off the main actor. Decoding a cover
+        // and re-encoding it as JPEG is tens of milliseconds of CPU, and this
+        // runs once per song — on the main thread a queue prefetch became ten
+        // seconds of stutter right after playback started.
+        let payload = await Task.detached(priority: .utility) {
+            FileImportService.compressArtworkForBackfill(data) ?? data
+        }.value
+        // The row may have been deleted or filled in while the compression ran.
+        guard !song.isDeleted, song.artworkData == nil else { return }
         ArtworkImageCache.shared.remove(songID: song.id)
         song.artworkData = payload
         if save {
@@ -898,8 +907,16 @@ final class LibraryStore {
             if fetchArtwork, added.contains(where: { $0.song.artworkData == nil }) {
                 for entry in added where entry.song.artworkData == nil {
                     guard let data = await artwork(entry.track) else { continue }
+                    // Same ceiling the backfill path uses, applied off the main
+                    // actor: storing the CDN's original rendition put hundreds of
+                    // megabytes into the database for a large playlist.
+                    let payload = await Task.detached(priority: .utility) {
+                        FileImportService.compressArtworkForBackfill(data) ?? data
+                    }.value
+                    guard !entry.song.isDeleted else { continue }
                     ArtworkImageCache.shared.remove(songID: entry.song.id)
-                    entry.song.artworkData = data
+                    entry.song.artworkData = payload
+                    await Task.yield()
                 }
             }
 
@@ -1567,6 +1584,10 @@ final class LibraryStore {
     /// exportLibraryCollections. Playlists merge by name (the same rule as the
     /// playlist-only import), and songs match the current library by metadata.
     func importLibraryCollections(from data: Data) {
+        // Cleared per import: a row rebuilt for one playlist must be reused by
+        // the next, or the same song would be inserted once per playlist.
+        importedOnlineSongs = [:]
+        defer { importedOnlineSongs = [:] }
         do {
             let envelope = try TransferService.decode(LibraryTransferEnvelope.self, from: data)
             guard envelope.favorites != nil || envelope.playlists != nil else {
@@ -1742,6 +1763,9 @@ final class LibraryStore {
         return base.addingTimeInterval(-Double(sequence) * 0.001)
     }
 
+    /// Online rows rebuilt during the current import, keyed by provider id.
+    private var importedOnlineSongs: [String: Song] = [:]
+
     private func match(tracks: [PortableTrack], in songs: [Song]) -> [Song] {
         var exact: [String: Song] = [:]
         var loose: [String: Song] = [:]
@@ -1750,13 +1774,45 @@ final class LibraryStore {
             loose[looseMatchKey(title: song.title, artist: song.artist)] = song
         }
 
-        return tracks.compactMap { track in
+        var matched: [Song] = []
+        for track in tracks {
             let exactKey = portableMatchKey(track)
-            if let song = exact[exactKey] {
-                return song
+            if let song = exact[exactKey] ?? loose[looseMatchKey(title: track.title, artist: track.artist)] {
+                matched.append(song)
+                continue
             }
-            return loose[looseMatchKey(title: track.title, artist: track.artist)]
+            // Not on this device. An online song can be rebuilt from its provider
+            // id, which is what makes a backup meaningful across devices — its
+            // audio is not part of the export and never will be.
+            if let recreated = makeOnlineSong(from: track) {
+                exact[recreated.matchKey] = recreated
+                loose[looseMatchKey(title: recreated.title, artist: recreated.artist)] = recreated
+                matched.append(recreated)
+            }
         }
+        return matched
+    }
+
+    /// Rebuilds an online row from the export, once.
+    private func makeOnlineSong(from track: PortableTrack) -> Song? {
+        guard let externalID = track.externalID, !externalID.isEmpty else { return nil }
+        let provider = track.provider ?? "netease"
+
+        if let already = importedOnlineSongs[externalID] { return already }
+
+        let song = Song(
+            title: track.title.isEmpty ? "未知歌曲" : track.title,
+            artist: track.artist,
+            album: track.album,
+            duration: track.duration,
+            source: .online,
+            externalID: externalID,
+            onlineProviderID: provider,
+            onlineArtworkURL: track.artworkURL
+        )
+        context.insert(song)
+        importedOnlineSongs[externalID] = song
+        return song
     }
 
     private func portableMatchKey(_ track: PortableTrack) -> String {

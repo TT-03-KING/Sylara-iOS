@@ -177,11 +177,15 @@ final class NowPlayingService {
         // Read the model once, here, while it is certainly valid.
         let artworkData = song.artworkData
         let mediaLibraryID = song.mediaLibraryID
+        // An online song has no stored artwork; its cover is on disk, keyed by
+        // this address.
+        let onlineArtworkURL = song.onlineArtworkURL.flatMap(URL.init(string:))
         artworkFallback?.cancel()
         artworkFallback = Task { @MainActor [weak self] in
             let image = await ArtworkImageCache.shared.decodedArtwork(
                 artworkData: artworkData,
                 mediaLibraryID: mediaLibraryID,
+                onlineArtworkURL: onlineArtworkURL,
                 maxSide: 900
             )
             guard let image else { return }

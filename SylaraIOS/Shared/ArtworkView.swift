@@ -10,6 +10,9 @@ private struct SendableImage: @unchecked Sendable {
 private struct ArtworkRequest: Sendable {
     var artworkData: Data?
     var mediaLibraryID: String?
+    /// Where an online song's cover lives. Used when the row has no stored
+    /// artwork, which is now the normal state for a streamed song.
+    var onlineArtworkURL: URL?
     var maxSide: CGFloat
 }
 
@@ -55,6 +58,7 @@ final class ArtworkImageCache {
         let request = ArtworkRequest(
             artworkData: song.artworkData,
             mediaLibraryID: song.mediaLibraryID,
+            onlineArtworkURL: song.onlineArtworkURL.flatMap(URL.init(string:)),
             maxSide: maxSide
         )
         guard let image = await Self.renderImage(request) else { return nil }
@@ -127,11 +131,13 @@ final class ArtworkImageCache {
     func decodedArtwork(
         artworkData: Data?,
         mediaLibraryID: String?,
+        onlineArtworkURL: URL? = nil,
         maxSide: CGFloat
     ) async -> UIImage? {
         let request = ArtworkRequest(
             artworkData: artworkData,
             mediaLibraryID: mediaLibraryID,
+            onlineArtworkURL: onlineArtworkURL,
             maxSide: maxSide
         )
         return await Self.renderImage(request)
@@ -194,6 +200,19 @@ final class ArtworkImageCache {
                 return downscaled(image, maxSide: request.maxSide)
             }
         }
+
+        // An online song keeps its cover on disk rather than in the database, so
+        // this is the path the mini player, the queue and the now-playing screen
+        // all take. `dataOrFetch` hits the file first, which is why switching
+        // songs draws a cover immediately instead of waiting on the CDN again.
+        if let url = request.onlineArtworkURL {
+            guard let data = await CoverDiskCache.dataOrFetch(for: url) else { return nil }
+            return autoreleasepool { () -> UIImage? in
+                guard let image = UIImage(data: data) else { return nil }
+                return downscaled(image, maxSide: request.maxSide)
+            }
+        }
+
         guard let mediaLibraryID = request.mediaLibraryID else { return nil }
         // The media item lookup is a main-actor API and, on a cold cache, walks
         // the whole system library. It is wrapped so the caller's synchronous

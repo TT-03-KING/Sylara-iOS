@@ -13,6 +13,8 @@ struct OnlineDailyView: View {
     @Query private var songs: [Song]
 
     @State private var isPreparing = false
+    /// Backs the long-press menu's sheets.
+    @State private var actions = OnlineTrackActions()
 
     private var tracks: [OnlineTrack] { online.dailyTracks }
 
@@ -33,6 +35,7 @@ struct OnlineDailyView: View {
             }
         }
         .pageBackdrop(grouped: false)
+        .onlineTrackSheets(actions)
         .navigationTitle("每日推荐")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -73,18 +76,7 @@ struct OnlineDailyView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { play(track) }
                     .contextMenu {
-                        Button {
-                            Task { @MainActor in
-                                await OnlinePlayback.setLiked(
-                                    true,
-                                    track: track,
-                                    service: online,
-                                    library: library
-                                )
-                            }
-                        } label: {
-                            Label("收藏到「我喜欢的音乐」", systemImage: "heart")
-                        }
+                        OnlineTrackMenuItems(track: track, actions: actions)
                     }
                     Divider()
                         .padding(.leading, LayoutMetrics.songRowSeparatorInset)

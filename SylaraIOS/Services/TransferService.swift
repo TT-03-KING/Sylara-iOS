@@ -7,12 +7,24 @@ struct PortableTrack: Codable, Hashable {
     var artist: String
     var album: String
     var duration: Double
+    /// The provider identity of an online song.
+    ///
+    /// Without these three, importing a backup on another device could only
+    /// match songs that device already had: an online song is not a file, so
+    /// there is nothing to find by title alone. With them, the row is recreated
+    /// and stays playable.
+    var externalID: String?
+    var provider: String?
+    var artworkURL: String?
 
     init(song: Song) {
         title = song.title
         artist = song.artist
         album = song.album
         duration = song.duration
+        externalID = song.source == .online ? song.externalID : nil
+        provider = song.source == .online ? (song.onlineProviderID ?? "netease") : nil
+        artworkURL = song.source == .online ? song.onlineArtworkURL : nil
     }
 }
 

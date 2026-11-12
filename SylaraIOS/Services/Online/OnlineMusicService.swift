@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Observation
 import UIKit
 
@@ -595,11 +596,25 @@ final class OnlineMusicService {
     func artworkData(forURL url: URL) async -> Data? {
         let key = url.absoluteString
         if let cached = artworkCache[key] { return cached }
-        guard let data = try? await http.data(for: url), !data.isEmpty else { return nil }
-        // A redirect to an error page would otherwise be stored as the cover.
-        guard data.count <= 4 * 1024 * 1024 else { return nil }
-        guard UIImage(data: data) != nil else { return nil }
+        // Disk first, then the network. The file cache is what makes a cover
+        // instant on the next launch, and it is shared with the player and the
+        // queue rather than duplicated per screen.
+        guard let data = await CoverDiskCache.dataOrFetch(for: url) else { return nil }
+        guard data.count <= 4 * 1024 * 1024, Self.looksLikeImage(data) else {
+            // A redirect to an error page would otherwise sit in the cache as a
+            // permanent "cover".
+            await CoverDiskCache.remove(for: url)
+            return nil
+        }
         artworkCache[key] = data
         return data
+    }
+
+    /// True when the bytes start a container ImageIO recognises.
+    private static func looksLikeImage(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return false
+        }
+        return CGImageSourceGetCount(source) > 0
     }
 }

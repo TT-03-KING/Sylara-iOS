@@ -15,8 +15,8 @@ struct SearchView: View {
 
     @State private var searchText = ""
     @State private var isAddingAll = false
-    @State private var playlistTarget: OnlineTrack?
-    @State private var showsLogin = false
+    /// Shared with the long-press menu; see `OnlineTrackMenuItems`.
+    @State private var actions = OnlineTrackActions()
 
     private var hasQuery: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -80,12 +80,7 @@ struct SearchView: View {
             .onSubmit(of: .search) {
                 online.searchImmediately(searchText)
             }
-            .sheet(item: $playlistTarget) { track in
-                OnlinePlaylistPickerSheet(track: track)
-            }
-            .sheet(isPresented: $showsLogin) {
-                OnlineLoginSheet()
-            }
+            .onlineTrackSheets(actions)
     }
 
     /// Greeting plus account, sized for the navigation bar.
@@ -212,34 +207,7 @@ struct SearchView: View {
         .contentShape(Rectangle())
         .onTapGesture { play(track) }
         .contextMenu {
-            if online.session.isLoggedIn {
-                Button {
-                    Task { @MainActor in
-                        await OnlinePlayback.setLiked(
-                            true,
-                            track: track,
-                            service: online,
-                            library: library
-                        )
-                    }
-                } label: {
-                    Label("收藏到「我喜欢的音乐」", systemImage: "heart")
-                }
-                Button {
-                    playlistTarget = track
-                } label: {
-                    Label("加入在线歌单", systemImage: "text.badge.plus")
-                }
-            } else {
-                // The picker's empty state blames "only your own playlists can be
-                // edited", which sent people to their playlists instead of the
-                // login button.
-                Button {
-                    showsLogin = true
-                } label: {
-                    Label("登录后可加入歌单", systemImage: "person.crop.circle")
-                }
-            }
+            OnlineTrackMenuItems(track: track, actions: actions)
         }
     }
 

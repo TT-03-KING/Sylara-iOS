@@ -62,7 +62,7 @@ struct RemoteArtwork: View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .fill(Color(uiColor: .secondarySystemFill))
             .frame(width: side, height: side)
-            .overlay { RemoteImage(url: url) }
+            .overlay { RemoteImage(url: url, requestSide: Int(side * 3)) }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
@@ -80,32 +80,88 @@ struct RemoteArtworkFill: View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .fill(Color(uiColor: .secondarySystemFill))
             .aspectRatio(1, contentMode: .fit)
-            .overlay { RemoteImage(url: url, symbolSize: symbolSize) }
+            // A card is the width of a column, so one size covers both phone and
+            // iPad; 400 is the sweet spot between sharpness and bytes.
+            .overlay { RemoteImage(url: url, symbolSize: symbolSize, requestSide: 400) }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 
-/// Decoded remote covers, kept for the session.
+/// Decoded covers for the rows, and the downloader behind them.
 ///
-/// `AsyncImage` restarts its load every time the view is rebuilt, so scrolling a
-/// grid back up or re-entering the tab drew the placeholder for a frame even
-/// though the bytes were already cached by URLSession. Holding the decoded image
-/// here makes the first frame after a rebuild the real one.
-@MainActor
-enum RemoteImageStore {
-    private static let cache = NSCache<NSURL, UIImage>()
+/// Deliberately **not** an actor and not `@MainActor`: decoding has to happen off
+/// the main thread. Every cover used to be decoded inside a main-actor method, so
+/// scrolling a list of results spent its time in `UIImage(data:)` — tens of
+/// milliseconds per image, several images per screen. `NSCache` is thread-safe
+/// and a lazily initialised `static let` needs no lock, so a plain type is both
+/// correct and cheaper than hopping actors per image.
+enum RemoteCoverLoader {
+    private static let cache: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.countLimit = 240
+        return cache
+    }()
+
+    /// Bumped so an in-flight download for a URL that is needed again is shared
+    /// instead of started twice.
+    private static let lock = NSLock()
+    private static var inFlight: [NSURL: Task<UIImage?, Never>] = [:]
 
     static func cached(_ url: URL) -> UIImage? {
         cache.object(forKey: url as NSURL)
     }
 
-    static func load(_ url: URL?) async -> UIImage? {
-        guard let url else { return nil }
-        if let cached = cached(url) { return cached }
-        guard let data = try? await URLSession.shared.data(from: url).0,
-              let image = UIImage(data: data) else { return nil }
-        cache.setObject(image, forKey: url as NSURL)
+    static func fetch(_ url: URL) async -> UIImage? {
+        let key = url as NSURL
+        if let hit = cache.object(forKey: key) { return hit }
+
+        lock.lock()
+        let running = inFlight[key]
+        lock.unlock()
+        if let running { return await running.value }
+
+        let task = Task.detached(priority: .utility) { () -> UIImage? in
+            // Bytes come from the shared disk cache, so a cover survives a restart
+            // and is shared with the player and the queue.
+            guard let data = await CoverDiskCache.dataOrFetch(for: url) else { return nil }
+            return UIImage(data: data)
+        }
+
+        lock.lock()
+        inFlight[key] = task
+        lock.unlock()
+
+        let image = await task.value
+
+        lock.lock()
+        inFlight[key] = nil
+        lock.unlock()
+
+        if let image { cache.setObject(image, forKey: key) }
         return image
+    }
+
+    /// Drops an entry that turned out to be the wrong picture.
+    static func forget(_ url: URL) {
+        cache.removeObject(forKey: url as NSURL)
+    }
+}
+
+/// A CDN-sized version of a cover URL.
+///
+/// NetEase's image service resizes on request (`?param=200y200`), and the default
+/// rendition is the full-resolution upload — a few hundred kilobytes per row for
+/// something drawn at 52 points. Asking for the size actually needed is the single
+/// biggest reason a list of covers appears quickly.
+private extension URL {
+    func coverSized(_ side: Int) -> URL {
+        guard host?.contains("126.net") == true || host?.contains("127.net") == true else {
+            return self
+        }
+        let text = absoluteString
+        guard !text.contains("param=") else { return self }
+        let joined = text + (text.contains("?") ? "&" : "?") + "param=\(side)y\(side)"
+        return URL(string: joined) ?? self
     }
 }
 
@@ -113,13 +169,20 @@ enum RemoteImageStore {
 struct RemoteImage: View {
     let url: URL?
     var symbolSize: CGFloat = 16
+    /// Longest edge to ask the CDN for. Roughly three times the drawn size, so it
+    /// stays sharp on a retina screen without downloading the original.
+    var requestSide: Int = 200
 
     @State private var image: UIImage?
 
+    private var requestURL: URL? {
+        url?.coverSized(requestSide)
+    }
+
     private var shown: UIImage? {
         if let image { return image }
-        guard let url else { return nil }
-        return RemoteImageStore.cached(url)
+        guard let requestURL else { return nil }
+        return RemoteCoverLoader.cached(requestURL)
     }
 
     var body: some View {
@@ -128,18 +191,16 @@ struct RemoteImage: View {
                 Image(uiImage: shown)
                     .resizable()
                     .scaledToFill()
-            } else if url != nil {
-                placeholder
-                    .task(id: url) {
-                        image = await RemoteImageStore.load(url)
-                    }
             } else {
                 placeholder
             }
         }
-        // A recycled row must not draw the previous cover while the new one
-        // loads; the placeholder is the honest frame there.
-        .onChange(of: url) { _, _ in image = nil }
+        // Keyed on the url: a recycled row asked to show a different cover must
+        // not keep drawing the previous one while the new bytes arrive.
+        .task(id: requestURL) {
+            guard let requestURL, RemoteCoverLoader.cached(requestURL) == nil else { return }
+            image = await RemoteCoverLoader.fetch(requestURL)
+        }
     }
 
     private var placeholder: some View {
@@ -215,7 +276,7 @@ enum OnlinePlayback {
                       let song = byExternalID[track.externalID],
                       song.artworkData == nil else { continue }
                 if let data = await service.artworkData(for: track) {
-                    library.storeArtwork(data, for: song, save: false)
+                    await library.storeArtwork(data, for: song, save: false)
                     pendingArtworkWrites = true
                 }
             }
@@ -229,33 +290,26 @@ enum OnlinePlayback {
         return tracks.compactMap { byExternalID[$0.externalID] }
     }
 
-    /// Fills the queue's covers in the background.
+    /// Puts the queue's covers on disk before they are needed.
     ///
-    /// Playback has already started, so this is pure polish — but without it the
-    /// queue sheet and the previous/next artwork stayed empty for every song but
-    /// the one that was tapped, because only a starting song fetched its own
-    /// picture. The budget keeps a 200-track playlist from firing 200 requests.
-    private static func prefetchCovers(
-        for queue: [Song],
-        service: OnlineMusicService,
-        library: LibraryStore
-    ) {
-        let pending = queue.filter {
-            $0.source == .online && $0.artworkData == nil && $0.onlineArtworkURL != nil
-        }
-        guard !pending.isEmpty else { return }
-        Task { @MainActor in
-            var written = false
-            for song in pending.prefix(30) {
-                guard !song.isDeleted,
-                      let raw = song.onlineArtworkURL,
-                      let url = URL(string: raw) else { continue }
-                guard let data = await service.artworkData(forURL: url) else { continue }
-                library.storeArtwork(data, for: song, save: false)
-                written = true
-            }
-            if written {
-                library.persistArtworkChanges()
+    /// Twenty addresses, no decoding and — the point — **no database writes**. The
+    /// previous version stored each cover on its `Song` row, and every one of those
+    /// writes invalidated the visible list and re-rendered every row: thirty of
+    /// them back to back is the ten seconds of stutter that began the moment a
+    /// song started. Writing files instead leaves the lists alone, and the player,
+    /// the queue and the mini player all read from the same files.
+    private static func warmQueueCovers(for queue: [Song]) {
+        let urls = queue
+            .compactMap { $0.onlineArtworkURL }
+            .compactMap { URL(string: $0) }
+        guard !urls.isEmpty else { return }
+        Task(priority: .utility) {
+            // Let the stream resolve and start first: the audio request should
+            // not queue behind twenty images.
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            for url in urls.prefix(20) {
+                _ = await CoverDiskCache.dataOrFetch(for: url)
+                await Task.yield()
             }
         }
     }
@@ -314,7 +368,7 @@ enum OnlinePlayback {
         )
         if let index = queue.firstIndex(where: { $0.externalID == track.externalID }) {
             player.play(song: queue[index], in: queue, title: title)
-            prefetchCovers(for: queue, service: service, library: library)
+            warmQueueCovers(for: queue)
             return
         }
 

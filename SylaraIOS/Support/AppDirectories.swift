@@ -31,6 +31,14 @@ enum AppDirectories {
         applicationSupport.appendingPathComponent("Backgrounds", isDirectory: true)
     }
 
+    /// Downloaded covers, keyed by URL and capped by `CoverDiskCache`.
+    ///
+    /// Outside the database on purpose: a cover is not user data, and writing one
+    /// into SwiftData invalidated every visible list row.
+    static var coversDirectory: URL {
+        applicationSupport.appendingPathComponent("Covers", isDirectory: true)
+    }
+
     static var logFileURL: URL {
         logsDirectory.appendingPathComponent("Sylara.log")
     }
@@ -42,7 +50,8 @@ enum AppDirectories {
             lyricsDirectory,
             logsDirectory,
             animatedArtworkDirectory,
-            backgroundsDirectory
+            backgroundsDirectory,
+            coversDirectory
         ] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
@@ -58,7 +67,12 @@ enum AppDirectories {
         // The audio files, the generated lock-screen videos and the log are all
         // reproducible or user-imported media. Backing them up to iCloud would
         // fill the user's quota for no reason, so all three are excluded.
-        for directory in [musicDirectory, animatedArtworkDirectory, logsDirectory] {
+        for directory in [
+            musicDirectory,
+            animatedArtworkDirectory,
+            logsDirectory,
+            coversDirectory
+        ] {
             var target = directory
             var values = URLResourceValues()
             values.isExcludedFromBackup = true

@@ -53,6 +53,11 @@ struct SylaraApp: App {
             }
         }
 
+        // Bring the cover cache back under its 5 GB budget. A cache written by an
+        // older build had no limit at all, so this is the only chance to reclaim
+        // that space without the user hunting for a settings screen.
+        CoverDiskCache.trimOnLaunch()
+
         // Read the chosen background now, not on first appearance.
         //
         // `PageBackgroundLayer` can draw from cache on its very first frame, but

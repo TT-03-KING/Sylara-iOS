@@ -19,6 +19,8 @@ struct OnlinePlaylistDetailView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var isPreparing = false
+    /// Backs the long-press menu's sheets.
+    @State private var actions = OnlineTrackActions()
     /// A failed write, kept apart from `errorMessage` so a failed removal does
     /// not replace the whole list with an error screen.
     @State private var actionError: String?
@@ -68,6 +70,7 @@ struct OnlinePlaylistDetailView: View {
         // Pushed screens sit above the root page and therefore above its
         // background; this one paints its own copy. It was plain white.
         .pageBackdrop(grouped: false)
+        .onlineTrackSheets(actions)
         .navigationTitle(playlist.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -149,36 +152,13 @@ struct OnlinePlaylistDetailView: View {
         .contentShape(Rectangle())
         .onTapGesture { play(track) }
         .contextMenu {
-            if online.session.isLoggedIn, !playlist.isLikedSongs {
-                Button {
-                    Task { @MainActor in
-                        await OnlinePlayback.setLiked(
-                            true,
-                            track: track,
-                            service: online,
-                            library: library
-                        )
-                    }
-                } label: {
-                    Label("收藏到「我喜欢的音乐」", systemImage: "heart")
-                }
-            }
-            if playlist.supportsTrackEditing {
-                Button(role: .destructive) {
-                    remove(track)
-                } label: {
-                    Label("从歌单移除", systemImage: "minus.circle")
-                }
-            }
-            if playlist.isLikedSongs {
-                // The liked list has no ordinary track route, so removing from it
-                // is an un-like, not a playlist edit.
-                Button(role: .destructive) {
-                    unlike(track)
-                } label: {
-                    Label("取消喜欢", systemImage: "heart.slash")
-                }
-            }
+            OnlineTrackMenuItems(
+                track: track,
+                playlist: playlist,
+                actions: actions,
+                onRemove: { remove(track) },
+                onUnlike: { unlike(track) }
+            )
         }
     }
 

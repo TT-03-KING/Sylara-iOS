@@ -23,6 +23,8 @@ struct DataBackupView: View {
     @State private var transferError: String?
     @State private var showsClearConfirmation = false
     @State private var isClearing = false
+    /// Size of the on-disk cover cache, read off the main thread.
+    @State private var coverCacheBytes: Int64?
 
     var body: some View {
         Form {
@@ -74,6 +76,30 @@ struct DataBackupView: View {
                             : "包含外观、播放、歌词和在线音源设置。"
                     )
                     .font(Ty.caption)
+                }
+
+                Section {
+                    SettingsRow(
+                        title: "封面缓存",
+                        detail: coverCacheBytes.map(Self.formatted) ?? "正在统计…"
+                    ) {
+                        Button("清理") {
+                            Task { @MainActor in
+                                await CoverDiskCache.clear()
+                                coverCacheBytes = await CoverDiskCache.totalBytes()
+                                ArtworkImageCache.shared.removeAll()
+                                library.notify("封面缓存已清理")
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled((coverCacheBytes ?? 0) == 0)
+                    }
+                    .pageRow()
+                } header: {
+                    Text("缓存")
+                } footer: {
+                    Text("在线歌曲的封面会缓存到本机，上限 5 GB，超出后自动清理最久未使用的。")
+                        .font(Ty.caption)
                 }
 
                 Section("诊断") {
@@ -135,6 +161,9 @@ struct DataBackupView: View {
             .pageRow()
         }
         .pageSurface()
+        .task {
+            coverCacheBytes = await CoverDiskCache.totalBytes()
+        }
         .navigationTitle("数据与备份")
         .navigationBarTitleDisplayMode(.inline)
         .fileExporter(
@@ -216,6 +245,13 @@ struct DataBackupView: View {
         }
     }
 
+    private static func formatted(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useMB, .useGB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: bytes)
+    }
+
     private func exportLogs() {
         do {
             transferDocument = TransferDocument(data: try AppLog.exportData())
@@ -283,6 +319,7 @@ struct DataBackupView: View {
         library.clearAllLibraryContent()
         lyricsService.invalidate()
         ArtworkImageCache.shared.removeAll()
+        await CoverDiskCache.clear()
         await AnimatedArtworkService.shared.clearCache()
         AppLog.clearAll()
 

@@ -1074,35 +1074,11 @@ final class AudioPlayerService {
         UserDefaults.standard.set(song.id.uuidString, forKey: SettingKey.lastSongID.rawValue)
         library.verifyTagsForPlayingSong(song)
         library.preloadArtwork(for: song)
-        backfillOnlineArtwork(for: song)
         updateLyricIndex()
         updateNowPlaying()
 
         Task {
             await loadLyrics(for: song)
-        }
-    }
-
-    /// Fetches the cover of the song that is starting, if it has none.
-    ///
-    /// An online queue stores its rows without covers — downloading one per
-    /// track would stall a long playlist before the first note. So each song
-    /// picks its cover up as it starts. Before this, only the song the user
-    /// tapped had a picture: swiping to the next one, or opening the queue,
-    /// showed empty squares.
-    private func backfillOnlineArtwork(for song: Song) {
-        guard song.source == .online,
-              song.artworkData == nil,
-              let raw = song.onlineArtworkURL,
-              let url = URL(string: raw) else { return }
-        Task { @MainActor [weak self] in
-            guard let self, let data = await self.onlineService.artworkData(forURL: url) else {
-                return
-            }
-            // The user may have deleted the song while the picture was in
-            // flight; storing it then would write to a removed row.
-            guard !song.isDeleted else { return }
-            self.library.storeArtwork(data, for: song)
         }
     }
 
@@ -1342,10 +1318,14 @@ final class AudioPlayerService {
         let artworkKey = song.artworkCacheKey
         let artworkData = song.artworkData
         let mediaLibraryID = song.mediaLibraryID
+        // Captured here, on the main actor: reading the model again after the
+        // await would risk a fault on an invalidated object.
+        let onlineArtworkURL = song.onlineArtworkURL.flatMap(URL.init(string:))
         Task { @MainActor [weak self] in
             guard let image = await ArtworkImageCache.shared.decodedArtwork(
                 artworkData: artworkData,
                 mediaLibraryID: mediaLibraryID,
+                onlineArtworkURL: onlineArtworkURL,
                 maxSide: 900
             ) else { return }
             ArtworkImageCache.shared.store(
