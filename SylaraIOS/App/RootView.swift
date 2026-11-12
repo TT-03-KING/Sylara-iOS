@@ -11,9 +11,6 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            // Behind everything, including the tab bar's material.
-            PageBackgroundLayer()
-
             TabView(selection: $selectedTab) {
                 NavigationStack {
                     LibraryView()
@@ -66,6 +63,12 @@ struct RootView: View {
                     Label("设置", systemImage: "slider.horizontal.3")
                 }
                 .tag(AppTab.settings)
+            }
+            // A background, not a ZStack sibling: a background is laid out
+            // against the parent's size and never contributes its own, so the
+            // photo cannot influence how large the interface is.
+            .background {
+                PageBackgroundLayer()
             }
 
             if showsNowPlaying {

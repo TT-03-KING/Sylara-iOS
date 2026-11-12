@@ -40,6 +40,18 @@ struct SylaraApp: App {
         let songs = (try? library.fetchSongs()) ?? []
         player.restoreLastSessionImmediately(from: songs)
         MediaLibraryService.startObservingLibraryChanges()
+
+        // Warm the online shelf while the launch screen is still up.
+        //
+        // Opening 在线 used to show a spinner and then the content, every time,
+        // because the home had never been fetched. Starting the request here
+        // means the first visit usually has it already; the request is skipped
+        // entirely when the feature is off or nobody is signed in.
+        if settings.onlineSearchEnabled {
+            Task { @MainActor in
+                await onlineService.loadHome()
+            }
+        }
     }
 
     var body: some Scene {

@@ -21,7 +21,11 @@ struct OnlineHomeView: View {
 
                 if !online.session.isLoggedIn {
                     loginCard
-                } else if online.isLoadingHome {
+                } else if online.isLoadingHome,
+                          online.dailyTracks.isEmpty,
+                          online.myPlaylists.isEmpty {
+                    // Only a cold shelf gets the spinner. A refresh on top of
+                    // data the user is already looking at should stay invisible.
                     ProgressView("正在读取账号…")
                         .frame(maxWidth: .infinity)
                         .padding(.top, Sp.xl)
@@ -69,10 +73,10 @@ struct OnlineHomeView: View {
 
         return VStack(spacing: Sp.xs) {
             Text(sentence)
-                .font(.largeTitle.weight(.bold))
+                .font(.title2.weight(.semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.55)
+                .minimumScaleFactor(0.7)
                 .frame(maxWidth: .infinity)
 
             if online.session.isLoggedIn {

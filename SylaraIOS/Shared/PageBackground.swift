@@ -91,30 +91,37 @@ struct PageBackgroundLayer: View {
     }
 
     var body: some View {
-        ZStack {
-            // An opaque base: a partially transparent photo must not reveal the
-            // window behind the app.
-            Color(uiColor: .systemBackground)
-            if let displayed {
-                Image(uiImage: displayed)
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: settings.pageBackgroundBlur)
-                    .overlay(Color.black.opacity(settings.pageBackgroundDim))
-                    .transition(.opacity)
+        // The image lives in an `overlay` on a flexible `Color`, never as a
+        // sibling in a stack: `scaledToFill()` reports the picture's pixel size
+        // as its ideal size, and a parent stack sizes itself to its largest
+        // child — which stretched the whole interface to the size of the photo
+        // and threw every grid's column maths off.
+        Color(uiColor: .systemBackground)
+            .overlay {
+                if let displayed {
+                    Image(uiImage: displayed)
+                        .resizable()
+                        .scaledToFill()
+                        // Pushed slightly past the frame before blurring: a
+                        // blurred edge samples transparent pixels just outside
+                        // the image and leaves a pale rim around the screen.
+                        .scaleEffect(1.12)
+                        .blur(radius: settings.pageBackgroundBlur)
+                        .overlay(Color.black.opacity(settings.pageBackgroundDim))
+                        .transition(.opacity)
+                }
             }
-        }
-        .clipped()
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .animation(Motion.panel, value: settings.pageBackgroundStyle)
-        .animation(Motion.panel, value: settings.pageBackgroundImageName)
-        .task(id: settings.pageBackgroundImageName) {
-            customImage = await BackgroundImageStore.load(name: settings.pageBackgroundImageName)
-        }
-        .task(id: player.currentSong?.id) {
-            await loadArtwork()
-        }
+            .clipped()
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .animation(Motion.panel, value: settings.pageBackgroundStyle)
+            .animation(Motion.panel, value: settings.pageBackgroundImageName)
+            .task(id: settings.pageBackgroundImageName) {
+                customImage = await BackgroundImageStore.load(name: settings.pageBackgroundImageName)
+            }
+            .task(id: player.currentSong?.id) {
+                await loadArtwork()
+            }
     }
 
     private func loadArtwork() async {
