@@ -16,6 +16,10 @@ struct SearchView: View {
     @State private var searchText = ""
     @State private var isAddingAll = false
     @State private var playlistTarget: OnlineTrack?
+    /// True once the field has been tapped, so the home screen can be replaced
+    /// even before the first character is typed.
+    @State private var isSearchActive = false
+    @FocusState private var isSearchFocused: Bool
 
     private var hasQuery: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -29,44 +33,13 @@ struct SearchView: View {
 
     var body: some View {
         content
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                // The home screen has no title of its own: the greeting is the
-                // heading, and a "在线" label above it only added noise.
-                if hasQuery {
-                    ToolbarItem(placement: .principal) {
-                        PageTitle(title: "搜索")
-                    }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if hasQuery, !online.tracks.isEmpty {
-                        Menu {
-                            Button {
-                                addAll(thenPlay: true)
-                            } label: {
-                                Label("播放全部", systemImage: "play.circle")
-                            }
-                            Button {
-                                addAll(thenPlay: false)
-                            } label: {
-                                Label("全部加入资料库", systemImage: "plus.circle")
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .foregroundStyle(.primary)
-                        }
-                        .disabled(isAddingAll)
-                        .accessibilityLabel("搜索结果操作")
-                    }
-                }
-            }
-            .searchable(text: $searchText, prompt: "搜索在线歌曲")
-            .dismissesKeyboardOnInteraction()
+            // Hidden on purpose. A system search field can only live in the
+            // navigation bar, and that bar reserved its full height even with no
+            // title in it — which is the empty band that sat above the greeting.
+            // The field is drawn inside the page instead.
+            .toolbar(.hidden, for: .navigationBar)
             .onChange(of: searchText) { _, newValue in
                 online.search(newValue)
-            }
-            .onSubmit(of: .search) {
-                online.searchImmediately(searchText)
             }
             .sheet(item: $playlistTarget) { track in
                 OnlinePlaylistPickerSheet(track: track)
@@ -81,30 +54,159 @@ struct SearchView: View {
                 title: "在线功能还没开启",
                 message: "到「设置 › 在线音乐」打开开关，就能搜索和播放在线歌曲了。"
             )
-        } else if !hasQuery {
-            OnlineHomeView()
-        } else if online.tracks.isEmpty, online.isSearching {
-            ProgressView("正在搜索…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if online.tracks.isEmpty, let message = online.errorMessage {
-            EmptyStateView(
-                icon: "exclamationmark.triangle",
-                title: "搜索失败",
-                message: message,
-                actionTitle: "重试",
-                action: { online.searchImmediately(searchText) }
-            )
-        } else if online.tracks.isEmpty {
-            EmptyStateView(
-                icon: "magnifyingglass",
-                title: online.hasSearched ? "没有找到相关歌曲" : "搜一首想听的歌",
-                message: online.hasSearched
-                    ? "换个关键词试试，或者只输入歌手名。"
-                    : "搜索结果可以直接播放，也可以加入资料库。"
-            )
+        } else if isSearchActive || hasQuery {
+            searchScreen
         } else {
-            resultList
+            OnlineHomeView { homeSearchField }
         }
+    }
+
+    // MARK: - 搜索框
+
+    /// The field on the home screen. A button, not a text field: tapping it
+    /// swaps this screen for `searchScreen`, whose real field takes focus. Using
+    /// one field in two layouts would have meant two instances, and the one
+    /// being replaced loses its keyboard mid-keystroke.
+    private var homeSearchField: some View {
+        Button {
+            isSearchActive = true
+        } label: {
+            searchFieldChrome {
+                Text("搜索在线歌曲")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, Sp.gutter)
+        .accessibilityLabel("搜索在线歌曲")
+    }
+
+    /// The field in search mode, pinned above the results.
+    private var activeSearchField: some View {
+        HStack(spacing: Sp.s) {
+            searchFieldChrome {
+                TextField("搜索在线歌曲", text: $searchText)
+                    .focused($isSearchFocused)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .onSubmit { online.searchImmediately(searchText) }
+                    .onAppear { isSearchFocused = true }
+
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                        online.clear()
+                        isSearchFocused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清空搜索词")
+                }
+            }
+
+            Button("取消") {
+                cancelSearch()
+            }
+            .font(Ty.rowSubtitle)
+        }
+        .padding(.horizontal, Sp.gutter)
+    }
+
+    /// Shared shell so the home button and the real field look identical.
+    private func searchFieldChrome<Content: View>(
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(spacing: Sp.s) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+            content()
+        }
+        .padding(.horizontal, Sp.m)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: Rd.chip, style: .continuous)
+                .fill(Color(uiColor: .tertiarySystemFill))
+        )
+        .contentShape(Rectangle())
+    }
+
+    private func cancelSearch() {
+        searchText = ""
+        isSearchFocused = false
+        isSearchActive = false
+        online.clear()
+    }
+
+    // MARK: - 结果
+
+    private var searchScreen: some View {
+        VStack(spacing: 0) {
+            activeSearchField
+                .padding(.top, Sp.s)
+
+            if online.tracks.isEmpty, online.isSearching {
+                ProgressView("正在搜索…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if online.tracks.isEmpty, let message = online.errorMessage {
+                EmptyStateView(
+                    icon: "exclamationmark.triangle",
+                    title: "搜索失败",
+                    message: message,
+                    actionTitle: "重试",
+                    action: { online.searchImmediately(searchText) }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if online.tracks.isEmpty {
+                EmptyStateView(
+                    icon: "magnifyingglass",
+                    title: online.hasSearched ? "没有找到相关歌曲" : "搜一首想听的歌",
+                    message: online.hasSearched
+                        ? "换个关键词试试，或者只输入歌手名。"
+                        : "搜索结果可以直接播放，也可以加入资料库。"
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                resultSummary
+                resultList
+            }
+        }
+    }
+
+    /// What the navigation bar used to carry: how many tracks came back and the
+    /// menu that acts on all of them.
+    private var resultSummary: some View {
+        HStack(spacing: Sp.s) {
+            Text("找到 \(online.tracks.count) 首")
+                .font(Ty.caption)
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 0)
+
+            Menu {
+                Button {
+                    addAll(thenPlay: true)
+                } label: {
+                    Label("播放全部", systemImage: "play.circle")
+                }
+                Button {
+                    addAll(thenPlay: false)
+                } label: {
+                    Label("全部加入资料库", systemImage: "plus.circle")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .foregroundStyle(.primary)
+            }
+            .disabled(isAddingAll)
+            .accessibilityLabel("搜索结果操作")
+        }
+        .padding(.horizontal, Sp.gutter)
+        .padding(.top, Sp.m)
     }
 
     private var resultList: some View {
@@ -122,6 +224,7 @@ struct SearchView: View {
             .padding(.bottom, Sp.l)
         }
         .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.immediately)
     }
 
     @ViewBuilder

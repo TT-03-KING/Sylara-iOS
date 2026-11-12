@@ -4,7 +4,12 @@ import SwiftUI
 ///
 /// Laid out as shelves of three-column cards, matching the desktop app: this
 /// screen is a browse surface, and the individual tracks live one level down.
-struct OnlineHomeView: View {
+struct OnlineHomeView<SearchField: View>: View {
+    /// Supplied by `SearchView` so the field sits between the greeting and the
+    /// shelves — the system search bar could only live in the navigation bar,
+    /// which is what pushed everything down by a whole bar's height.
+    @ViewBuilder var searchField: () -> SearchField
+
     @Environment(OnlineMusicService.self) private var online
     @Environment(AppSettings.self) private var settings
 
@@ -19,6 +24,7 @@ struct OnlineHomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Sp.xl) {
                 greeting
+                searchField()
 
                 if !online.session.isLoggedIn {
                     loginCard

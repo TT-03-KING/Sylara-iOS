@@ -133,8 +133,11 @@ struct PageBackgroundLayer: View {
                     )
             }
         }
-        .clipped()
+        // Expand first, then clip to the expanded bounds. Clipping before
+        // ignoring the safe area cut the picture off at the safe-area line and
+        // let the base colour show through along the bottom edge.
         .ignoresSafeArea()
+        .clipped()
         .allowsHitTesting(false)
         .animation(Motion.panel, value: settings.pageBackgroundStyle)
         .animation(Motion.panel, value: settings.pageBackgroundImageName)
