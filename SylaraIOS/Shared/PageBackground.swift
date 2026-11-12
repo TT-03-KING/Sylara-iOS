@@ -339,18 +339,14 @@ private struct PageRowModifier: ViewModifier {
 struct PageRowSurface: View {
     @Environment(\.colorScheme) private var colorScheme
 
-    /// 1 is the standard weight. The playlist list uses a slightly stronger
-    /// panel because its rows carry a cover and a longer text block.
-    var strength: Double = 1
-
     var body: some View {
         Rectangle().fill(
             colorScheme == .dark
                 // Lighter than the light-mode value on purpose: white text over
                 // a photo stays readable well below half opacity, and a heavier
                 // panel just turns the page into a black slab.
-                ? Color.black.opacity(0.46 * strength)
-                : Color.white.opacity(0.70 * strength)
+                ? Color.black.opacity(0.46)
+                : Color.white.opacity(0.70)
         )
     }
 }
