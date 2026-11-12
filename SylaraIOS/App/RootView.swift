@@ -6,7 +6,11 @@ struct RootView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
     @Environment(LyricsService.self) private var lyricsService
-    @AppStorage("sylara.ios.selectedTab") private var selectedTab: AppTab = .library
+    /// Deliberately not `@AppStorage`: the app used to reopen on whatever tab was
+    /// last visited, so a session that ended on 「在线」 started there again. The
+    /// library is the home of the app, so every launch begins there; the choice
+    /// still survives within a session.
+    @State private var selectedTab: AppTab = .library
     @State private var showsNowPlaying = false
 
     var body: some View {
