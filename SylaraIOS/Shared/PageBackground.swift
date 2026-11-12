@@ -97,89 +97,139 @@ enum BackgroundImageStore {
 struct PageBackgroundLayer: View {
     @Environment(AppSettings.self) private var settings
     @Environment(AudioPlayerService.self) private var player
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var customImage: UIImage?
     @State private var artworkImage: UIImage?
     @State private var loadedArtworkSongID: UUID?
+    @State private var artworkTint: UIColor?
     @State private var isVisible = false
 
-    private var displayed: UIImage? {
-        switch settings.pageBackgroundStyle {
-        case .system:
-            return nil
-        case .image:
-            return customImage
-        case .artwork:
-            return artworkImage
+    var body: some View {
+        ZStack {
+            Color(uiColor: .systemBackground)
+
+            if isVisible {
+                switch settings.pageBackgroundStyle {
+                case .system:
+                    EmptyView()
+                case .image:
+                    customImageLayer
+                case .artwork:
+                    artworkLayer
+                }
+            }
+        }
+        // One scrim for both styles, and its direction depends on the mode:
+        // dark mode lightens the text on top, so the picture is pushed darker;
+        // light mode has dark text, which needs the picture lighter.
+        .overlay {
+            if settings.pageBackgroundStyle != .system {
+                Color(colorScheme == .dark ? .black : .white)
+                    .opacity(
+                        colorScheme == .dark
+                            ? settings.pageBackgroundDim
+                            : settings.pageBackgroundLift
+                    )
+            }
+        }
+        .clipped()
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .animation(Motion.panel, value: settings.pageBackgroundStyle)
+        .animation(Motion.panel, value: settings.pageBackgroundImageName)
+        .task(id: settings.pageBackgroundImageName) {
+            customImage = await BackgroundImageStore.load(
+                name: settings.pageBackgroundImageName
+            )
+            AppLog.log(
+                "Page background: style=\(settings.pageBackgroundStyle.rawValue) "
+                    + "name=\(settings.pageBackgroundImageName ?? "nil") "
+                    + "imageLoaded=\(customImage != nil)"
+            )
+        }
+        .task(id: player.currentSong?.id) {
+            await loadArtwork()
+        }
+        // Only the screen actually in front of the user decodes and blurs the
+        // picture; a covered tab keeps its base colour and nothing else.
+        .onAppear { isVisible = true }
+        .onDisappear { isVisible = false }
+    }
+
+    /// A chosen photo: filled edge to edge and blurred, because there is no
+    /// meaningful "whole picture" to preserve here — any ratio has to be cropped
+    /// to cover the screen.
+    @ViewBuilder
+    private var customImageLayer: some View {
+        if let customImage {
+            Image(uiImage: customImage)
+                .resizable()
+                .scaledToFill()
+                // Pushed slightly past the frame before blurring: a blurred edge
+                // samples transparent pixels just outside the image and leaves a
+                // pale rim around the screen.
+                .scaleEffect(1.12)
+                .blur(radius: settings.pageBackgroundBlur)
+                .transition(.opacity)
+        } else {
+            placeholderGradient
         }
     }
 
-    var body: some View {
-        Color(uiColor: .systemBackground)
-            .overlay {
-                if isVisible, let displayed {
-                    Image(uiImage: displayed)
-                        .resizable()
-                        .scaledToFill()
-                        // Pushed slightly past the frame before blurring: a
-                        // blurred edge samples transparent pixels just outside
-                        // the image and leaves a pale rim around the screen.
-                        .scaleEffect(1.12)
-                        .blur(radius: settings.pageBackgroundBlur)
-                        .overlay(Color.black.opacity(settings.pageBackgroundDim))
-                        .transition(.opacity)
-                } else if isVisible, settings.pageBackgroundStyle != .system {
-                    // A visible stand-in while the picture is still loading, and
-                    // a way to tell "the layer is covered" apart from "the layer
-                    // is here but has no picture".
-                    LinearGradient(
-                        colors: [
-                            Color.accentColor.opacity(0.30),
-                            Color.accentColor.opacity(0.08)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                }
+    /// The current cover, shown whole.
+    ///
+    /// Artwork is usually square while the screen is not, so filling the frame
+    /// would crop it and stretching it would distort it. It is fitted instead,
+    /// and the bands above and below are filled with the cover's own colour —
+    /// the same base-plus-artwork arrangement the player uses.
+    @ViewBuilder
+    private var artworkLayer: some View {
+        if let artworkImage {
+            ZStack {
+                Color(uiColor: artworkTint ?? UIColor.secondarySystemBackground)
+                Image(uiImage: artworkImage)
+                    .resizable()
+                    .scaledToFit()
+                    .blur(radius: settings.pageBackgroundBlur)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .clipped()
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-            .animation(Motion.panel, value: settings.pageBackgroundStyle)
-            .animation(Motion.panel, value: settings.pageBackgroundImageName)
-            .task(id: settings.pageBackgroundImageName) {
-                customImage = await BackgroundImageStore.load(
-                    name: settings.pageBackgroundImageName
-                )
-                AppLog.log(
-                    "Page background: style=\(settings.pageBackgroundStyle.rawValue) "
-                        + "name=\(settings.pageBackgroundImageName ?? "nil") "
-                        + "imageLoaded=\(customImage != nil)"
-                )
-            }
-            .task(id: player.currentSong?.id) {
-                await loadArtwork()
-            }
-            // Only the screen actually in front of the user decodes and blurs
-            // the picture; a covered tab keeps its base colour and nothing else.
-            .onAppear { isVisible = true }
-            .onDisappear { isVisible = false }
+            .transition(.opacity)
+        } else {
+            placeholderGradient
+        }
+    }
+
+    /// Shown while a picture is still loading — and as a telltale: if this is
+    /// what the screen shows, the layer is there but has no image yet.
+    private var placeholderGradient: some View {
+        LinearGradient(
+            colors: [
+                Color.accentColor.opacity(0.30),
+                Color.accentColor.opacity(0.08)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
     }
 
     private func loadArtwork() async {
         guard let song = player.currentSong else {
             artworkImage = nil
+            artworkTint = nil
             loadedArtworkSongID = nil
             AppLog.log("Page background: no current song for artwork background")
             return
         }
         guard loadedArtworkSongID != song.id else { return }
         // Same cache the player and the lock screen use, so switching to this
-        // style does not decode anything twice.
+        // style does not decode or sample anything twice.
         artworkImage = await ArtworkImageCache.shared.imageAsync(for: song, maxSide: 600)
+        artworkTint = await ArtworkImageCache.shared.colorAsync(for: song)
         loadedArtworkSongID = song.id
         AppLog.log(
-            "Page background: artwork for \(song.title) loaded=\(artworkImage != nil)"
+            "Page background: artwork for \(song.title) loaded=\(artworkImage != nil) "
+                + "tint=\(artworkTint != nil)"
         )
     }
 }
@@ -198,10 +248,15 @@ private struct PageSurfaceModifier: ViewModifier {
         if settings.pageBackgroundStyle == .system {
             content
                 .scrollContentBackground(.hidden)
+                // Kept here as well as on each row: a section without any of the
+                // row-level modifier (a plain `Text`, a `Picker`) still loses
+                // its hairlines this way.
+                .listRowSeparator(.hidden)
                 .background(Color(uiColor: .systemGroupedBackground))
         } else {
             content
                 .scrollContentBackground(.hidden)
+                .listRowSeparator(.hidden)
                 // The layer is redrawn here rather than shared with the root
                 // page: a screen pushed onto the navigation stack sits above the
                 // root, so it has to paint its own copy.
@@ -262,9 +317,13 @@ private struct PageRowModifier: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if settings.pageBackgroundStyle == .system {
-            content
+            // The hairlines break a section into separate pieces; without them
+            // the rows read as one panel, which is what the grouped card is.
+            content.listRowSeparator(.hidden)
         } else {
-            content.listRowBackground(PageRowSurface())
+            content
+                .listRowSeparator(.hidden)
+                .listRowBackground(PageRowSurface())
         }
     }
 }

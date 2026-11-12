@@ -54,6 +54,7 @@ enum SettingKey: String {
     case pageBackgroundStyle = "sylara.ios.pageBackgroundStyle"
     case pageBackgroundImageName = "sylara.ios.pageBackgroundImageName"
     case pageBackgroundDim = "sylara.ios.pageBackgroundDim"
+    case pageBackgroundLift = "sylara.ios.pageBackgroundLift"
     case pageBackgroundBlur = "sylara.ios.pageBackgroundBlur"
 
     // Navigation

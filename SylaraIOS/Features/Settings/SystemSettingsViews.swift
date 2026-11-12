@@ -105,6 +105,7 @@ struct DataBackupView: View {
                     if library.isSyncingMediaLibrary,
                        let progress = library.importProgress {
                         LibrarySyncStatusRow(progress: progress)
+                            .pageRow()
                     }
                     Text("只导入新增歌曲、更新变化内容，并移除已经删除的系统歌曲。导入本地文件请用资料库页的导入按钮。")
                         .font(Ty.caption)

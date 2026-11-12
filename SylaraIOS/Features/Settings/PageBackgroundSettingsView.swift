@@ -5,6 +5,7 @@ import UIKit
 /// Picks the page background and tunes how far it is pushed back behind text.
 struct PageBackgroundSettingsView: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var pickerItem: PhotosPickerItem?
     @State private var isImporting = false
@@ -55,18 +56,42 @@ struct PageBackgroundSettingsView: View {
                 }
 
                 if settings.pageBackgroundStyle != .system {
-                    Section("外观") {
+                    Section {
                         sliderRow(
                             "模糊",
                             value: $settings.pageBackgroundBlur,
                             range: 0...30,
                             format: "%.0f"
                         )
-                        sliderRow(
-                            "暗化",
-                            value: $settings.pageBackgroundDim,
-                            range: 0...0.7,
-                            format: "%.2f"
+                        // Two separate values, one per mode. Darkening a picture
+                        // behind dark text only makes it harder to read, so light
+                        // mode lightens it instead — and each mode keeps its own
+                        // slider rather than sharing one that means the opposite
+                        // thing half the time.
+                        if colorScheme == .dark {
+                            sliderRow(
+                                "压暗",
+                                value: $settings.pageBackgroundDim,
+                                range: 0...0.7,
+                                format: "%.2f"
+                            )
+                        } else {
+                            sliderRow(
+                                "提亮",
+                                value: $settings.pageBackgroundLift,
+                                range: 0...0.7,
+                                format: "%.2f"
+                            )
+                        }
+                    } header: {
+                        Text("外观")
+                    } footer: {
+                        Text(
+                            colorScheme == .dark
+                                ? "深色模式下把背景压暗，浅色文字更清楚。"
+                                    + "切到浅色模式会改用「提亮」，两个值分别保存。"
+                                : "浅色模式下把背景提亮，深色文字更清楚。"
+                                    + "切到深色模式会改用「压暗」，两个值分别保存。"
                         )
                     }
                 }

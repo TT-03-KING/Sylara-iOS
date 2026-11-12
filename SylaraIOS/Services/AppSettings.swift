@@ -123,10 +123,17 @@ final class AppSettings {
         }
     }
 
-    /// Black scrim over the background, 0...0.7. Text on top of a photo is
-    /// unreadable without it.
+    /// Black scrim over the background, 0...0.7. Only used in dark mode, where
+    /// the text on top is light.
     var pageBackgroundDim: Double {
         didSet { defaults.set(pageBackgroundDim, forKey: SettingKey.pageBackgroundDim.rawValue) }
+    }
+
+    /// White scrim over the background, 0...0.7. The light-mode counterpart of
+    /// `pageBackgroundDim`: dark text needs the picture lightened, and darkening
+    /// it is what made the text hard to read in the first place.
+    var pageBackgroundLift: Double {
+        didSet { defaults.set(pageBackgroundLift, forKey: SettingKey.pageBackgroundLift.rawValue) }
     }
 
     /// Blur radius applied to the background, 0...30.
@@ -184,6 +191,7 @@ final class AppSettings {
         ) ?? .system
         pageBackgroundImageName = defaults.string(forKey: SettingKey.pageBackgroundImageName.rawValue)
         pageBackgroundDim = defaults.object(forKey: SettingKey.pageBackgroundDim.rawValue) as? Double ?? 0.35
+        pageBackgroundLift = defaults.object(forKey: SettingKey.pageBackgroundLift.rawValue) as? Double ?? 0.15
         pageBackgroundBlur = defaults.object(forKey: SettingKey.pageBackgroundBlur.rawValue) as? Double ?? 12
     }
 
@@ -215,6 +223,7 @@ final class AppSettings {
             pageBackgroundStyle: pageBackgroundStyle.rawValue,
             pageBackgroundImageName: pageBackgroundImageName,
             pageBackgroundDim: pageBackgroundDim,
+            pageBackgroundLift: pageBackgroundLift,
             pageBackgroundBlur: pageBackgroundBlur
         )
     }
@@ -255,6 +264,7 @@ final class AppSettings {
         // the plain background in that case.
         pageBackgroundImageName = snapshot.pageBackgroundImageName ?? pageBackgroundImageName
         pageBackgroundDim = min(0.7, max(0, snapshot.pageBackgroundDim ?? pageBackgroundDim))
+        pageBackgroundLift = min(0.7, max(0, snapshot.pageBackgroundLift ?? pageBackgroundLift))
         pageBackgroundBlur = min(30, max(0, snapshot.pageBackgroundBlur ?? pageBackgroundBlur))
     }
 
@@ -293,6 +303,7 @@ final class AppSettings {
         pageBackgroundStyle: PageBackgroundStyle.system.rawValue,
         pageBackgroundImageName: nil,
         pageBackgroundDim: 0.35,
+        pageBackgroundLift: 0.15,
         pageBackgroundBlur: 12
     )
 

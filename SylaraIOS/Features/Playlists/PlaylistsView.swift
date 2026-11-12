@@ -163,14 +163,19 @@ struct PlaylistsView: View {
                 // screen edge while the row content is inset by the gutter, which
                 // made it read as a misaligned table rule rather than a divider.
                 .listRowSeparator(.hidden)
+                // Rows keep a solid surface of their own rather than letting the
+                // page background through: playlist names sit on artwork and
+                // need a stable contrast. `systemBackground` is white in light
+                // mode and black in dark mode, which is exactly the pairing the
+                // rest of the app uses.
+                .listRowBackground(Color(uiColor: .systemBackground))
                 .contextMenu {
                     playlistMenu(playlist)
                 }
             }
             .listStyle(.plain)
-            // A plain `List` still paints its scroll view white, which showed as
-            // a hard-edged block sitting on top of the page background. The rows
-            // themselves are already transparent in this style.
+            // The scroll view's own backdrop is what showed as a hard-edged
+            // block past the last row; the rows above carry their own surface.
             .scrollContentBackground(.hidden)
             .animation(Motion.cell, value: playlists.map(\.id))
 

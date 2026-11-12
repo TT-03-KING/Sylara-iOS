@@ -67,6 +67,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var pageBackgroundStyle: String?
     var pageBackgroundImageName: String?
     var pageBackgroundDim: Double?
+    var pageBackgroundLift: Double?
     var pageBackgroundBlur: Double?
 
     init(
@@ -97,6 +98,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         pageBackgroundStyle: String? = nil,
         pageBackgroundImageName: String? = nil,
         pageBackgroundDim: Double? = nil,
+        pageBackgroundLift: Double? = nil,
         pageBackgroundBlur: Double? = nil
     ) {
         self.appearance = appearance
@@ -126,6 +128,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         self.pageBackgroundStyle = pageBackgroundStyle
         self.pageBackgroundImageName = pageBackgroundImageName
         self.pageBackgroundDim = pageBackgroundDim
+        self.pageBackgroundLift = pageBackgroundLift
         self.pageBackgroundBlur = pageBackgroundBlur
     }
 
@@ -169,6 +172,10 @@ struct AppSettingsSnapshot: Codable, Equatable {
         pageBackgroundDim = try container.decodeIfPresent(
             Double.self,
             forKey: .pageBackgroundDim
+        )
+        pageBackgroundLift = try container.decodeIfPresent(
+            Double.self,
+            forKey: .pageBackgroundLift
         )
         pageBackgroundBlur = try container.decodeIfPresent(
             Double.self,
