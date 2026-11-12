@@ -31,33 +31,43 @@ struct SearchView: View {
         Set(songs.compactMap { $0.source == .online ? $0.externalID : nil })
     }
 
-    var body: some View {
-        content
-            // Hidden on purpose. A system search field can only live in the
-            // navigation bar, and that bar reserved its full height even with no
-            // title in it — which is the empty band that sat above the greeting.
-            // The field is drawn inside the page instead.
-            .toolbar(.hidden, for: .navigationBar)
-            .onChange(of: searchText) { _, newValue in
-                online.search(newValue)
-            }
-            .sheet(item: $playlistTarget) { track in
-                OnlinePlaylistPickerSheet(track: track)
-            }
-    }
+    /// Search mode is on.
+    private var showsSearch: Bool { isSearchActive || hasQuery }
 
-    @ViewBuilder
-    private var content: some View {
-        if !online.isEnabled {
-            EmptyStateView(
-                icon: "wifi.slash",
-                title: "在线功能还没开启",
-                message: "到「设置 › 在线音乐」打开开关，就能搜索和播放在线歌曲了。"
-            )
-        } else if isSearchActive || hasQuery {
-            searchScreen
-        } else {
-            OnlineHomeView { homeSearchField }
+    var body: some View {
+        ZStack {
+            if online.isEnabled {
+                // Both states are kept alive and cross-faded. Swapping them as
+                // two branches rebuilt the whole page, and the frame in between
+                // — home gone, results not laid out yet — is the flash that met
+                // the tap that opened the field.
+                OnlineHomeView { homeSearchField }
+                    .opacity(showsSearch ? 0 : 1)
+                    .allowsHitTesting(!showsSearch)
+
+                if showsSearch {
+                    searchScreen
+                        .transition(.opacity)
+                }
+            } else {
+                EmptyStateView(
+                    icon: "wifi.slash",
+                    title: "在线功能还没开启",
+                    message: "到「设置 › 在线音乐」打开开关，就能搜索和播放在线歌曲了。"
+                )
+            }
+        }
+        .animation(Motion.panel, value: showsSearch)
+        // Hidden on purpose. A system search field can only live in the
+        // navigation bar, and that bar reserved its full height even with no
+        // title in it — which is the empty band that sat above the greeting.
+        // The field is drawn inside the page instead.
+        .toolbar(.hidden, for: .navigationBar)
+        .onChange(of: searchText) { _, newValue in
+            online.search(newValue)
+        }
+        .sheet(item: $playlistTarget) { track in
+            OnlinePlaylistPickerSheet(track: track)
         }
     }
 

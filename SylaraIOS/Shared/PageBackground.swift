@@ -133,11 +133,13 @@ struct PageBackgroundLayer: View {
                     )
             }
         }
-        // Expand first, then clip to the expanded bounds. Clipping before
-        // ignoring the safe area cut the picture off at the safe-area line and
-        // let the base colour show through along the bottom edge.
+        // No `.clipped()` here. `clipped()` crops to the view's layout bounds,
+        // and `ignoresSafeArea()` only lets the view paint past the safe area —
+        // it does not move those bounds. So the clip was cutting the picture off
+        // at the safe-area line and leaving bands of the system background above
+        // and below it. The `scaleEffect` overflow this was meant to trim ends up
+        // off-screen anyway, and this layer is the bottom one.
         .ignoresSafeArea()
-        .clipped()
         .allowsHitTesting(false)
         .animation(Motion.panel, value: settings.pageBackgroundStyle)
         .animation(Motion.panel, value: settings.pageBackgroundImageName)
