@@ -168,12 +168,10 @@ struct PlaylistsView: View {
                 }
             }
             .listStyle(.plain)
-            // Left to the system. Painting a background here cannot unify the page
-            // by itself: `.scrollContentBackground` only clears the scroll view's
-            // backdrop, while each row keeps an opaque one, so the list and the
-            // area past its last row still met at a hard edge. Rather than fight
-            // that, the default surface is used and only the separators are
-            // suppressed, which is what actually removed the harsh rule.
+            // A plain `List` still paints its scroll view white, which showed as
+            // a hard-edged block sitting on top of the page background. The rows
+            // themselves are already transparent in this style.
+            .scrollContentBackground(.hidden)
             .animation(Motion.cell, value: playlists.map(\.id))
 
         case .grid:

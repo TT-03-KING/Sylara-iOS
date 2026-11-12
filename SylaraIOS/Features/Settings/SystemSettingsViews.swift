@@ -26,99 +26,112 @@ struct DataBackupView: View {
 
     var body: some View {
         Form {
-            Section {
-                Button {
-                    exportCollections()
-                } label: {
-                    Label("导出所有歌单与喜爱", systemImage: "square.and.arrow.up")
-                }
-
-                Button {
-                    showsCollectionsImporter = true
-                } label: {
-                    Label("导入所有歌单与喜爱", systemImage: "square.and.arrow.down")
-                }
-            } header: {
-                Text("歌单与喜爱")
-            } footer: {
-                Text("一个文件包含全部歌单和喜爱的歌曲。导入时按歌曲信息匹配当前资料库，找不到的歌曲会跳过；同名歌单会合并，不会覆盖。")
-                    .font(Ty.caption)
-            }
-
-            Section {
-                Button {
-                    exportSettings()
-                } label: {
-                    Label("导出设置", systemImage: "square.and.arrow.up")
-                }
-
-                Button {
-                    showsSettingsImporter = true
-                } label: {
-                    Label("导入设置", systemImage: "square.and.arrow.down")
-                }
-            } header: {
-                Text("设置备份")
-            } footer: {
-                Text(
-                    online.session.isLoggedIn
-                        ? "包含外观、播放、歌词、在线音源和网易云登录状态。"
-                            + "登录状态等同于账号凭证，请不要把这份文件发给别人。"
-                        : "包含外观、播放、歌词和在线音源设置。"
-                )
-                .font(Ty.caption)
-            }
-
-            Section("诊断") {
-                Button {
-                    exportLogs()
-                } label: {
-                    Label("导出日志", systemImage: "doc.text.magnifyingglass")
-                }
-            }
-
-            Section("系统媒体库") {
-                Button {
-                    Task {
-                        await library.syncSystemMediaLibrary()
+            // Carries the translucent row surface down to every section while a
+            // page background is on; a no-op otherwise.
+            Group {
+                Section {
+                    Button {
+                        exportCollections()
+                    } label: {
+                        Label("导出所有歌单与喜爱", systemImage: "square.and.arrow.up")
                     }
-                } label: {
-                    // One sync at a time, and the button says so instead of
-                    // appearing tappable while the store silently ignores it.
-                    if library.isSyncingMediaLibrary {
-                        Label("正在同步…", systemImage: "arrow.triangle.2.circlepath")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                }
-                .disabled(library.isSyncingMediaLibrary)
-                if library.isSyncingMediaLibrary,
-                   let progress = library.importProgress {
-                    LibrarySyncStatusRow(progress: progress)
-                }
-                Text("只导入新增歌曲、更新变化内容，并移除已经删除的系统歌曲。导入本地文件请用资料库页的导入按钮。")
-                    .font(Ty.caption)
-                    .foregroundStyle(.secondary)
-            }
+                    .pageRow()
 
-            Section {
-                Button(role: .destructive) {
-                    showsClearConfirmation = true
-                } label: {
-                    if isClearing {
-                        Label("正在清除…", systemImage: "trash")
-                    } else {
-                        Label("清除所有数据", systemImage: "trash")
+                    Button {
+                        showsCollectionsImporter = true
+                    } label: {
+                        Label("导入所有歌单与喜爱", systemImage: "square.and.arrow.down")
                     }
+                    .pageRow()
+                } header: {
+                    Text("歌单与喜爱")
+                } footer: {
+                    Text("一个文件包含全部歌单和喜爱的歌曲。导入时按歌曲信息匹配当前资料库，找不到的歌曲会跳过；同名歌单会合并，不会覆盖。")
+                        .font(Ty.caption)
                 }
-                .disabled(isClearing)
-            } header: {
-                Text("重置")
-            } footer: {
-                Text("删除全部歌曲、导入的音频、歌单、喜爱、播放状态、歌词、封面缓存和设置。系统音乐库中的原文件不会被删除。")
+
+                Section {
+                    Button {
+                        exportSettings()
+                    } label: {
+                        Label("导出设置", systemImage: "square.and.arrow.up")
+                    }
+                    .pageRow()
+
+                    Button {
+                        showsSettingsImporter = true
+                    } label: {
+                        Label("导入设置", systemImage: "square.and.arrow.down")
+                    }
+                    .pageRow()
+                } header: {
+                    Text("设置备份")
+                } footer: {
+                    Text(
+                        online.session.isLoggedIn
+                            ? "包含外观、播放、歌词、在线音源和网易云登录状态。"
+                                + "登录状态等同于账号凭证，请不要把这份文件发给别人。"
+                            : "包含外观、播放、歌词和在线音源设置。"
+                    )
                     .font(Ty.caption)
+                }
+
+                Section("诊断") {
+                    Button {
+                        exportLogs()
+                    } label: {
+                        Label("导出日志", systemImage: "doc.text.magnifyingglass")
+                    }
+                    .pageRow()
+                }
+
+                Section("系统媒体库") {
+                    Button {
+                        Task {
+                            await library.syncSystemMediaLibrary()
+                        }
+                    } label: {
+                        // One sync at a time, and the button says so instead of
+                        // appearing tappable while the store silently ignores it.
+                        if library.isSyncingMediaLibrary {
+                            Label("正在同步…", systemImage: "arrow.triangle.2.circlepath")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                    .disabled(library.isSyncingMediaLibrary)
+                    .pageRow()
+                    if library.isSyncingMediaLibrary,
+                       let progress = library.importProgress {
+                        LibrarySyncStatusRow(progress: progress)
+                    }
+                    Text("只导入新增歌曲、更新变化内容，并移除已经删除的系统歌曲。导入本地文件请用资料库页的导入按钮。")
+                        .font(Ty.caption)
+                        .foregroundStyle(.secondary)
+                        .pageRow()
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        showsClearConfirmation = true
+                    } label: {
+                        if isClearing {
+                            Label("正在清除…", systemImage: "trash")
+                        } else {
+                            Label("清除所有数据", systemImage: "trash")
+                        }
+                    }
+                    .disabled(isClearing)
+                    .pageRow()
+                } header: {
+                    Text("重置")
+                } footer: {
+                    Text("删除全部歌曲、导入的音频、歌单、喜爱、播放状态、歌词、封面缓存和设置。系统音乐库中的原文件不会被删除。")
+                        .font(Ty.caption)
+                }
             }
+            .pageRow()
         }
         .pageSurface()
         .navigationTitle("数据与备份")
@@ -353,57 +366,63 @@ private struct LibrarySyncStatusRow: View {
 struct AboutView: View {
     var body: some View {
         Form {
-            Section {
-                HStack(spacing: Sp.l) {
-                    appLogo
-                        .frame(width: 64, height: 64)
-                        .clipShape(RoundedRectangle(cornerRadius: Rd.card, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
-                        )
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Sylara")
-                            .font(.title3.weight(.bold))
-                        Text("版本 \(SettingsView.appVersion)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+            Group {
+                Section {
+                    HStack(spacing: Sp.l) {
+                        appLogo
+                            .frame(width: 64, height: 64)
+                            .clipShape(RoundedRectangle(cornerRadius: Rd.card, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                            )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Sylara")
+                                .font(.title3.weight(.bold))
+                            Text("版本 \(SettingsView.appVersion)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, Sp.xs)
+                    .pageRow()
+                }
+
+                Section("本地") {
+                    bullet("导入本地音频、同步系统媒体库，自动读取封面与内嵌歌词")
+                    bullet("逐字歌词、翻译对照、卡拉 OK 高亮，可手动微调偏移")
+                    bullet("五种播放方式：顺序、真随机、固定随机、列表循环、单曲循环")
+                    bullet("收藏与自定义歌单，可整体导入导出")
+                }
+
+                Section("在线") {
+                    bullet("在线搜索与流式播放，不占用设备存储")
+                    bullet("登录后可看每日推荐、我的歌单与最近播放，音质最高 320K")
+                    bullet("在线歌单可增删歌曲，歌词自动缓存到本地")
+                }
+
+                Section("作者") {
+                    SettingsRow(title: "作者", text: "TT")
+                    if let mail = URL(string: "mailto:1804211671@qq.com") {
+                        Link(destination: mail) {
+                            SettingsRow(title: "联系邮箱", text: "1804211671@qq.com")
+                        }
+                        .pageRow()
+                    }
+                    if let gitHub = URL(string: "https://github.com/TT-03-KING") {
+                        Link(destination: gitHub) {
+                            SettingsLinkRow(title: "GitHub", summary: "github.com/TT-03-KING")
+                        }
+                        .pageRow()
                     }
                 }
-                .padding(.vertical, Sp.xs)
-            }
 
-            Section("本地") {
-                bullet("导入本地音频、同步系统媒体库，自动读取封面与内嵌歌词")
-                bullet("逐字歌词、翻译对照、卡拉 OK 高亮，可手动微调偏移")
-                bullet("五种播放方式：顺序、真随机、固定随机、列表循环、单曲循环")
-                bullet("收藏与自定义歌单，可整体导入导出")
-            }
-
-            Section("在线") {
-                bullet("在线搜索与流式播放，不占用设备存储")
-                bullet("登录后可看每日推荐、我的歌单与最近播放，音质最高 320K")
-                bullet("在线歌单可增删歌曲，歌词自动缓存到本地")
-            }
-
-            Section("作者") {
-                SettingsRow(title: "作者", text: "TT")
-                if let mail = URL(string: "mailto:1804211671@qq.com") {
-                    Link(destination: mail) {
-                        SettingsRow(title: "联系邮箱", text: "1804211671@qq.com")
-                    }
-                }
-                if let gitHub = URL(string: "https://github.com/TT-03-KING") {
-                    Link(destination: gitHub) {
-                        SettingsLinkRow(title: "GitHub", summary: "github.com/TT-03-KING")
-                    }
+                Section("环境") {
+                    SettingsRow(title: "系统要求", text: "iOS 17 或更高版本")
+                    SettingsRow(title: "锁屏全屏特效", text: "iOS 26 或更高版本")
                 }
             }
-
-            Section("环境") {
-                SettingsRow(title: "系统要求", text: "iOS 17 或更高版本")
-                SettingsRow(title: "锁屏全屏特效", text: "iOS 26 或更高版本")
-            }
+            .pageRow()
         }
         .pageSurface()
         .navigationTitle("关于")
@@ -417,6 +436,7 @@ struct AboutView: View {
         }
         .font(Ty.caption)
         .foregroundStyle(.secondary)
+        .pageRow()
     }
 
     /// The app's own icon.

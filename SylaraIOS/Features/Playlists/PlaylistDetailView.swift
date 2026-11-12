@@ -87,6 +87,9 @@ struct PlaylistDetailView: View {
         // A manual order is the playlist's own order, so a drag only means
         // something while the sort is `.manual` and nothing is filtered out.
         .environment(\.editMode, .constant(isEditingOrder ? .active : .inactive))
+        // Pushed screens cover the root page, so they need their own copy of the
+        // background; this one was plain white rather than grouped grey.
+        .pageBackdrop(grouped: false)
         // The title is back in the navigation bar, centred, and everything that
         // acts on the whole playlist is folded into the trailing menu. A bar with
         // a select button on one side and several icons on the other squeezed the

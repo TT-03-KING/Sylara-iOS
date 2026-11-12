@@ -14,58 +14,64 @@ struct PageBackgroundSettingsView: View {
         @Bindable var settings = settings
 
         return Form {
-            Section {
-                Picker("背景", selection: $settings.pageBackgroundStyle) {
-                    ForEach(PageBackgroundStyle.allCases) { style in
-                        Text(style.title).tag(style)
+            Group {
+                Section {
+                    Picker("背景", selection: $settings.pageBackgroundStyle) {
+                        ForEach(PageBackgroundStyle.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
                     }
+                    .pickerStyle(.inline)
+                    .pageRow()
+                } header: {
+                    Text("类型")
+                } footer: {
+                    Text(footerText)
                 }
-                .pickerStyle(.inline)
-            } header: {
-                Text("类型")
-            } footer: {
-                Text(footerText)
-            }
 
-            if settings.pageBackgroundStyle == .image {
-                Section("图片") {
-                    PhotosPicker(selection: $pickerItem, matching: .images) {
-                        Label(
-                            settings.pageBackgroundImageName == nil ? "选择图片" : "更换图片",
-                            systemImage: "photo.on.rectangle"
-                        )
-                    }
+                if settings.pageBackgroundStyle == .image {
+                    Section("图片") {
+                        PhotosPicker(selection: $pickerItem, matching: .images) {
+                            Label(
+                                settings.pageBackgroundImageName == nil ? "选择图片" : "更换图片",
+                                systemImage: "photo.on.rectangle"
+                            )
+                        }
+                        .pageRow()
 
-                    if settings.pageBackgroundImageName != nil {
-                        Button(role: .destructive) {
-                            BackgroundImageStore.delete(name: settings.pageBackgroundImageName)
-                            settings.pageBackgroundImageName = nil
-                            // Nothing left to show, so the style goes back to
-                            // the plain background instead of an empty photo.
-                            settings.pageBackgroundStyle = .system
-                        } label: {
-                            Label("移除图片", systemImage: "trash")
+                        if settings.pageBackgroundImageName != nil {
+                            Button(role: .destructive) {
+                                BackgroundImageStore.delete(name: settings.pageBackgroundImageName)
+                                settings.pageBackgroundImageName = nil
+                                // Nothing left to show, so the style goes back to
+                                // the plain background instead of an empty photo.
+                                settings.pageBackgroundStyle = .system
+                            } label: {
+                                Label("移除图片", systemImage: "trash")
+                            }
+                            .pageRow()
                         }
                     }
                 }
-            }
 
-            if settings.pageBackgroundStyle != .system {
-                Section("外观") {
-                    sliderRow(
-                        "模糊",
-                        value: $settings.pageBackgroundBlur,
-                        range: 0...30,
-                        format: "%.0f"
-                    )
-                    sliderRow(
-                        "暗化",
-                        value: $settings.pageBackgroundDim,
-                        range: 0...0.7,
-                        format: "%.2f"
-                    )
+                if settings.pageBackgroundStyle != .system {
+                    Section("外观") {
+                        sliderRow(
+                            "模糊",
+                            value: $settings.pageBackgroundBlur,
+                            range: 0...30,
+                            format: "%.0f"
+                        )
+                        sliderRow(
+                            "暗化",
+                            value: $settings.pageBackgroundDim,
+                            range: 0...0.7,
+                            format: "%.2f"
+                        )
+                    }
                 }
             }
+            .pageRow()
         }
         .pageSurface()
         .navigationTitle("页面背景")
@@ -124,6 +130,7 @@ struct PageBackgroundSettingsView: View {
             Slider(value: value, in: range)
         }
         .padding(.vertical, Sp.xxs)
+        .pageRow()
     }
 
     private func importImage(_ item: PhotosPickerItem) async {

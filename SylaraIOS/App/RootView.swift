@@ -15,7 +15,7 @@ struct RootView: View {
                 NavigationStack {
                     LibraryView()
                         .background {
-                            PageBackgroundLayer(isActive: selectedTab == .library)
+                            PageBackgroundLayer()
                         }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -29,7 +29,7 @@ struct RootView: View {
                 NavigationStack {
                     SearchView()
                         .background {
-                            PageBackgroundLayer(isActive: selectedTab == .search)
+                            PageBackgroundLayer()
                         }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -43,7 +43,7 @@ struct RootView: View {
                 NavigationStack {
                     FavoritesView()
                         .background {
-                            PageBackgroundLayer(isActive: selectedTab == .favorites)
+                            PageBackgroundLayer()
                         }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -57,7 +57,7 @@ struct RootView: View {
                 NavigationStack {
                     PlaylistsView()
                         .background {
-                            PageBackgroundLayer(isActive: selectedTab == .playlists)
+                            PageBackgroundLayer()
                         }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -70,9 +70,6 @@ struct RootView: View {
 
                 NavigationStack {
                     SettingsView()
-                        .background {
-                            PageBackgroundLayer(isActive: selectedTab == .settings)
-                        }
                 }
                 .tabItem {
                     Label("设置", systemImage: "slider.horizontal.3")

@@ -294,6 +294,9 @@ struct FavoritesView: View {
                 }
             }
             .listStyle(.plain)
+            // The scroll view paints white behind a plain list; clearing it lets
+            // the page background through instead of ending in a hard edge.
+            .scrollContentBackground(.hidden)
             // A default `List` indents its rows about 16pt, which no longer lined
             // up with the grid's leading edge. Matching them keeps the left edge
             // stable when the view style is switched.

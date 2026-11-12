@@ -207,6 +207,9 @@ struct SettingsRow<Value: View>: View {
                 }
             }
         }
+        // No-op unless a page background is on, where it swaps the opaque
+        // grouped card for a translucent one.
+        .pageRow()
     }
 }
 

@@ -50,6 +50,9 @@ struct OnlinePlaylistDetailView: View {
                 list
             }
         }
+        // Pushed screens sit above the root page and therefore above its
+        // background; this one paints its own copy. It was plain white.
+        .pageBackdrop(grouped: false)
         .navigationTitle(playlist.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

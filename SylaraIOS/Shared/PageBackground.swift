@@ -87,17 +87,21 @@ enum BackgroundImageStore {
 /// whatever is underneath, which is why a background attached outside the stack
 /// never appeared.
 ///
-/// `isActive` keeps the cost down — five tabs each holding a full-screen blurred
-/// copy would be five GPU textures for one visible screen.
+/// The same rule applies one level down — a screen pushed onto the stack covers
+/// the root page, so it needs a copy of this layer of its own. `pageSurface()`
+/// and `pageBackdrop()` supply it for those screens.
+///
+/// The picture is only rendered while the owning view is on screen. Five tabs
+/// each holding a full-screen blurred texture would be five GPU passes for one
+/// visible screen.
 struct PageBackgroundLayer: View {
-    var isActive: Bool = true
-
     @Environment(AppSettings.self) private var settings
     @Environment(AudioPlayerService.self) private var player
 
     @State private var customImage: UIImage?
     @State private var artworkImage: UIImage?
     @State private var loadedArtworkSongID: UUID?
+    @State private var isVisible = false
 
     private var displayed: UIImage? {
         switch settings.pageBackgroundStyle {
@@ -111,17 +115,9 @@ struct PageBackgroundLayer: View {
     }
 
     var body: some View {
-        if isActive {
-            activeLayer
-        } else {
-            Color.clear
-        }
-    }
-
-    private var activeLayer: some View {
         Color(uiColor: .systemBackground)
             .overlay {
-                if let displayed {
+                if isVisible, let displayed {
                     Image(uiImage: displayed)
                         .resizable()
                         .scaledToFill()
@@ -132,7 +128,7 @@ struct PageBackgroundLayer: View {
                         .blur(radius: settings.pageBackgroundBlur)
                         .overlay(Color.black.opacity(settings.pageBackgroundDim))
                         .transition(.opacity)
-                } else if settings.pageBackgroundStyle != .system {
+                } else if isVisible, settings.pageBackgroundStyle != .system {
                     // A visible stand-in while the picture is still loading, and
                     // a way to tell "the layer is covered" apart from "the layer
                     // is here but has no picture".
@@ -164,6 +160,10 @@ struct PageBackgroundLayer: View {
             .task(id: player.currentSong?.id) {
                 await loadArtwork()
             }
+            // Only the screen actually in front of the user decodes and blurs
+            // the picture; a covered tab keeps its base colour and nothing else.
+            .onAppear { isVisible = true }
+            .onDisappear { isVisible = false }
     }
 
     private func loadArtwork() async {
@@ -185,17 +185,28 @@ struct PageBackgroundLayer: View {
 }
 
 /// Lets a `Form`/`List` screen show the shared background.
+///
+/// `.scrollContentBackground` only clears the scroll view's own backdrop; every
+/// row keeps an opaque grouped card on top of it, which is why the settings
+/// pages stayed white after the layer was added. `pageRow()` handles the rows;
+/// this handles the surface they sit on.
 private struct PageSurfaceModifier: ViewModifier {
     @Environment(AppSettings.self) private var settings
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .scrollContentBackground(.hidden)
-            .background(
-                settings.pageBackgroundStyle == .system
-                    ? AnyShapeStyle(Color(uiColor: .systemGroupedBackground))
-                    : AnyShapeStyle(.ultraThinMaterial)
-            )
+        if settings.pageBackgroundStyle == .system {
+            content
+                .scrollContentBackground(.hidden)
+                .background(Color(uiColor: .systemGroupedBackground))
+        } else {
+            content
+                .scrollContentBackground(.hidden)
+                // The layer is redrawn here rather than shared with the root
+                // page: a screen pushed onto the navigation stack sits above the
+                // root, so it has to paint its own copy.
+                .background { PageBackgroundLayer() }
+        }
     }
 }
 
@@ -209,19 +220,62 @@ extension View {
     /// For non-form screens that paint a grouped colour behind their content:
     /// keeps it when the app is on the system background, drops it when a
     /// custom background should show through.
-    func pageBackdrop() -> some View {
-        modifier(PageBackdropModifier())
+    ///
+    /// `grouped: false` is for screens that were plain white rather than the
+    /// grouped grey — matching whichever the screen used keeps the default look
+    /// unchanged when no background is chosen.
+    func pageBackdrop(grouped: Bool = true) -> some View {
+        modifier(PageBackdropModifier(grouped: grouped))
+    }
+
+    /// Turns the opaque grouped card behind a `Form` row into a translucent
+    /// panel. Applied to a `Group` wrapping a section's rows, it reaches every
+    /// row in that section — `Section` itself cannot carry the modifier.
+    func pageRow() -> some View {
+        modifier(PageRowModifier())
     }
 }
 
 private struct PageBackdropModifier: ViewModifier {
+    var grouped: Bool
     @Environment(AppSettings.self) private var settings
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content.background(
-            settings.pageBackgroundStyle == .system
-                ? AnyShapeStyle(Color(uiColor: .systemGroupedBackground))
-                : AnyShapeStyle(Color.clear)
-        )
+        content
+            // Harmless on a plain `ScrollView`; needed where the content is a
+            // `List` whose scroll backdrop would otherwise stay white.
+            .scrollContentBackground(.hidden)
+            .background {
+                if settings.pageBackgroundStyle == .system {
+                    Color(uiColor: grouped ? .systemGroupedBackground : .systemBackground)
+                } else {
+                    PageBackgroundLayer()
+                }
+            }
+    }
+}
+
+private struct PageRowModifier: ViewModifier {
+    @Environment(AppSettings.self) private var settings
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if settings.pageBackgroundStyle == .system {
+            content
+        } else {
+            content.listRowBackground(PageRowSurface())
+        }
+    }
+}
+
+/// The row card when a page background is on.
+///
+/// A `Rectangle` rather than a colour with alpha: the grouped list already
+/// clips each section to its rounded corners, so the material inherits the shape
+/// while still sampling the picture behind the screen.
+private struct PageRowSurface: View {
+    var body: some View {
+        Rectangle().fill(.ultraThinMaterial)
     }
 }

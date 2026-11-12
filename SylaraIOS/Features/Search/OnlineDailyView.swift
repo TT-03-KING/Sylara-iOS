@@ -32,6 +32,7 @@ struct OnlineDailyView: View {
                 list
             }
         }
+        .pageBackdrop(grouped: false)
         .navigationTitle("每日推荐")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

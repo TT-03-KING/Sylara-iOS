@@ -30,12 +30,17 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            playbackSection
-            appearanceSection
-            lyricsEntrySection
-            librarySection
-            onlineSection
-            otherSection
+            // The group carries the row surface down to every section, so each
+            // row's opaque card becomes translucent while a background is on.
+            Group {
+                playbackSection
+                appearanceSection
+                lyricsEntrySection
+                librarySection
+                onlineSection
+                otherSection
+            }
+            .pageRow()
         }
         .pageSurface()
         .navigationBarTitleDisplayMode(.inline)
@@ -177,6 +182,7 @@ struct SettingsView: View {
                 }
             }
             .pickerStyle(.inline)
+            .pageRow()
 
             if settings.supportsLockScreenFullScreenEffect {
                 SettingsRow(
@@ -199,6 +205,7 @@ struct SettingsView: View {
                     summary: settings.pageBackgroundStyle.title
                 )
             }
+            .pageRow()
         }
     }
 
@@ -221,6 +228,7 @@ struct SettingsView: View {
                     summary: "\(Int(settings.lyricsFontSize))pt · 字重 \(settings.lyricsFontWeight)"
                 )
             }
+            .pageRow()
         }
     }
 
@@ -369,6 +377,7 @@ struct SettingsView: View {
                     summary: "同步媒体库、导入导出设置、导出日志"
                 )
             }
+            .pageRow()
 
             NavigationLink {
                 AboutView()
@@ -378,6 +387,7 @@ struct SettingsView: View {
                     summary: "版本 \(Self.appVersion)"
                 )
             }
+            .pageRow()
         }
     }
 

@@ -6,6 +6,7 @@ import SwiftUI
 /// screen is a browse surface, and the individual tracks live one level down.
 struct OnlineHomeView: View {
     @Environment(OnlineMusicService.self) private var online
+    @Environment(AppSettings.self) private var settings
 
     @State private var showsLogin = false
 
@@ -150,7 +151,13 @@ struct OnlineHomeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: Rd.panel, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                // Translucent once a page background is on, so the card follows
+                // it instead of reading as a white block on top.
+                .fill(
+                    settings.pageBackgroundStyle == .system
+                        ? AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground))
+                        : AnyShapeStyle(.ultraThinMaterial)
+                )
         )
         .padding(.horizontal, Sp.gutter)
     }

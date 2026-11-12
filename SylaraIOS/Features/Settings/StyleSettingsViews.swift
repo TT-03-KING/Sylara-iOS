@@ -12,41 +12,45 @@ struct LyricsStyleView: View {
         @Bindable var settings = settings
 
         return Form {
-            Section("主歌词") {
-                slider(
-                    title: "字号",
-                    value: $settings.lyricsFontSize,
-                    range: 18...48,
-                    label: "\(Int(settings.lyricsFontSize))"
-                )
-                weightPicker(
-                    title: "字重",
-                    selection: settings.lyricsFontWeight,
-                    apply: { settings.lyricsFontWeight = $0 }
-                )
-            }
+            Group {
+                Section("主歌词") {
+                    slider(
+                        title: "字号",
+                        value: $settings.lyricsFontSize,
+                        range: 18...48,
+                        label: "\(Int(settings.lyricsFontSize))"
+                    )
+                    weightPicker(
+                        title: "字重",
+                        selection: settings.lyricsFontWeight,
+                        apply: { settings.lyricsFontWeight = $0 }
+                    )
+                }
 
-            Section {
-                slider(
-                    title: "字号",
-                    value: $settings.translationFontSize,
-                    range: 12...30,
-                    label: "\(Int(settings.translationFontSize))"
-                )
-                weightPicker(
-                    title: "字重",
-                    selection: settings.translationFontWeight,
-                    apply: { settings.translationFontWeight = $0 }
-                )
-            } header: {
-                Text("译文")
-            } footer: {
-                Text("是否显示译文在设置首页切换。")
-            }
+                Section {
+                    slider(
+                        title: "字号",
+                        value: $settings.translationFontSize,
+                        range: 12...30,
+                        label: "\(Int(settings.translationFontSize))"
+                    )
+                    weightPicker(
+                        title: "字重",
+                        selection: settings.translationFontWeight,
+                        apply: { settings.translationFontWeight = $0 }
+                    )
+                } header: {
+                    Text("译文")
+                } footer: {
+                    Text("是否显示译文在设置首页切换。")
+                }
 
-            Section("预览") {
-                LyricStylePreview()
+                Section("预览") {
+                    LyricStylePreview()
+                        .pageRow()
+                }
             }
+            .pageRow()
         }
         .pageSurface()
         .navigationTitle("歌词样式")
@@ -71,6 +75,7 @@ struct LyricsStyleView: View {
                 .accessibilityLabel(title)
                 .accessibilityValue(label)
         }
+        .pageRow()
     }
 
     private func weightPicker(

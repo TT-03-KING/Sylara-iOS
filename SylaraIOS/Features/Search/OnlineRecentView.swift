@@ -32,6 +32,7 @@ struct OnlineRecentView: View {
                 list
             }
         }
+        .pageBackdrop(grouped: false)
         .navigationTitle("最近播放")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
