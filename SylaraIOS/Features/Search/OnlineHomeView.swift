@@ -7,8 +7,11 @@ import SwiftUI
 struct OnlineHomeView: View {
     @Environment(OnlineMusicService.self) private var online
     @Environment(AppSettings.self) private var settings
+    @Environment(LibraryStore.self) private var library
 
     @State private var showsLogin = false
+    @State private var showsCreatePlaylist = false
+    @State private var newPlaylistName = ""
 
     private let columns = Array(
         repeating: GridItem(.flexible(), spacing: Sp.m),
@@ -42,7 +45,12 @@ struct OnlineHomeView: View {
                     recommendedSection
                 }
 
-                if !online.myPlaylists.isEmpty || !online.recentTracks.isEmpty {
+                // Shown whenever there is an account, even with nothing in it:
+                // that is where the create button lives, and hiding the section
+                // on an empty account left no way to make the first playlist.
+                if online.session.isLoggedIn
+                    || !online.myPlaylists.isEmpty
+                    || !online.recentTracks.isEmpty {
                     myPlaylistsSection
                 }
             }
@@ -54,6 +62,32 @@ struct OnlineHomeView: View {
         .task { await online.loadHome() }
         .sheet(isPresented: $showsLogin) {
             OnlineLoginSheet()
+        }
+        .alert("新建歌单", isPresented: $showsCreatePlaylist) {
+            TextField("歌单名称", text: $newPlaylistName)
+            Button("取消", role: .cancel) { newPlaylistName = "" }
+            Button("创建") { createPlaylist() }
+        } message: {
+            Text("歌单会建在你的网易云账号里，可以在 App 里继续添加歌曲。")
+        }
+    }
+
+    private func createPlaylist() {
+        let name = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        newPlaylistName = ""
+        Task { @MainActor in
+            do {
+                let created = try await online.createPlaylist(named: name)
+                library.notify("已新建《\(created.displayName)》")
+            } catch {
+                // Reported through the store's own alert: two `.alert`
+                // modifiers on one view is a known way to lose one of them.
+                library.errorPresentation = AppErrorPresentation(
+                    title: "新建歌单失败",
+                    message: error.localizedDescription
+                )
+            }
         }
     }
 
@@ -150,7 +184,7 @@ struct OnlineHomeView: View {
 
     private var myPlaylistsSection: some View {
         VStack(alignment: .leading, spacing: Sp.m) {
-            sectionHeader("我的歌单", detail: "\(online.myPlaylists.count) 个")
+            myPlaylistsHeader
             LazyVGrid(columns: columns, spacing: Sp.l) {
                 ForEach(online.myPlaylists) { playlist in
                     NavigationLink {
@@ -177,6 +211,32 @@ struct OnlineHomeView: View {
             }
             .padding(.horizontal, Sp.gutter)
         }
+    }
+
+    /// Section header with a create action, so an empty account is not a dead
+    /// end: without it the only way to get a playlist was the website.
+    private var myPlaylistsHeader: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("我的歌单")
+                .font(Ty.sectionTitle)
+            Spacer(minLength: Sp.s)
+            if online.session.isLoggedIn {
+                Button {
+                    newPlaylistName = ""
+                    showsCreatePlaylist = true
+                } label: {
+                    Label("新建", systemImage: "plus.circle")
+                        .labelStyle(.titleAndIcon)
+                        .font(Ty.caption)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+            }
+            Text("\(online.myPlaylists.count) 个")
+                .font(Ty.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, Sp.gutter)
     }
 
     private func sectionHeader(_ title: String, detail: String?) -> some View {

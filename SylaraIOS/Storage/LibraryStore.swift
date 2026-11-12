@@ -536,7 +536,7 @@ final class LibraryStore {
     /// added before covers were fetched have none, and a missing cover is very
     /// visible in 喜爱, so the online flow fills them in the next time it
     /// resolves the row.
-    func storeArtwork(_ data: Data, for song: Song) {
+    func storeArtwork(_ data: Data, for song: Song, save: Bool = true) {
         guard song.artworkData == nil, !data.isEmpty else { return }
         // The CDN sends its original rendition. Storing it verbatim put
         // hundreds of megabytes into the database for a large online playlist;
@@ -544,7 +544,17 @@ final class LibraryStore {
         let payload = FileImportService.compressArtworkForBackfill(data) ?? data
         ArtworkImageCache.shared.remove(songID: song.id)
         song.artworkData = payload
-        persistQuietly("store artwork")
+        if save {
+            persistQuietly("store artwork")
+        }
+    }
+
+    /// Persists cover addresses and covers written with `save: false`.
+    ///
+    /// Filling a queue's covers one save at a time wrote the whole store twenty
+    /// times in a row; the caller batches them and asks once.
+    func persistArtworkChanges() {
+        persistQuietly("artwork changes")
     }
 
     private func fillMissingArtwork() async {
@@ -812,6 +822,7 @@ final class LibraryStore {
     func addOnlineSongs(
         _ tracks: [OnlineTrack],
         announce: Bool = true,
+        fetchArtwork: Bool = true,
         artwork: (OnlineTrack) async -> Data?
     ) async -> [Song] {
         guard !tracks.isEmpty else { return [] }
@@ -828,11 +839,11 @@ final class LibraryStore {
                 }
             )
             var existingKeys = Set(existingSongs.map(\.matchKey))
-            var added: [Song] = []
+            var added: [(song: Song, track: OnlineTrack)] = []
             var skipped = 0
             var sequence = 0
 
-            for track in tracks {
+            for (offset, track) in tracks.enumerated() {
                 // Dedupe on the provider id first: a re-search returns the same
                 // rows, and the title/artist spelling is not stable enough to
                 // rely on.
@@ -850,6 +861,9 @@ final class LibraryStore {
                     source: .online,
                     externalID: track.externalID,
                     onlineProviderID: track.providerID,
+                    // Kept with the row so its cover can be fetched later, when
+                    // the song starts playing and no `OnlineTrack` exists.
+                    onlineArtworkURL: track.artworkURL?.absoluteString,
                     dateAdded: importTimestamp(sequence: sequence)
                 )
 
@@ -866,12 +880,27 @@ final class LibraryStore {
                 existingKeys.insert(song.matchKey)
                 context.insert(song)
                 sequence += 1
+                added.append((song, track))
 
-                if let data = await artwork(track) {
-                    ArtworkImageCache.shared.remove(songID: song.id)
-                    song.artworkData = data
+                // Let the run loop breathe. A large playlist used to be inserted
+                // in one uninterrupted pass, and the whole interface stopped
+                // responding until it finished — which read as "the app froze
+                // after I tapped a song".
+                if offset % 40 == 39 {
+                    await Task.yield()
                 }
-                added.append(song)
+            }
+
+            // Covers are fetched after every row exists, never between inserts.
+            // Each `await` inside the loop above was a point where a second tap
+            // could interleave between the dedupe check and its own insert, and
+            // add the same track a second time.
+            if fetchArtwork, added.contains(where: { $0.song.artworkData == nil }) {
+                for entry in added where entry.song.artworkData == nil {
+                    guard let data = await artwork(entry.track) else { continue }
+                    ArtworkImageCache.shared.remove(songID: entry.song.id)
+                    entry.song.artworkData = data
+                }
             }
 
             try save()
@@ -889,7 +918,7 @@ final class LibraryStore {
                 )
             }
             AppLog.log("Online songs added: \(added.count), skipped=\(skipped)")
-            return added
+            return added.map { $0.song }
         } catch {
             AppLog.log("Adding online songs failed: \(error.localizedDescription)")
             present(error, title: "加入在线歌曲失败")

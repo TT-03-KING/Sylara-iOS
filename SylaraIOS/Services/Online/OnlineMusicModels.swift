@@ -80,6 +80,8 @@ enum OnlineMusicError: LocalizedError {
     case encryptionRejected
     /// Any other non-200 code the provider returned.
     case providerRejected(Int)
+    /// A new playlist was submitted without a name.
+    case emptyPlaylistName
 
     var errorDescription: String? {
         switch self {
@@ -101,6 +103,8 @@ enum OnlineMusicError: LocalizedError {
             return "音源拒绝了这次请求，可能需要重新登录，或这个地区用不了。"
         case .providerRejected:
             return "音源拒绝了这次请求，稍后再试或重新登录。"
+        case .emptyPlaylistName:
+            return "歌单需要一个名字。"
         }
     }
 }
@@ -143,8 +147,19 @@ struct NeteasePlaylist: Identifiable, Sendable, Equatable {
     var trackCount: Int
     var creatorID: Int64
     var isOwned: Bool
+    /// The server's own classification. 5 is 我喜欢的音乐.
+    var specialType: Int? = nil
 
     var displayName: String {
         name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名歌单" : name
     }
+
+    /// 我喜欢的音乐 behaves differently from every other playlist: it cannot be
+    /// written to through the ordinary track route, only through the like call,
+    /// and it cannot be deleted or renamed at all.
+    var isLikedSongs: Bool { specialType == 5 }
+
+    /// Whether tracks can be added or removed one by one. A collected playlist
+    /// belongs to someone else; the liked list has its own route.
+    var supportsTrackEditing: Bool { isOwned && !isLikedSongs }
 }

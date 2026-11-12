@@ -157,10 +157,11 @@ struct RemoteImage: View {
 /// of them silently queueing only the rows it just created.
 @MainActor
 enum OnlinePlayback {
-    /// One preparation at a time; see `play`. MainActor-isolated, so a plain
-    /// static needs no lock.
-    private static var isPreparing = false
-
+    /// Resolves provider rows into library rows, inserting what is missing.
+    ///
+    /// `fetchArtwork` decides whether covers are downloaded here. Queueing a
+    /// long playlist must not fire one image request per track before the first
+    /// note plays; a song's cover arrives when it starts playing instead.
     static func resolve(
         _ tracks: [OnlineTrack],
         service: OnlineMusicService,
@@ -180,11 +181,12 @@ enum OnlinePlayback {
 
         let missing = tracks.filter { byExternalID[$0.externalID] == nil }
         if !missing.isEmpty {
-            let added = await library.addOnlineSongs(missing, announce: announce) { track in
-                // Queueing a long playlist must not fire one image download per
-                // track before the first note plays; the caller decides.
-                guard fetchArtwork else { return nil }
-                return await service.artworkData(for: track)
+            let added = await library.addOnlineSongs(
+                missing,
+                announce: announce,
+                fetchArtwork: fetchArtwork
+            ) { track in
+                await service.artworkData(for: track)
             }
             for song in added {
                 if let externalID = song.externalID {
@@ -193,19 +195,33 @@ enum OnlinePlayback {
             }
         }
 
-        // Rows that already existed but were stored without a cover — everything
-        // added before the search route's covers were being filled in — get one
-        // here. Skipped entirely when the caller is queueing rather than
-        // browsing.
+        // Rows created before the cover address was stored have no way to fetch
+        // their picture later, so the address is filled in whenever a track
+        // happens to pass by. Cheap: a nil check per row.
+        var pendingArtworkWrites = false
+        for track in tracks {
+            guard let url = track.artworkURL?.absoluteString,
+                  let song = byExternalID[track.externalID] else { continue }
+            if song.onlineArtworkURL == nil {
+                song.onlineArtworkURL = url
+                pendingArtworkWrites = true
+            }
+        }
         if fetchArtwork {
+            // Written without saving, then committed once: a row-per-save loop
+            // wrote the whole store for every cover.
             for track in tracks {
                 guard track.artworkURL != nil,
                       let song = byExternalID[track.externalID],
                       song.artworkData == nil else { continue }
                 if let data = await service.artworkData(for: track) {
-                    library.storeArtwork(data, for: song)
+                    library.storeArtwork(data, for: song, save: false)
+                    pendingArtworkWrites = true
                 }
             }
+        }
+        if pendingArtworkWrites {
+            library.persistArtworkChanges()
         }
 
         // Provider order, not insertion order: the queue a user gets from a
@@ -213,11 +229,70 @@ enum OnlinePlayback {
         return tracks.compactMap { byExternalID[$0.externalID] }
     }
 
+    /// Fills the queue's covers in the background.
+    ///
+    /// Playback has already started, so this is pure polish — but without it the
+    /// queue sheet and the previous/next artwork stayed empty for every song but
+    /// the one that was tapped, because only a starting song fetched its own
+    /// picture. The budget keeps a 200-track playlist from firing 200 requests.
+    private static func prefetchCovers(
+        for queue: [Song],
+        service: OnlineMusicService,
+        library: LibraryStore
+    ) {
+        let pending = queue.filter {
+            $0.source == .online && $0.artworkData == nil && $0.onlineArtworkURL != nil
+        }
+        guard !pending.isEmpty else { return }
+        Task { @MainActor in
+            var written = false
+            for song in pending.prefix(30) {
+                guard !song.isDeleted,
+                      let raw = song.onlineArtworkURL,
+                      let url = URL(string: raw) else { continue }
+                guard let data = await service.artworkData(forURL: url) else { continue }
+                library.storeArtwork(data, for: song, save: false)
+                written = true
+            }
+            if written {
+                library.persistArtworkChanges()
+            }
+        }
+    }
+
+    /// Likes or unlikes a track, reporting the outcome.
+    ///
+    /// 我喜欢的音乐 cannot be written to through the playlist route at all, so
+    /// this is the only path that can put a song into it — which is why the
+    /// menu item exists in every online list rather than only in the picker.
+    static func setLiked(
+        _ liked: Bool,
+        track: OnlineTrack,
+        service: OnlineMusicService,
+        library: LibraryStore
+    ) async {
+        do {
+            try await service.setLiked(liked, track: track)
+            library.notify(liked ? "已收藏到「我喜欢的音乐」" : "已取消收藏")
+        } catch {
+            library.errorPresentation = AppErrorPresentation(
+                title: liked ? "收藏失败" : "取消收藏失败",
+                message: error.localizedDescription
+            )
+        }
+    }
+
     /// Starts one track with the whole list as the queue.
     ///
     /// Tapping a row used to play exactly that row, so the queue held one song
     /// and "next" did nothing. Everything visible in the list belongs in the
     /// queue, in the order it is shown.
+    ///
+    /// Nothing here waits for a network response. It used to: the tapped song's
+    /// cover was downloaded before playback began, while a single global "busy"
+    /// flag made every other tap do nothing. On a slow cover CDN that flag stayed
+    /// set for up to a minute, which is exactly "I tapped a song and then nothing
+    /// was clickable". The cover now arrives while the song plays.
     static func play(
         _ track: OnlineTrack,
         from tracks: [OnlineTrack],
@@ -227,14 +302,6 @@ enum OnlinePlayback {
         player: AudioPlayerService,
         existing: [Song]
     ) async {
-        // Two rapid taps used to run two preparations at once; both saw the
-        // same "not in the library yet" snapshot and inserted the same song
-        // twice, because SwiftData's unique constraint is on the row id, not on
-        // the provider id.
-        guard !isPreparing else { return }
-        isPreparing = true
-        defer { isPreparing = false }
-
         let queueTracks = tracks.contains(where: { $0.externalID == track.externalID })
             ? tracks
             : [track]
@@ -245,15 +312,30 @@ enum OnlinePlayback {
             existing: existing,
             fetchArtwork: false
         )
-        guard let index = queue.firstIndex(where: { $0.externalID == track.externalID }) else {
+        if let index = queue.firstIndex(where: { $0.externalID == track.externalID }) {
+            player.play(song: queue[index], in: queue, title: title)
+            prefetchCovers(for: queue, service: service, library: library)
             return
         }
-        // Only the song that actually starts needs its cover immediately; the
-        // rest pick theirs up as they begin playing.
-        if queue[index].artworkData == nil,
-           let data = await service.artworkData(for: track) {
-            library.storeArtwork(data, for: queue[index])
+
+        // The track was not resolved, which happens when a local copy of the
+        // same recording already exists: the store skips the online row on
+        // purpose so the song is not listed twice. Playing that copy is what the
+        // user meant — the alternative, which is what used to happen, was to do
+        // nothing at all with no message.
+        if let local = existing.first(where: {
+            $0.title == track.title
+                && $0.artist == track.displayArtist
+                && abs($0.duration - track.duration) < 2
+        }) {
+            AppLog.log("Online track matched a local copy; playing that instead: \(track.title)")
+            player.play(song: local, in: [local] + queue, title: title)
+            return
         }
-        player.play(song: queue[index], in: queue, title: title)
+        AppLog.log("Online track could not be resolved, nothing played: \(track.title)")
+        library.errorPresentation = AppErrorPresentation(
+            title: "无法播放这首歌",
+            message: "这首歌暂时没有进入播放队列，请稍后重试。"
+        )
     }
 }

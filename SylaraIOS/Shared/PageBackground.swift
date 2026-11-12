@@ -114,81 +114,73 @@ struct PageBackgroundLayer: View {
     @State private var loadedArtworkSongID: UUID?
     @State private var artworkTint: UIColor?
 
-    private var screenSize: CGSize {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first?.coordinateSpace.bounds.size ?? CGSize(width: 390, height: 844)
-    }
-
     private var canvas: some View {
-        ZStack {
-            Color(uiColor: .systemBackground)
+        // The flexible `Color` is the canvas; the picture sits in an `overlay`
+        // on top of it. A `scaledToFill` image placed directly in a stack
+        // reports its own pixel size as its ideal size, and the stack then grows
+        // to that — which once blew the whole interface up to the size of the
+        // photo.
+        Color(uiColor: .systemBackground)
+            .overlay {
+                ZStack {
+                    switch settings.pageBackgroundStyle {
+                    case .system:
+                        EmptyView()
+                    case .image:
+                        customImageLayer
+                    case .artwork:
+                        artworkLayer
+                    }
 
-            switch settings.pageBackgroundStyle {
-            case .system:
-                EmptyView()
-            case .image:
-                customImageLayer
-            case .artwork:
-                artworkLayer
+                    // One scrim for both styles, and its direction depends on
+                    // the mode: dark mode lightens the text on top, so the
+                    // picture is pushed darker; light mode has dark text, which
+                    // needs it lighter.
+                    if settings.pageBackgroundStyle != .system {
+                        Color(colorScheme == .dark ? .black : .white)
+                            .opacity(
+                                colorScheme == .dark
+                                    ? settings.pageBackgroundDim
+                                    : settings.pageBackgroundLift
+                            )
+                    }
+                }
             }
-
-            // One scrim for both styles, and its direction depends on the mode:
-            // dark mode lightens the text on top, so the picture is pushed
-            // darker; light mode has dark text, which needs it lighter.
-            if settings.pageBackgroundStyle != .system {
-                Color(colorScheme == .dark ? .black : .white)
-                    .opacity(
-                        colorScheme == .dark
-                            ? settings.pageBackgroundDim
-                            : settings.pageBackgroundLift
-                    )
-            }
-        }
-        .clipped()
+            // Deliberately not clipped. `clipped()` crops to the layout bounds,
+            // and `ignoresSafeArea()` only lets the view paint past them — the
+            // combination once left bands of the system background above and
+            // below the photo. The 1.12 overflow sits off-screen, and this is
+            // the bottom layer of the stack.
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            // Anchored to the screen, not to the page.
-            //
-            // Each page hands its background a different rectangle: a page under
-            // a search field starts lower than one without, so filling that
-            // shorter rectangle scaled the photo differently and the picture
-            // appeared to sit lower on that tab. Both the size and the offset
-            // here are derived from the window, so every tab paints the same
-            // picture in the same place.
-            let origin = proxy.frame(in: .global).origin
-            let size = CGSize(
-                width: max(proxy.size.width, screenSize.width),
-                height: max(proxy.size.height, screenSize.height)
-            )
-
-            canvas
-                .frame(width: size.width, height: size.height)
-                .offset(x: -origin.x, y: -origin.y)
-        }
-        // The reader itself is pushed out to the screen edges first; the offset
-        // above then only has to correct whatever a hosting container still
-        // applies. When this works fully, the origin is already zero and the
-        // offset does nothing.
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .animation(Motion.panel, value: settings.pageBackgroundStyle)
-        .animation(Motion.panel, value: settings.pageBackgroundImageName)
-        .task(id: settings.pageBackgroundImageName) {
-            customImage = await BackgroundImageStore.load(
-                name: settings.pageBackgroundImageName
-            )
-            AppLog.log(
-                "Page background: style=\(settings.pageBackgroundStyle.rawValue) "
-                    + "name=\(settings.pageBackgroundImageName ?? "nil") "
-                    + "imageLoaded=\(customImage != nil)"
-            )
-        }
-        .task(id: player.currentSong?.id) {
-            await loadArtwork()
-        }
+        // No `GeometryReader`, and no offset.
+        //
+        // An earlier version sized and positioned the canvas from
+        // `proxy.frame(in: .global)`. That frame keeps changing while a screen is
+        // pushed or popped, so the picture was drawn at a moving offset for the
+        // length of the transition and snapped into place when it ended — the
+        // flash seen entering and leaving every sub-page and playlist. A
+        // flexible `Color` that ignores the safe area fills the same screen
+        // rectangle from any page, with nothing to animate.
+        canvas
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .animation(Motion.panel, value: settings.pageBackgroundStyle)
+            .animation(Motion.panel, value: settings.pageBackgroundImageName)
+            .task(id: settings.pageBackgroundImageName) {
+                customImage = await BackgroundImageStore.load(
+                    name: settings.pageBackgroundImageName
+                )
+                AppLog.log(
+                    "Page background: style=\(settings.pageBackgroundStyle.rawValue) "
+                        + "name=\(settings.pageBackgroundImageName ?? "nil") "
+                        + "imageLoaded=\(customImage != nil)"
+                )
+            }
+            .task(id: player.currentSong?.id) {
+                await loadArtwork()
+            }
     }
 
     /// A chosen photo: filled edge to edge and blurred, because there is no

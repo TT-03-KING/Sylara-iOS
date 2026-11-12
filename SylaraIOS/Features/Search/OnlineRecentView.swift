@@ -72,6 +72,20 @@ struct OnlineRecentView: View {
                     )
                     .contentShape(Rectangle())
                     .onTapGesture { play(track) }
+                    .contextMenu {
+                        Button {
+                            Task { @MainActor in
+                                await OnlinePlayback.setLiked(
+                                    true,
+                                    track: track,
+                                    service: online,
+                                    library: library
+                                )
+                            }
+                        } label: {
+                            Label("收藏到「我喜欢的音乐」", systemImage: "heart")
+                        }
+                    }
                     Divider()
                         .padding(.leading, LayoutMetrics.songRowSeparatorInset)
                 }

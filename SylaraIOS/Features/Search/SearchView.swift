@@ -214,6 +214,18 @@ struct SearchView: View {
         .contextMenu {
             if online.session.isLoggedIn {
                 Button {
+                    Task { @MainActor in
+                        await OnlinePlayback.setLiked(
+                            true,
+                            track: track,
+                            service: online,
+                            library: library
+                        )
+                    }
+                } label: {
+                    Label("收藏到「我喜欢的音乐」", systemImage: "heart")
+                }
+                Button {
                     playlistTarget = track
                 } label: {
                     Label("加入在线歌单", systemImage: "text.badge.plus")

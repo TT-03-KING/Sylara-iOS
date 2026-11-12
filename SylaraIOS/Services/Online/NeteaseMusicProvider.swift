@@ -337,7 +337,8 @@ extension NeteaseMusicProvider {
                 coverURL: item.coverImgUrl.flatMap { URL(string: $0)?.upgradedToHTTPS },
                 trackCount: item.trackCount ?? 0,
                 creatorID: creatorID,
-                isOwned: creatorID == userID
+                isOwned: creatorID == userID,
+                specialType: item.specialType
             )
         }
     }
@@ -461,6 +462,37 @@ extension NeteaseMusicProvider {
         let response = try decode(StreamResponse.self, from: data)
         guard let raw = response.data?.first?.url, !raw.isEmpty else { return nil }
         return URL(string: raw)?.upgradedToHTTPS
+    }
+
+    /// Likes or unlikes one song, which is what "我喜欢的音乐" actually is.
+    ///
+    /// That playlist is not a normal playlist on the server: adding to it with
+    /// `playlist/manipulate/tracks` is rejected, and the only route that works
+    /// is the radio-like endpoint. That is why a song added to it from here has
+    /// to go through this call rather than the shared playlist write.
+    func setLiked(_ liked: Bool, externalID: String) async throws {
+        _ = try await weapiData(
+            "radio/like",
+            body: [
+                "alg": "itembased",
+                "trackId": externalID,
+                "like": liked,
+                "time": "3"
+            ]
+        )
+    }
+
+    /// Creates an empty playlist on the account and returns its id.
+    func createPlaylist(name: String) async throws -> String {
+        let data = try await weapiData(
+            "playlist/create",
+            body: ["name": name, "privacy": "0", "type": "NORMAL"]
+        )
+        let response = try decode(CreatePlaylistResponse.self, from: data)
+        guard let id = response.id, id > 0 else {
+            throw OnlineMusicError.malformedResponse
+        }
+        return String(id)
     }
 
     /// Adds tracks to one of the account's own playlists.
@@ -682,6 +714,9 @@ private struct PlaylistsResponse: Decodable {
         let trackCount: Int?
         let userId: Int64?
         let creator: Creator?
+        /// 5 marks 我喜欢的音乐, which the server owns and cannot be edited like
+        /// an ordinary playlist.
+        let specialType: Int?
     }
 
     let playlist: [Item]?
@@ -718,6 +753,10 @@ private struct DailyResponse: Decodable {
     }
 
     let data: Payload?
+}
+
+private struct CreatePlaylistResponse: Decodable {
+    let id: Int64?
 }
 
 private struct StreamResponse: Decodable {

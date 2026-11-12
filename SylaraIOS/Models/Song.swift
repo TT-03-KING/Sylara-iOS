@@ -34,6 +34,13 @@ final class Song {
     /// Which provider `externalID` belongs to. Stored rather than assumed, so a
     /// second source can be added without migrating existing rows.
     var onlineProviderID: String?
+    /// Where this song's cover lives on the provider's CDN.
+    ///
+    /// Stored because the cover can only be downloaded while a `OnlineTrack` is
+    /// in hand, and a queued song has no track any more — only a row. Without
+    /// this, every song in an online queue showed a blank cover except the one
+    /// that was tapped, because that was the only one whose download ran.
+    var onlineArtworkURL: String?
     var dateAdded: Date
     /// The audio file's own timestamp, read once when the song is imported.
     ///
@@ -64,6 +71,7 @@ final class Song {
         mediaLibraryID: String? = nil,
         externalID: String? = nil,
         onlineProviderID: String? = nil,
+        onlineArtworkURL: String? = nil,
         artworkData: Data? = nil,
         embeddedLyrics: String? = nil,
         isUnavailable: Bool = false,
@@ -80,6 +88,7 @@ final class Song {
         self.mediaLibraryID = mediaLibraryID
         self.externalID = externalID
         self.onlineProviderID = onlineProviderID
+        self.onlineArtworkURL = onlineArtworkURL
         self.dateAdded = dateAdded
         self.modifiedAt = modifiedAt
         self.metadataCheckedAt = nil

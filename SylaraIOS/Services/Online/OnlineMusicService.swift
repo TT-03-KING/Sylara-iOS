@@ -452,6 +452,51 @@ final class OnlineMusicService {
         await loadHome(force: true)
     }
 
+    /// The account's 我喜欢的音乐, when the server listed it.
+    var likedPlaylist: NeteasePlaylist? {
+        myPlaylists.first(where: \.isLikedSongs)
+    }
+
+    /// Likes or unlikes a track.
+    ///
+    /// Separate from `addToPlaylist` because 我喜欢的音乐 is not writable through
+    /// the playlist endpoint at all — the request is refused. The like route is
+    /// the only one that works, and it is also what the official client calls,
+    /// so the change shows up there immediately.
+    func setLiked(_ liked: Bool, track: OnlineTrack) async throws {
+        guard let netease else { throw OnlineMusicError.notConfigured }
+        try await netease.setLiked(liked, externalID: track.externalID)
+        // The liked list is read through the ordinary playlist route, so the
+        // rows cached for it are now out of date.
+        if let likedPlaylist {
+            playlistTrackCache[likedPlaylist.id] = nil
+        }
+        AppLog.log("Online like=\(liked) id=\(track.externalID)")
+    }
+
+    /// Creates an empty playlist on the account and returns it.
+    @discardableResult
+    func createPlaylist(named rawName: String) async throws -> NeteasePlaylist {
+        guard let netease else { throw OnlineMusicError.notConfigured }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw OnlineMusicError.emptyPlaylistName }
+        let id = try await netease.createPlaylist(name: String(name.prefix(40)))
+        // The card grid is the only confirmation the user gets, so the shelf is
+        // reloaded before the new playlist is reported back.
+        await loadHome(force: true)
+        if let created = myPlaylists.first(where: { $0.id == id }) {
+            return created
+        }
+        return NeteasePlaylist(
+            id: id,
+            name: name,
+            coverURL: nil,
+            trackCount: 0,
+            creatorID: account?.userID ?? 0,
+            isOwned: true
+        )
+    }
+
     // MARK: - 自检
 
     /// Walks the four calls the feature depends on and reports what each one
@@ -537,13 +582,24 @@ final class OnlineMusicService {
     /// id), so an online song has to own its cover bytes — an `https` URL alone
     /// would not survive the existing artwork pipeline.
     func artworkData(for track: OnlineTrack) async -> Data? {
-        if let cached = artworkCache[track.id] { return cached }
         guard let url = track.artworkURL else { return nil }
+        return await artworkData(forURL: url)
+    }
+
+    /// Downloads a cover by URL.
+    ///
+    /// The player needs this: a song in an online queue is a `Song` row, not an
+    /// `OnlineTrack`, so the only handle it has on the picture is the address
+    /// stored on the row. Without this the queue showed one cover — the song
+    /// that was tapped — and a blank square for every other track.
+    func artworkData(forURL url: URL) async -> Data? {
+        let key = url.absoluteString
+        if let cached = artworkCache[key] { return cached }
         guard let data = try? await http.data(for: url), !data.isEmpty else { return nil }
         // A redirect to an error page would otherwise be stored as the cover.
         guard data.count <= 4 * 1024 * 1024 else { return nil }
         guard UIImage(data: data) != nil else { return nil }
-        artworkCache[track.id] = data
+        artworkCache[key] = data
         return data
     }
 }
