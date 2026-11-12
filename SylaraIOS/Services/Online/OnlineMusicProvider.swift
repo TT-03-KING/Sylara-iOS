@@ -80,25 +80,26 @@ final class OnlineHTTPClient: @unchecked Sendable {
     }
 
     private func send(_ request: URLRequest) async throws -> Data {
-        let data: Data
-        let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw OnlineMusicError.malformedResponse
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw OnlineMusicError.badResponse(http.statusCode)
+            }
+            return data
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
+        } catch let error as OnlineMusicError {
+            // A status code is a real answer, not a transport failure: it must
+            // reach the caller as itself.
+            throw error
         } catch {
             throw OnlineMusicError.serviceUnavailable
         }
-
-        guard let http = response as? HTTPURLResponse else {
-            throw OnlineMusicError.malformedResponse
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw OnlineMusicError.badResponse(http.statusCode)
-        }
-        return data
     }
 
     func decode<T: Decodable>(
@@ -139,8 +140,10 @@ final class OnlineHTTPClient: @unchecked Sendable {
         let recorder = RedirectRecorder()
         var response: URLResponse?
         do {
-            (_, let rawResponse) = try await session.data(for: request, delegate: recorder)
-            response = rawResponse
+            // Destructured into a temporary, not into the `var` above: a tuple
+            // pattern cannot carry `let` on the left of an assignment.
+            let outcome = try await session.data(for: request, delegate: recorder)
+            response = outcome.1
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {

@@ -294,9 +294,11 @@ extension NeteaseMusicProvider {
     /// Handling both here keeps every caller from having to know which shape it
     /// got.
     func playlistTracks(playlistID: String) async throws -> [OnlineTrack] {
-        let data = try await weapiData(
-            "v6/playlist/detail",
-            body: ["id": playlistID, "n": 1000, "s": 8]
+        // eapi, not weapi: this is the one route the reference library calls with
+        // its default option, and the default is eapi (`encrypt: true`).
+        let data = try await eapiData(
+            "/api/v6/playlist/detail",
+            body: ["id": playlistID, "n": 100000, "s": 8]
         )
         let response = try decode(PlaylistDetailResponse.self, from: data)
         guard let detail = response.playlist else { return [] }
@@ -332,7 +334,9 @@ extension NeteaseMusicProvider {
             body: [
                 "ids": "[\(track.externalID)]",
                 "level": "exhigh",
-                "encodeType": "aac"
+                // The reference sends `flac` here regardless of level; the level
+                // is what actually selects the bitrate.
+                "encodeType": "flac"
             ]
         )
         let response = try decode(StreamResponse.self, from: data)
@@ -352,9 +356,82 @@ extension NeteaseMusicProvider {
         return (response.songs ?? []).compactMap(track(from:))
     }
 
+    /// A per-install device id, mirroring what the official client sends.
+    ///
+    /// Stable across launches on purpose: the platform treats a changing
+    /// `deviceId` as a new device, and the value also rides along in the signed
+    /// payload. Computed rather than stored because extensions cannot hold stored
+    /// properties.
+    private static var deviceID: String {
+        let key = "sylara.ios.online.deviceID"
+        if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty {
+            return saved
+        }
+        let value = String(
+            UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(16)
+        )
+        UserDefaults.standard.set(value, forKey: key)
+        return value
+    }
+
     private var csrfToken: String {
         guard let range = cookie.range(of: "__csrf=") else { return "" }
         return String(cookie[range.upperBound...].prefix { $0 != ";" })
+    }
+
+    private func eapiData(_ uri: String, body: [String: Any]) async throws -> Data {
+        // The same header block goes into the signed payload and into the Cookie
+        // header; the platform cross-checks them, so it is built once.
+        let header: [String: String] = [
+            "osver": "17.0",
+            "deviceId": Self.deviceID,
+            "os": "ios",
+            "appver": "8.10.90",
+            "versioncode": "140",
+            "mobilename": "",
+            "buildver": String(Int(Date().timeIntervalSince1970)),
+            "resolution": "1920x1080",
+            "__csrf": csrfToken,
+            "channel": "netease",
+            "requestId": "\(Int(Date().timeIntervalSince1970 * 1000))_"
+                + String(format: "%04d", Int.random(in: 0..<1000))
+        ]
+
+        var object = body
+        object["header"] = header
+        guard let params = NeteaseCrypto.eapi(uri: uri, object: object) else {
+            throw OnlineMusicError.encryptionRejected
+        }
+        // The signature covers the `/api/...` path; the request itself goes to
+        // `/eapi/...` on the interface host.
+        guard let pathRange = uri.range(of: "/api/") else {
+            throw OnlineMusicError.notConfigured
+        }
+        let path = String(uri[pathRange.upperBound...])
+        guard let url = URL(string: "https://interface.music.163.com/eapi/\(path)") else {
+            throw OnlineMusicError.notConfigured
+        }
+
+        var cookieHeader = header
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: "; ")
+        if !cookie.isEmpty {
+            // The synthesized header carries no `MUSIC_U` of its own; the session
+            // cookie is what actually authenticates the call.
+            cookieHeader += "; " + cookie
+        }
+
+        let data = try await http.post(
+            form: ["params": params],
+            to: url,
+            headers: [
+                "Cookie": cookieHeader,
+                "User-Agent": "NeteaseMusic/8.10.90.2401291540 (iPhone; iOS 17.0; Scale/3.00)"
+            ]
+        )
+        try checkCode(in: data, path: uri)
+        return data
     }
 
     private func weapiData(_ path: String, body: [String: Any]) async throws -> Data {
