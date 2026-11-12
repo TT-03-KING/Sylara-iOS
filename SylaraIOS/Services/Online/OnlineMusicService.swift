@@ -192,10 +192,10 @@ final class OnlineMusicService {
         isSearching = false
         isLoadingMore = false
         errorMessage = nil
-        // Signing in or out changes what the account routes will answer, so the
-        // cached home is dropped here rather than being shown under a different
-        // session.
-        clearHome()
+        // Home is deliberately *not* cleared here: `clear()` also runs when the
+        // search field is emptied, and wiping the home state then made every
+        // return to the home screen refetch four endpoints. Sign-in and sign-out
+        // call `clearHome()` explicitly, which is when it actually matters.
     }
 
     // MARK: - 播放

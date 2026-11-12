@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// Collection and settings backup, logs, the system-library sync, and reset.
@@ -11,6 +12,7 @@ struct DataBackupView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
     @Environment(LyricsService.self) private var lyricsService
+    @Environment(OnlineMusicService.self) private var online
 
     @State private var transferDocument: TransferDocument?
     @State private var showsExporter = false
@@ -43,7 +45,7 @@ struct DataBackupView: View {
                     .font(Ty.caption)
             }
 
-            Section("设置备份") {
+            Section {
                 Button {
                     exportSettings()
                 } label: {
@@ -55,6 +57,16 @@ struct DataBackupView: View {
                 } label: {
                     Label("导入设置", systemImage: "square.and.arrow.down")
                 }
+            } header: {
+                Text("设置备份")
+            } footer: {
+                Text(
+                    online.session.isLoggedIn
+                        ? "包含外观、播放、歌词、在线音源和网易云登录状态。"
+                            + "登录状态等同于账号凭证，请不要把这份文件发给别人。"
+                        : "包含外观、播放、歌词和在线音源设置。"
+                )
+                .font(Ty.caption)
             }
 
             Section("诊断") {
@@ -162,7 +174,12 @@ struct DataBackupView: View {
 
     private func exportSettings() {
         do {
-            transferDocument = TransferDocument(data: try library.exportSettings(settings))
+            transferDocument = TransferDocument(
+                data: try library.exportSettings(
+                    settings,
+                    onlineCookie: online.session.cookie
+                )
+            )
             exportFilename = "Sylara-Settings"
             exportContentType = .json
             showsExporter = true
@@ -205,7 +222,18 @@ struct DataBackupView: View {
         }
 
         do {
-            library.importSettings(from: try Data(contentsOf: url), settings: settings)
+            library.importSettings(from: try Data(contentsOf: url), settings: settings) { cookie in
+                online.session.adopt(cookie: cookie)
+                // Results cached under the previous account are dropped so the
+                // first screen after an import is already the new one.
+                online.clear()
+                // The settings screen stays on screen after an import, so the
+                // home would otherwise keep the state it had before the cookie
+                // was replaced.
+                Task { @MainActor in
+                    await online.loadHome(force: true)
+                }
+            }
             player.playbackMode = settings.defaultPlaybackMode
         } catch {
             transferError = error.localizedDescription
@@ -326,14 +354,13 @@ struct AboutView: View {
         Form {
             Section {
                 HStack(spacing: Sp.l) {
-                    Image(systemName: "music.note")
-                        .font(.system(size: 34, weight: .semibold))
+                    appLogo
                         .frame(width: 64, height: 64)
-                        .background(
+                        .clipShape(RoundedRectangle(cornerRadius: Rd.card, style: .continuous))
+                        .overlay(
                             RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
-                                .fill(Color.accentColor.opacity(0.14))
+                                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
                         )
-                        .foregroundStyle(Color.accentColor)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Sylara")
                             .font(.title3.weight(.bold))
@@ -345,10 +372,31 @@ struct AboutView: View {
                 .padding(.vertical, Sp.xs)
             }
 
-            Section("说明") {
-                Text("本地音乐库、歌词、收藏与歌单。所有歌曲与歌词文件都保存在设备上，不会上传。")
-                    .font(Ty.caption)
-                    .foregroundStyle(.secondary)
+            Section("本地") {
+                bullet("导入本地音频、同步系统媒体库，自动读取封面与内嵌歌词")
+                bullet("逐字歌词、翻译对照、卡拉 OK 高亮，可手动微调偏移")
+                bullet("五种播放方式：顺序、真随机、固定随机、列表循环、单曲循环")
+                bullet("收藏与自定义歌单，可整体导入导出")
+            }
+
+            Section("在线") {
+                bullet("在线搜索与流式播放，不占用设备存储")
+                bullet("登录后可看每日推荐、我的歌单与最近播放，音质最高 320K")
+                bullet("在线歌单可增删歌曲，歌词自动缓存到本地")
+            }
+
+            Section("作者") {
+                SettingsRow(title: "作者", text: "TT")
+                if let mail = URL(string: "mailto:1804211671@qq.com") {
+                    Link(destination: mail) {
+                        SettingsRow(title: "联系邮箱", text: "1804211671@qq.com")
+                    }
+                }
+                if let gitHub = URL(string: "https://github.com/TT-03-KING") {
+                    Link(destination: gitHub) {
+                        SettingsLinkRow(title: "GitHub", summary: "github.com/TT-03-KING")
+                    }
+                }
             }
 
             Section("环境") {
@@ -358,5 +406,47 @@ struct AboutView: View {
         }
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func bullet(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Sp.s) {
+            Text("·")
+            Text(text)
+        }
+        .font(Ty.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    /// The app's own icon.
+    ///
+    /// Resolved through `CFBundleIcons` rather than `UIImage(named: "AppIcon")`:
+    /// the named lookup is undocumented for icon sets and returns nil on some
+    /// builds, while the bundle's icon files are always there.
+    private var appLogo: some View {
+        Group {
+            if let icon = Self.appIcon {
+                Image(uiImage: icon)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    Color.accentColor.opacity(0.14)
+                    Image(systemName: "music.note")
+                        .font(.system(size: 30, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+        }
+    }
+
+    private static var appIcon: UIImage? {
+        if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+           let files = primary["CFBundleIconFiles"] as? [String],
+           let name = files.last,
+           let image = UIImage(named: name) {
+            return image
+        }
+        return UIImage(named: "AppIcon")
     }
 }

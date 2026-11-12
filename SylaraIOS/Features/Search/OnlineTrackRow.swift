@@ -120,11 +120,17 @@ struct RemoteImage: View {
 /// of them silently queueing only the rows it just created.
 @MainActor
 enum OnlinePlayback {
+    /// One preparation at a time; see `play`. MainActor-isolated, so a plain
+    /// static needs no lock.
+    private static var isPreparing = false
+
     static func resolve(
         _ tracks: [OnlineTrack],
         service: OnlineMusicService,
         library: LibraryStore,
-        existing: [Song]
+        existing: [Song],
+        fetchArtwork: Bool = true,
+        announce: Bool = false
     ) async -> [Song] {
         guard !tracks.isEmpty else { return [] }
         let wanted = Set(tracks.map(\.externalID))
@@ -137,8 +143,11 @@ enum OnlinePlayback {
 
         let missing = tracks.filter { byExternalID[$0.externalID] == nil }
         if !missing.isEmpty {
-            let added = await library.addOnlineSongs(missing) { track in
-                await service.artworkData(for: track)
+            let added = await library.addOnlineSongs(missing, announce: announce) { track in
+                // Queueing a long playlist must not fire one image download per
+                // track before the first note plays; the caller decides.
+                guard fetchArtwork else { return nil }
+                return await service.artworkData(for: track)
             }
             for song in added {
                 if let externalID = song.externalID {
@@ -149,19 +158,65 @@ enum OnlinePlayback {
 
         // Rows that already existed but were stored without a cover — everything
         // added before the search route's covers were being filled in — get one
-        // here. Cheap to skip: the guard is a nil check, and the service caches
-        // each downloaded cover for the session.
-        for track in tracks {
-            guard track.artworkURL != nil,
-                  let song = byExternalID[track.externalID],
-                  song.artworkData == nil else { continue }
-            if let data = await service.artworkData(for: track) {
-                library.storeArtwork(data, for: song)
+        // here. Skipped entirely when the caller is queueing rather than
+        // browsing.
+        if fetchArtwork {
+            for track in tracks {
+                guard track.artworkURL != nil,
+                      let song = byExternalID[track.externalID],
+                      song.artworkData == nil else { continue }
+                if let data = await service.artworkData(for: track) {
+                    library.storeArtwork(data, for: song)
+                }
             }
         }
 
         // Provider order, not insertion order: the queue a user gets from a
         // playlist must be in the playlist's order.
         return tracks.compactMap { byExternalID[$0.externalID] }
+    }
+
+    /// Starts one track with the whole list as the queue.
+    ///
+    /// Tapping a row used to play exactly that row, so the queue held one song
+    /// and "next" did nothing. Everything visible in the list belongs in the
+    /// queue, in the order it is shown.
+    static func play(
+        _ track: OnlineTrack,
+        from tracks: [OnlineTrack],
+        title: String,
+        service: OnlineMusicService,
+        library: LibraryStore,
+        player: AudioPlayerService,
+        existing: [Song]
+    ) async {
+        // Two rapid taps used to run two preparations at once; both saw the
+        // same "not in the library yet" snapshot and inserted the same song
+        // twice, because SwiftData's unique constraint is on the row id, not on
+        // the provider id.
+        guard !isPreparing else { return }
+        isPreparing = true
+        defer { isPreparing = false }
+
+        let queueTracks = tracks.contains(where: { $0.externalID == track.externalID })
+            ? tracks
+            : [track]
+        let queue = await resolve(
+            queueTracks,
+            service: service,
+            library: library,
+            existing: existing,
+            fetchArtwork: false
+        )
+        guard let index = queue.firstIndex(where: { $0.externalID == track.externalID }) else {
+            return
+        }
+        // Only the song that actually starts needs its cover immediately; the
+        // rest pick theirs up as they begin playing.
+        if queue[index].artworkData == nil,
+           let data = await service.artworkData(for: track) {
+            library.storeArtwork(data, for: queue[index])
+        }
+        player.play(song: queue[index], in: queue, title: title)
     }
 }

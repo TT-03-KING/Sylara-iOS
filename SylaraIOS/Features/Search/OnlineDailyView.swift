@@ -84,14 +84,15 @@ struct OnlineDailyView: View {
 
     private func play(_ track: OnlineTrack) {
         Task { @MainActor in
-            let resolved = await OnlinePlayback.resolve(
-                [track],
+            await OnlinePlayback.play(
+                track,
+                from: tracks,
+                title: "每日推荐",
                 service: online,
                 library: library,
+                player: player,
                 existing: songs
             )
-            guard let song = resolved.first else { return }
-            player.play(song: song, in: [song], title: "每日推荐")
         }
     }
 
@@ -105,7 +106,8 @@ struct OnlineDailyView: View {
                 snapshot,
                 service: online,
                 library: library,
-                existing: songs
+                existing: songs,
+                announce: !thenPlay
             )
             guard thenPlay, !resolved.isEmpty else { return }
             player.playAll(in: resolved, title: "每日推荐")

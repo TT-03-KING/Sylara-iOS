@@ -26,6 +26,9 @@ struct OnlineLoginSheet: View {
                 // screen underneath will not reappear.
                 online.clear()
                 Task { @MainActor in
+                    // The previous account's shelves must not be on screen for
+                    // the moment the new session takes to load.
+                    online.clearHome()
                     await online.loadHome(force: true)
                 }
                 dismiss()

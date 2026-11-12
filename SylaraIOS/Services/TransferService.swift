@@ -57,6 +57,13 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var lockScreenFullScreenEffect: Bool?
     var onlineSearchEnabled: Bool?
     var onlineAPIBaseURL: String?
+    /// The signed-in session cookie, so a restored backup is signed in too.
+    ///
+    /// This is a bearer credential: the exported file can act as the account
+    /// until the cookie expires. It travels in the settings file because the
+    /// user explicitly asked for account information to be included, and the
+    /// export screen warns about it.
+    var onlineSessionCookie: String?
 
     init(
         appearance: String,
@@ -81,7 +88,8 @@ struct AppSettingsSnapshot: Codable, Equatable {
         animatedArtworkEnabled: Bool?,
         lockScreenFullScreenEffect: Bool?,
         onlineSearchEnabled: Bool? = nil,
-        onlineAPIBaseURL: String? = nil
+        onlineAPIBaseURL: String? = nil,
+        onlineSessionCookie: String? = nil
     ) {
         self.appearance = appearance
         self.launchAnimationDuration = launchAnimationDuration
@@ -106,6 +114,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         self.lockScreenFullScreenEffect = lockScreenFullScreenEffect
         self.onlineSearchEnabled = onlineSearchEnabled
         self.onlineAPIBaseURL = onlineAPIBaseURL
+        self.onlineSessionCookie = onlineSessionCookie
     }
 
     init(from decoder: Decoder) throws {
@@ -133,6 +142,10 @@ struct AppSettingsSnapshot: Codable, Equatable {
         lockScreenFullScreenEffect = try container.decodeIfPresent(Bool.self, forKey: .lockScreenFullScreenEffect)
         onlineSearchEnabled = try container.decodeIfPresent(Bool.self, forKey: .onlineSearchEnabled)
         onlineAPIBaseURL = try container.decodeIfPresent(String.self, forKey: .onlineAPIBaseURL)
+        onlineSessionCookie = try container.decodeIfPresent(
+            String.self,
+            forKey: .onlineSessionCookie
+        )
     }
 }
 

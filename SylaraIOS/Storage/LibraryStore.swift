@@ -743,6 +743,7 @@ final class LibraryStore {
     @discardableResult
     func addOnlineSongs(
         _ tracks: [OnlineTrack],
+        announce: Bool = true,
         artwork: (OnlineTrack) async -> Data?
     ) async -> [Song] {
         guard !tracks.isEmpty else { return [] }
@@ -803,11 +804,16 @@ final class LibraryStore {
             if !added.isEmpty {
                 sortRevision += 1
             }
-            notify(
-                added.isEmpty
-                    ? (skipped > 0 ? "这些歌曲已经在资料库中" : "没有添加任何歌曲")
-                    : "已加入 \(added.count) 首在线歌曲"
-            )
+            // Playback adds these rows silently: a toast on every tap reads as a
+            // confirmation the user did not ask for, and they are not adding
+            // anything — they are playing it.
+            if announce {
+                notify(
+                    added.isEmpty
+                        ? (skipped > 0 ? "这些歌曲已经在资料库中" : "没有添加任何歌曲")
+                        : "已加入 \(added.count) 首在线歌曲"
+                )
+            }
             AppLog.log("Online songs added: \(added.count), skipped=\(skipped)")
             return added
         } catch {
@@ -1493,20 +1499,37 @@ final class LibraryStore {
         return importedPlaylistCount
     }
 
-    func exportSettings(_ settings: AppSettings) throws -> Data {
+    /// `onlineCookie` is passed in rather than read here: the store has no
+    /// business knowing about the online session, and the export screen is
+    /// where the user is told the file will carry their login.
+    func exportSettings(_ settings: AppSettings, onlineCookie: String? = nil) throws -> Data {
+        var snapshot = settings.snapshot()
+        let trimmed = onlineCookie?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        snapshot.onlineSessionCookie = trimmed.isEmpty ? nil : trimmed
         let envelope = SettingsTransferEnvelope(
             formatVersion: 1,
             exportedAt: Date(),
-            settings: settings.snapshot()
+            settings: snapshot
         )
         return try TransferService.encode(envelope)
     }
 
-    func importSettings(from data: Data, settings: AppSettings) {
+    func importSettings(
+        from data: Data,
+        settings: AppSettings,
+        onOnlineCookie: ((String) -> Void)? = nil
+    ) {
         do {
             let envelope = try TransferService.decode(SettingsTransferEnvelope.self, from: data)
             settings.apply(envelope.settings)
-            notify("设置已导入")
+            // Restoring a session is worth its own confirmation: whether the
+            // file carried one changes what the user just got back.
+            if let cookie = envelope.settings.onlineSessionCookie, !cookie.isEmpty {
+                onOnlineCookie?(cookie)
+                notify("设置与账号已导入")
+            } else {
+                notify("设置已导入")
+            }
         } catch {
             present(error, title: "导入设置失败")
         }

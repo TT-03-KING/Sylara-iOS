@@ -305,6 +305,7 @@ struct SettingsView: View {
                                 // produced them; keeping them after a logout
                                 // would show rows the new session cannot play.
                                 online.clear()
+                                online.clearHome()
                             }
                         } else {
                             showsOnlineLogin = true

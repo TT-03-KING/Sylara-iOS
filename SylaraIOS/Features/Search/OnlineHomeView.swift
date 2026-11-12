@@ -1,4 +1,3 @@
-import SwiftData
 import SwiftUI
 
 /// The 在线 tab when nothing is being searched for.
@@ -7,9 +6,6 @@ import SwiftUI
 /// screen is a browse surface, and the individual tracks live one level down.
 struct OnlineHomeView: View {
     @Environment(OnlineMusicService.self) private var online
-    @Environment(LibraryStore.self) private var library
-    @Environment(AudioPlayerService.self) private var player
-    @Query private var songs: [Song]
 
     @State private var showsLogin = false
 
@@ -38,16 +34,12 @@ struct OnlineHomeView: View {
                         .padding(.horizontal, Sp.gutter)
                 }
 
-                if !online.recentTracks.isEmpty {
-                    recentSection
-                }
-
-                if online.session.isLoggedIn, !online.myPlaylists.isEmpty || !online.dailyTracks.isEmpty {
-                    myPlaylistsSection
-                }
-
-                if !online.recommendedPlaylists.isEmpty {
+                if !online.recommendedPlaylists.isEmpty || !online.dailyTracks.isEmpty {
                     recommendedSection
+                }
+
+                if !online.myPlaylists.isEmpty || !online.recentTracks.isEmpty {
+                    myPlaylistsSection
                 }
             }
             .padding(.top, Sp.m)
@@ -63,23 +55,30 @@ struct OnlineHomeView: View {
 
     // MARK: - 问候语
 
-    /// Headline plus a second line that varies by day.
+    /// Headline and its tail on one row.
     ///
-    /// The pair is read as one sentence ("早上好" + "今天也要听点喜欢的"), which is
-    /// why the night and noon buckets supply their own fixed tail instead of a
-    /// daily phrase — both are short enough to be the whole greeting.
+    /// They used to stack, which pushed the greeting to two lines and made the
+    /// top of the page feel off-centre. The head is the fixed part ("中午好"),
+    /// the tail is either a daily phrase or the fixed ending of that bucket.
     private var greeting: some View {
         let copy = Self.greeting(for: Date())
 
         return VStack(spacing: Sp.xs) {
-            Text(copy.headline)
-                .font(.largeTitle.weight(.bold))
-                .foregroundStyle(.primary)
-            if let subtitle = copy.subtitle {
-                Text(subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: Sp.s) {
+                Text(copy.headline)
+                    .font(.largeTitle.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .layoutPriority(1)
+                if let tail = copy.subtitle {
+                    Text(tail)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
             }
+            .frame(maxWidth: .infinity)
+
             if online.session.isLoggedIn {
                 HStack(spacing: Sp.xs) {
                     Text(online.account?.displayName ?? "网易云用户")
@@ -89,10 +88,8 @@ struct OnlineHomeView: View {
                         VipBadge(level: level)
                     }
                 }
-                .padding(.top, Sp.xxs)
             }
         }
-        .frame(maxWidth: .infinity)
         .multilineTextAlignment(.center)
         .padding(.horizontal, Sp.gutter)
     }
@@ -158,35 +155,11 @@ struct OnlineHomeView: View {
         .padding(.horizontal, Sp.gutter)
     }
 
-    // MARK: - 最近播放
+    // MARK: - 推荐歌单（每日推荐排在第一个）
 
-    private var recentSection: some View {
+    private var recommendedSection: some View {
         VStack(alignment: .leading, spacing: Sp.m) {
-            sectionHeader("最近播放", detail: nil)
-            LazyVGrid(columns: columns, spacing: Sp.l) {
-                ForEach(online.recentTracks.prefix(9)) { track in
-                    Button {
-                        playRecent(track)
-                    } label: {
-                        OnlineGridCard(
-                            artworkURL: track.artworkURL,
-                            title: track.title,
-                            subtitle: track.displayArtist,
-                            cornerRadius: Rd.card
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, Sp.gutter)
-        }
-    }
-
-    // MARK: - 我的歌单（含每日推荐）
-
-    private var myPlaylistsSection: some View {
-        VStack(alignment: .leading, spacing: Sp.m) {
-            sectionHeader("我的歌单", detail: "\(online.myPlaylists.count) 个")
+            sectionHeader("推荐歌单", detail: nil)
             LazyVGrid(columns: columns, spacing: Sp.l) {
                 if !online.dailyTracks.isEmpty {
                     NavigationLink {
@@ -194,22 +167,18 @@ struct OnlineHomeView: View {
                     } label: {
                         OnlineGridCard(
                             artworkURL: online.dailyTracks.first?.artworkURL,
-                            title: "每日推荐",
-                            subtitle: "\(online.dailyTracks.count) 首",
-                            cornerRadius: Rd.card
+                            title: "每日推荐"
                         )
                     }
                     .buttonStyle(.plain)
                 }
-                ForEach(online.myPlaylists) { playlist in
+                ForEach(online.recommendedPlaylists) { playlist in
                     NavigationLink {
                         OnlinePlaylistDetailView(playlist: playlist)
                     } label: {
                         OnlineGridCard(
                             artworkURL: playlist.coverURL,
-                            title: playlist.displayName,
-                            subtitle: "\(playlist.trackCount) 首",
-                            cornerRadius: Rd.card
+                            title: playlist.displayName
                         )
                     }
                     .buttonStyle(.plain)
@@ -219,21 +188,30 @@ struct OnlineHomeView: View {
         }
     }
 
-    // MARK: - 推荐歌单
+    // MARK: - 我的歌单（最近播放排在最后一个）
 
-    private var recommendedSection: some View {
+    private var myPlaylistsSection: some View {
         VStack(alignment: .leading, spacing: Sp.m) {
-            sectionHeader("推荐歌单", detail: nil)
+            sectionHeader("我的歌单", detail: "\(online.myPlaylists.count) 个")
             LazyVGrid(columns: columns, spacing: Sp.l) {
-                ForEach(online.recommendedPlaylists) { playlist in
+                ForEach(online.myPlaylists) { playlist in
                     NavigationLink {
                         OnlinePlaylistDetailView(playlist: playlist)
                     } label: {
                         OnlineGridCard(
                             artworkURL: playlist.coverURL,
-                            title: playlist.displayName,
-                            subtitle: "\(playlist.trackCount) 首",
-                            cornerRadius: Rd.card
+                            title: playlist.displayName
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+                if !online.recentTracks.isEmpty {
+                    NavigationLink {
+                        OnlineRecentView()
+                    } label: {
+                        OnlineGridCard(
+                            artworkURL: online.recentTracks.first?.artworkURL,
+                            title: "最近播放"
                         )
                     }
                     .buttonStyle(.plain)
@@ -256,29 +234,15 @@ struct OnlineHomeView: View {
         }
         .padding(.horizontal, Sp.gutter)
     }
-
-    private func playRecent(_ track: OnlineTrack) {
-        Task { @MainActor in
-            let resolved = await OnlinePlayback.resolve(
-                [track],
-                service: online,
-                library: library,
-                existing: songs
-            )
-            guard let song = resolved.first else { return }
-            player.play(song: song, in: [song], title: "最近播放")
-        }
-    }
 }
 
 /// A three-column shelf card: square cover, centred title underneath.
 ///
-/// The title is centred rather than leading-aligned because the card is read as
-/// a label under a picture, not as a list row.
+/// The title is centred because the card is read as a caption under a picture,
+/// not as a list row.
 struct OnlineGridCard: View {
     let artworkURL: URL?
     let title: String
-    var subtitle: String?
     var cornerRadius: CGFloat = Rd.card
 
     var body: some View {
@@ -287,18 +251,14 @@ struct OnlineGridCard: View {
             Text(title)
                 .font(Ty.rowSubtitle)
                 .foregroundStyle(.primary)
-                .lineLimit(2)
+                // Two lines are always reserved. Without that a one-line title
+                // makes its cell shorter than its neighbours, and the grid
+                // centres each cell vertically in its row — which is exactly why
+                // the covers stopped lining up across a row.
+                .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
-            if let subtitle, !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(Ty.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
-            }
         }
-        .multilineTextAlignment(.center)
     }
 }
 
