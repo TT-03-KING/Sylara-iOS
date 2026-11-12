@@ -201,9 +201,10 @@ enum TransferService {
     static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         // Checked before the full decode: a file written by a newer build should
         // say so, not fail with "格式不正确" halfway through a missing field.
-        if let version = try? JSONDecoder().decode(FormatVersionProbe.self, from: data),
-           version.formatVersion > 1 {
-            throw TransferError.unsupportedVersion(version.formatVersion)
+        if let probe = try? JSONDecoder().decode(FormatVersionProbe.self, from: data),
+           let version = probe.formatVersion,
+           version > 1 {
+            throw TransferError.unsupportedVersion(version)
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
