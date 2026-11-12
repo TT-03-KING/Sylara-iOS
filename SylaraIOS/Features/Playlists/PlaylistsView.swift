@@ -163,12 +163,12 @@ struct PlaylistsView: View {
                 // screen edge while the row content is inset by the gutter, which
                 // made it read as a misaligned table rule rather than a divider.
                 .listRowSeparator(.hidden)
-                // Rows keep a solid surface of their own rather than letting the
-                // page background through: playlist names sit on artwork and
-                // need a stable contrast. `systemBackground` is white in light
-                // mode and black in dark mode, which is exactly the pairing the
-                // rest of the app uses.
-                .listRowBackground(Color(uiColor: .systemBackground))
+                // A panel of its own rather than bare page background: playlist
+                // names and the artist line need a stable contrast against
+                // whatever picture is behind. Translucent rather than solid, so
+                // the rows read as part of the page instead of a black hole
+                // punched into it in dark mode.
+                .listRowBackground(PageRowSurface(strength: 1.15))
                 .contextMenu {
                     playlistMenu(playlist)
                 }

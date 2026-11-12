@@ -328,13 +328,29 @@ private struct PageRowModifier: ViewModifier {
     }
 }
 
-/// The row card when a page background is on.
+/// The translucent panel a row sits on when a page background is on.
 ///
-/// A `Rectangle` rather than a colour with alpha: the grouped list already
-/// clips each section to its rounded corners, so the material inherits the shape
-/// while still sampling the picture behind the screen.
-private struct PageRowSurface: View {
+/// A plain colour with alpha rather than `.ultraThinMaterial`, and that is the
+/// whole point. Material is rendered **per row**: each row blurred the strip of
+/// picture behind itself, so two neighbouring strips came out a shade apart and
+/// the seams showed up as horizontal bands across the section — the "分割感"
+/// that survived hiding the separators. A translucent colour mixes linearly
+/// against the same backdrop, so rows sharing a value join into one panel.
+struct PageRowSurface: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// 1 is the standard weight. The playlist list uses a slightly stronger
+    /// panel because its rows carry a cover and a longer text block.
+    var strength: Double = 1
+
     var body: some View {
-        Rectangle().fill(.ultraThinMaterial)
+        Rectangle().fill(
+            colorScheme == .dark
+                // Lighter than the light-mode value on purpose: white text over
+                // a photo stays readable well below half opacity, and a heavier
+                // panel just turns the page into a black slab.
+                ? Color.black.opacity(0.46 * strength)
+                : Color.white.opacity(0.70 * strength)
+        )
     }
 }
