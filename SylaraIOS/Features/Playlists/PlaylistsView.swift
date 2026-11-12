@@ -196,7 +196,7 @@ struct PlaylistsView: View {
                 }
                 .padding(Sp.gutter)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .pageBackdrop()
             .animation(Motion.cell, value: playlists.map(\.id))
         }
     }

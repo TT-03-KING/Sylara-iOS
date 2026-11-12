@@ -120,6 +120,7 @@ struct DataBackupView: View {
                     .font(Ty.caption)
             }
         }
+        .pageSurface()
         .navigationTitle("数据与备份")
         .navigationBarTitleDisplayMode(.inline)
         .fileExporter(
@@ -404,6 +405,7 @@ struct AboutView: View {
                 SettingsRow(title: "锁屏全屏特效", text: "iOS 26 或更高版本")
             }
         }
+        .pageSurface()
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
     }

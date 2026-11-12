@@ -50,6 +50,12 @@ enum SettingKey: String {
     case onlineSearchEnabled = "sylara.ios.onlineSearchEnabled"
     case onlineAPIBaseURL = "sylara.ios.onlineAPIBaseURL"
 
+    // Page background
+    case pageBackgroundStyle = "sylara.ios.pageBackgroundStyle"
+    case pageBackgroundImageName = "sylara.ios.pageBackgroundImageName"
+    case pageBackgroundDim = "sylara.ios.pageBackgroundDim"
+    case pageBackgroundBlur = "sylara.ios.pageBackgroundBlur"
+
     // Navigation
     case selectedTab = "sylara.ios.selectedTab"
 

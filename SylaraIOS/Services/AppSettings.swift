@@ -104,6 +104,36 @@ final class AppSettings {
         didSet { defaults.set(onlineAPIBaseURL, forKey: SettingKey.onlineAPIBaseURL.rawValue) }
     }
 
+    /// What sits behind every page.
+    var pageBackgroundStyle: PageBackgroundStyle {
+        didSet { defaults.set(pageBackgroundStyle.rawValue, forKey: SettingKey.pageBackgroundStyle.rawValue) }
+    }
+
+    /// File name of the chosen background inside `AppDirectories.backgroundsDirectory`.
+    ///
+    /// Only the name is stored, never the image bytes: a photo in `UserDefaults`
+    /// would bloat the settings file it is exported into.
+    var pageBackgroundImageName: String? {
+        didSet {
+            if let name = pageBackgroundImageName {
+                defaults.set(name, forKey: SettingKey.pageBackgroundImageName.rawValue)
+            } else {
+                defaults.removeObject(forKey: SettingKey.pageBackgroundImageName.rawValue)
+            }
+        }
+    }
+
+    /// Black scrim over the background, 0...0.7. Text on top of a photo is
+    /// unreadable without it.
+    var pageBackgroundDim: Double {
+        didSet { defaults.set(pageBackgroundDim, forKey: SettingKey.pageBackgroundDim.rawValue) }
+    }
+
+    /// Blur radius applied to the background, 0...30.
+    var pageBackgroundBlur: Double {
+        didSet { defaults.set(pageBackgroundBlur, forKey: SettingKey.pageBackgroundBlur.rawValue) }
+    }
+
     /// True when the device can render the full-screen lock screen effect.
     var supportsLockScreenFullScreenEffect: Bool {
         if #available(iOS 26.0, *) { return true }
@@ -149,6 +179,12 @@ final class AppSettings {
         lockScreenFullScreenEffect = defaults.object(forKey: SettingKey.lockScreenFullScreenEffect.rawValue) as? Bool ?? true
         onlineSearchEnabled = defaults.object(forKey: SettingKey.onlineSearchEnabled.rawValue) as? Bool ?? false
         onlineAPIBaseURL = defaults.string(forKey: SettingKey.onlineAPIBaseURL.rawValue) ?? "https://music.163.com"
+        pageBackgroundStyle = PageBackgroundStyle(
+            rawValue: defaults.string(forKey: SettingKey.pageBackgroundStyle.rawValue) ?? ""
+        ) ?? .system
+        pageBackgroundImageName = defaults.string(forKey: SettingKey.pageBackgroundImageName.rawValue)
+        pageBackgroundDim = defaults.object(forKey: SettingKey.pageBackgroundDim.rawValue) as? Double ?? 0.35
+        pageBackgroundBlur = defaults.object(forKey: SettingKey.pageBackgroundBlur.rawValue) as? Double ?? 12
     }
 
     func snapshot() -> AppSettingsSnapshot {
@@ -175,7 +211,11 @@ final class AppSettings {
             animatedArtworkEnabled: animatedArtworkEnabled,
             lockScreenFullScreenEffect: lockScreenFullScreenEffect,
             onlineSearchEnabled: onlineSearchEnabled,
-            onlineAPIBaseURL: onlineAPIBaseURL
+            onlineAPIBaseURL: onlineAPIBaseURL,
+            pageBackgroundStyle: pageBackgroundStyle.rawValue,
+            pageBackgroundImageName: pageBackgroundImageName,
+            pageBackgroundDim: pageBackgroundDim,
+            pageBackgroundBlur: pageBackgroundBlur
         )
     }
 
@@ -208,6 +248,14 @@ final class AppSettings {
            !baseURL.isEmpty {
             onlineAPIBaseURL = baseURL
         }
+        pageBackgroundStyle = snapshot.pageBackgroundStyle
+            .flatMap(PageBackgroundStyle.init(rawValue:)) ?? pageBackgroundStyle
+        // The image file itself is not in the settings file, so an imported name
+        // from another device simply will not resolve — the layer falls back to
+        // the plain background in that case.
+        pageBackgroundImageName = snapshot.pageBackgroundImageName ?? pageBackgroundImageName
+        pageBackgroundDim = min(0.7, max(0, snapshot.pageBackgroundDim ?? pageBackgroundDim))
+        pageBackgroundBlur = min(30, max(0, snapshot.pageBackgroundBlur ?? pageBackgroundBlur))
     }
 
     /// Restores every setting to the value a fresh install would read. The
@@ -241,7 +289,11 @@ final class AppSettings {
         animatedArtworkEnabled: true,
         lockScreenFullScreenEffect: true,
         onlineSearchEnabled: false,
-        onlineAPIBaseURL: "https://music.163.com"
+        onlineAPIBaseURL: "https://music.163.com",
+        pageBackgroundStyle: PageBackgroundStyle.system.rawValue,
+        pageBackgroundImageName: nil,
+        pageBackgroundDim: 0.35,
+        pageBackgroundBlur: 12
     )
 
     func setPlayerTextColor(_ color: Color) {
@@ -286,6 +338,27 @@ final class AppSettings {
             Int(round(green * 255)),
             Int(round(blue * 255))
         )
+    }
+}
+
+/// What fills the area behind every page.
+///
+/// `system` is the plain window background — the app looked like this before
+/// backgrounds existed, and it stays the default so nothing changes for anyone
+/// who does not go looking for the setting.
+enum PageBackgroundStyle: String, Codable, CaseIterable, Identifiable {
+    case system
+    case image
+    case artwork
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .image: return "自定义图片"
+        case .artwork: return "跟随封面"
+        }
     }
 }
 

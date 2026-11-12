@@ -37,11 +37,7 @@ struct SettingsView: View {
             onlineSection
             otherSection
         }
-        .scrollContentBackground(.hidden)
-        // A material background behind a scrolling `Form` re-samples its blur on
-        // every frame; the grouped background is static and matches the system
-        // settings look.
-        .background(Color(uiColor: .systemGroupedBackground))
+        .pageSurface()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -193,6 +189,15 @@ struct SettingsView: View {
                             player.refreshNowPlaying()
                         }
                 }
+            }
+
+            NavigationLink {
+                PageBackgroundSettingsView()
+            } label: {
+                SettingsLinkRow(
+                    title: "页面背景",
+                    summary: settings.pageBackgroundStyle.title
+                )
             }
         }
     }

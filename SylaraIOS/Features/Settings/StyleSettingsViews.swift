@@ -48,6 +48,7 @@ struct LyricsStyleView: View {
                 LyricStylePreview()
             }
         }
+        .pageSurface()
         .navigationTitle("歌词样式")
         .navigationBarTitleDisplayMode(.inline)
     }

@@ -11,6 +11,9 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
+            // Behind everything, including the tab bar's material.
+            PageBackgroundLayer()
+
             TabView(selection: $selectedTab) {
                 NavigationStack {
                     LibraryView()

@@ -64,6 +64,10 @@ struct AppSettingsSnapshot: Codable, Equatable {
     /// user explicitly asked for account information to be included, and the
     /// export screen warns about it.
     var onlineSessionCookie: String?
+    var pageBackgroundStyle: String?
+    var pageBackgroundImageName: String?
+    var pageBackgroundDim: Double?
+    var pageBackgroundBlur: Double?
 
     init(
         appearance: String,
@@ -89,7 +93,11 @@ struct AppSettingsSnapshot: Codable, Equatable {
         lockScreenFullScreenEffect: Bool?,
         onlineSearchEnabled: Bool? = nil,
         onlineAPIBaseURL: String? = nil,
-        onlineSessionCookie: String? = nil
+        onlineSessionCookie: String? = nil,
+        pageBackgroundStyle: String? = nil,
+        pageBackgroundImageName: String? = nil,
+        pageBackgroundDim: Double? = nil,
+        pageBackgroundBlur: Double? = nil
     ) {
         self.appearance = appearance
         self.launchAnimationDuration = launchAnimationDuration
@@ -115,6 +123,10 @@ struct AppSettingsSnapshot: Codable, Equatable {
         self.onlineSearchEnabled = onlineSearchEnabled
         self.onlineAPIBaseURL = onlineAPIBaseURL
         self.onlineSessionCookie = onlineSessionCookie
+        self.pageBackgroundStyle = pageBackgroundStyle
+        self.pageBackgroundImageName = pageBackgroundImageName
+        self.pageBackgroundDim = pageBackgroundDim
+        self.pageBackgroundBlur = pageBackgroundBlur
     }
 
     init(from decoder: Decoder) throws {
@@ -145,6 +157,22 @@ struct AppSettingsSnapshot: Codable, Equatable {
         onlineSessionCookie = try container.decodeIfPresent(
             String.self,
             forKey: .onlineSessionCookie
+        )
+        pageBackgroundStyle = try container.decodeIfPresent(
+            String.self,
+            forKey: .pageBackgroundStyle
+        )
+        pageBackgroundImageName = try container.decodeIfPresent(
+            String.self,
+            forKey: .pageBackgroundImageName
+        )
+        pageBackgroundDim = try container.decodeIfPresent(
+            Double.self,
+            forKey: .pageBackgroundDim
+        )
+        pageBackgroundBlur = try container.decodeIfPresent(
+            Double.self,
+            forKey: .pageBackgroundBlur
         )
     }
 }

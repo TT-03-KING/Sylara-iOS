@@ -22,6 +22,15 @@ enum AppDirectories {
         applicationSupport.appendingPathComponent("AnimatedArtwork", isDirectory: true)
     }
 
+    /// User-chosen page background images.
+    ///
+    /// One file at a time (the currently selected one), stored here rather than
+    /// in `UserDefaults`: a photo is hundreds of kilobytes and would bloat the
+    /// settings file it was base64-encoded into.
+    static var backgroundsDirectory: URL {
+        applicationSupport.appendingPathComponent("Backgrounds", isDirectory: true)
+    }
+
     static var logFileURL: URL {
         logsDirectory.appendingPathComponent("Sylara.log")
     }
@@ -32,7 +41,8 @@ enum AppDirectories {
             musicDirectory,
             lyricsDirectory,
             logsDirectory,
-            animatedArtworkDirectory
+            animatedArtworkDirectory,
+            backgroundsDirectory
         ] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }

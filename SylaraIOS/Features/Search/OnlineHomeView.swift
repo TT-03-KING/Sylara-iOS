@@ -62,22 +62,18 @@ struct OnlineHomeView: View {
     /// the tail is either a daily phrase or the fixed ending of that bucket.
     private var greeting: some View {
         let copy = Self.greeting(for: Date())
+        // One Text, not two: two `Text` views needed two fonts, and the halves
+        // read as one sentence at different sizes. Concatenating the string and
+        // shrinking to fit keeps them identical in size on one line.
+        let sentence = copy.headline + (copy.subtitle.map { " " + $0 } ?? "")
 
         return VStack(spacing: Sp.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: Sp.s) {
-                Text(copy.headline)
-                    .font(.largeTitle.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .layoutPriority(1)
-                if let tail = copy.subtitle {
-                    Text(tail)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                }
-            }
-            .frame(maxWidth: .infinity)
+            Text(sentence)
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
+                .frame(maxWidth: .infinity)
 
             if online.session.isLoggedIn {
                 HStack(spacing: Sp.xs) {
