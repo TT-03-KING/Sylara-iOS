@@ -288,23 +288,30 @@ struct SettingsView: View {
             SettingsRow(
                 title: "账号",
                 detail: online.session.isLoggedIn
-                    ? "已登录，可播放账号权益内的歌曲"
+                    ? (online.account?.displayName ?? "已登录")
                     : "未登录，部分歌曲无法播放"
             ) {
-                Button(online.session.isLoggedIn ? "退出" : "登录") {
-                    if online.session.isLoggedIn {
-                        Task { @MainActor in
-                            await online.session.signOut()
-                            // Cached results belong to the account that produced
-                            // them; keeping them after a logout would show rows
-                            // the new session cannot play.
-                            online.clear()
-                        }
-                    } else {
-                        showsOnlineLogin = true
+                HStack(spacing: Sp.s) {
+                    if online.session.isLoggedIn,
+                       let level = online.account?.vipLevel,
+                       level != .none {
+                        VipBadge(level: level)
                     }
+                    Button(online.session.isLoggedIn ? "退出" : "登录") {
+                        if online.session.isLoggedIn {
+                            Task { @MainActor in
+                                await online.session.signOut()
+                                // Cached results belong to the account that
+                                // produced them; keeping them after a logout
+                                // would show rows the new session cannot play.
+                                online.clear()
+                            }
+                        } else {
+                            showsOnlineLogin = true
+                        }
+                    }
+                    .buttonStyle(.borderless)
                 }
-                .buttonStyle(.borderless)
             }
             .disabled(!settings.onlineSearchEnabled)
 

@@ -342,6 +342,23 @@ final class OnlineMusicService {
         return try await netease.playlistTracks(playlistID: playlist.id)
     }
 
+    /// Writes to the account's own playlist.
+    ///
+    /// The home is reloaded afterwards because the change invalidates the track
+    /// counts shown on the cards — a stale "18 首" next to a playlist the user
+    /// just edited reads as though the edit failed.
+    func addToPlaylist(_ playlist: NeteasePlaylist, tracks: [OnlineTrack]) async throws {
+        guard let netease else { throw OnlineMusicError.notConfigured }
+        try await netease.addTracks(tracks.map(\.externalID), to: playlist.id)
+        await loadHome(force: true)
+    }
+
+    func removeFromPlaylist(_ playlist: NeteasePlaylist, track: OnlineTrack) async throws {
+        guard let netease else { throw OnlineMusicError.notConfigured }
+        try await netease.removeTracks([track.externalID], from: playlist.id)
+        await loadHome(force: true)
+    }
+
     // MARK: - 自检
 
     /// Walks the four calls the feature depends on and reports what each one

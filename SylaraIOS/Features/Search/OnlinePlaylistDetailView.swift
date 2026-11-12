@@ -19,6 +19,9 @@ struct OnlinePlaylistDetailView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var isPreparing = false
+    /// A failed write, kept apart from `errorMessage` so a failed removal does
+    /// not replace the whole list with an error screen.
+    @State private var actionError: String?
 
     private var addedExternalIDs: Set<String> {
         Set(songs.compactMap { $0.source == .online ? $0.externalID : nil })
@@ -73,6 +76,17 @@ struct OnlinePlaylistDetailView: View {
             }
         }
         .task { await load() }
+        .alert(
+            "操作失败",
+            isPresented: Binding(
+                get: { actionError != nil },
+                set: { if !$0 { actionError = nil } }
+            )
+        ) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(actionError ?? "")
+        }
     }
 
     private var list: some View {
@@ -116,6 +130,29 @@ struct OnlinePlaylistDetailView: View {
         )
         .contentShape(Rectangle())
         .onTapGesture { play(track) }
+        .contextMenu {
+            if playlist.isOwned {
+                Button(role: .destructive) {
+                    remove(track)
+                } label: {
+                    Label("从歌单移除", systemImage: "minus.circle")
+                }
+            }
+        }
+    }
+
+    /// Editing is limited to the account's own playlists: a collected playlist
+    /// cannot be written to, so the menu simply does not appear there.
+    private func remove(_ track: OnlineTrack) {
+        Task { @MainActor in
+            do {
+                try await online.removeFromPlaylist(playlist, track: track)
+                tracks.removeAll { $0.externalID == track.externalID }
+                library.notify("已从歌单移除")
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
     }
 
     private func load(force: Bool = false) async {

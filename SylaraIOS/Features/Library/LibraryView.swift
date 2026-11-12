@@ -7,7 +7,18 @@ struct LibraryView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
-    @Query private var songs: [Song]
+    @Query private var allSongs: [Song]
+
+    /// The 音乐 tab is the local library only.
+    ///
+    /// Online songs used to appear here the moment they were played, so the
+    /// list grew by one row every time the user previewed something from the
+    /// online tab. They are streamed, not collected: the rows still exist so
+    /// that favourites and playlists can hold them, but browsing local music
+    /// must not include them.
+    private var songs: [Song] {
+        allSongs.filter { $0.source != .online }
+    }
 
     @State private var searchText = ""
     @AppStorage("sylara.ios.libraryViewStyle") private var viewStyle: LibraryViewStyle = .grid

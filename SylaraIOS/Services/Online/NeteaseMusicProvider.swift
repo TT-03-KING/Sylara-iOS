@@ -90,12 +90,44 @@ struct NeteaseMusicProvider: OnlineMusicProvider {
             throw OnlineMusicError.malformedResponse
         }
         let rawSongs = result.songs ?? []
-        let tracks = rawSongs.compactMap(track(from:))
+        let tracks = await fillingMissingArtwork(in: rawSongs.compactMap(track(from:)))
         let total = result.songCount ?? tracks.count
         return OnlineSearchPage(
             tracks: tracks,
             hasMore: safeOffset + rawSongs.count < total
         )
+    }
+
+    /// Fills in cover art for a page of search results.
+    ///
+    /// The plain search route does not return `album.picUrl` — only the song id,
+    /// title, artists and duration. That is why rows from search show no cover
+    /// while rows from the daily-recommendation route (which includes `al`) do.
+    /// One detail request covers the whole page, which is exactly what the
+    /// desktop build's `enrichItems` does.
+    ///
+    /// A failure here is not fatal: the page is returned without covers rather
+    /// than failing a search that otherwise succeeded.
+    private func fillingMissingArtwork(in tracks: [OnlineTrack]) async -> [OnlineTrack] {
+        let missing = tracks.filter { $0.artworkURL == nil }
+        guard !missing.isEmpty else { return tracks }
+        let ids = missing.compactMap { Int($0.externalID) }
+        guard !ids.isEmpty, let details = try? await songDetails(ids: ids) else {
+            return tracks
+        }
+        var covers: [String: URL] = [:]
+        for detail in details {
+            if let url = detail.artworkURL {
+                covers[detail.externalID] = url
+            }
+        }
+        guard !covers.isEmpty else { return tracks }
+        return tracks.map { track in
+            guard track.artworkURL == nil, let url = covers[track.externalID] else { return track }
+            var filled = track
+            filled.artworkURL = url
+            return filled
+        }
     }
 
     private func track(from raw: RawSong) -> OnlineTrack? {
@@ -259,11 +291,34 @@ extension NeteaseMusicProvider {
         guard let userID = response.profile?.userId ?? response.account?.id, userID > 0 else {
             return nil
         }
+        let tier = await vipLevel(userID: userID)
         return NeteaseAccount(
             userID: userID,
             nickname: response.profile?.nickname ?? "",
-            avatarURL: response.profile?.avatarUrl.flatMap { URL(string: $0)?.upgradedToHTTPS }
+            avatarURL: response.profile?.avatarUrl.flatMap { URL(string: $0)?.upgradedToHTTPS },
+            vipLevel: tier
         )
+    }
+
+    /// The account's paid tier, used only for the badge next to its name.
+    ///
+    /// A failure is not worth surfacing: the account is still valid, and the
+    /// badge simply does not appear.
+    private func vipLevel(userID: Int64) async -> NeteaseVipLevel {
+        guard let data = try? await weapiData(
+            "music-vip-membership/client/vip/info",
+            body: ["userId": userID]
+        ), let response = try? decode(VipResponse.self, from: data) else {
+            return .none
+        }
+        let info = response.data
+        if (info?.svipType ?? 0) > 0 {
+            return .svip
+        }
+        if (info?.vipType ?? 0) > 0 || (info?.redVipLevel ?? 0) > 0 {
+            return .vip
+        }
+        return .none
     }
 
     /// Playlists the account created plus the ones it collected.
@@ -342,6 +397,31 @@ extension NeteaseMusicProvider {
         let response = try decode(StreamResponse.self, from: data)
         guard let raw = response.data?.first?.url, !raw.isEmpty else { return nil }
         return URL(string: raw)?.upgradedToHTTPS
+    }
+
+    /// Adds tracks to one of the account's own playlists.
+    func addTracks(_ externalIDs: [String], to playlistID: String) async throws {
+        try await manipulateTracks(externalIDs, playlistID: playlistID, op: "add")
+    }
+
+    /// Removes tracks from one of the account's own playlists.
+    func removeTracks(_ externalIDs: [String], from playlistID: String) async throws {
+        try await manipulateTracks(externalIDs, playlistID: playlistID, op: "del")
+    }
+
+    /// Both directions use the same route, and it is an eapi route — the same
+    /// rule as playlist detail, not the weapi used by the read endpoints.
+    private func manipulateTracks(
+        _ externalIDs: [String],
+        playlistID: String,
+        op: String
+    ) async throws {
+        guard !externalIDs.isEmpty else { return }
+        let ids = "[" + externalIDs.map { "\"\($0)\"" }.joined(separator: ",") + "]"
+        _ = try await eapiData(
+            "/api/playlist/manipulate/tracks",
+            body: ["op": op, "pid": playlistID, "trackIds": ids, "imme": "true"]
+        )
     }
 
     // MARK: - 请求
@@ -568,4 +648,15 @@ private struct StreamResponse: Decodable {
     }
 
     let data: [Item]?
+}
+
+/// VIP 信息。字段名在三代接口之间换过几次，因此全部按可选解码。
+private struct VipResponse: Decodable {
+    struct Info: Decodable {
+        let vipType: Int?
+        let svipType: Int?
+        let redVipLevel: Int?
+    }
+
+    let data: Info?
 }

@@ -103,11 +103,27 @@ enum OnlineMusicError: LocalizedError {
     }
 }
 
+/// Paid membership tier on the provider.
+enum NeteaseVipLevel: String, Sendable {
+    case none
+    case vip
+    case svip
+
+    var label: String? {
+        switch self {
+        case .none: return nil
+        case .vip: return "VIP"
+        case .svip: return "SVIP"
+        }
+    }
+}
+
 /// The signed-in account, as the provider describes it.
 struct NeteaseAccount: Sendable, Equatable {
     var userID: Int64
     var nickname: String
     var avatarURL: URL?
+    var vipLevel: NeteaseVipLevel = .none
 
     var displayName: String {
         nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "网易云用户" : nickname

@@ -466,6 +466,19 @@ final class LibraryStore {
         }
     }
 
+    /// Stores a cover fetched after the row was created.
+    ///
+    /// An online song gets its cover while it is being added. Rows that were
+    /// added before covers were fetched have none, and a missing cover is very
+    /// visible in 喜爱, so the online flow fills them in the next time it
+    /// resolves the row.
+    func storeArtwork(_ data: Data, for song: Song) {
+        guard song.artworkData == nil, !data.isEmpty else { return }
+        ArtworkImageCache.shared.remove(songID: song.id)
+        song.artworkData = data
+        try? save()
+    }
+
     private func fillMissingArtwork() async {
         guard let songs = try? fetchSongs() else { return }
         let pending = songs.filter { $0.artworkData == nil && $0.mediaLibraryID != nil }

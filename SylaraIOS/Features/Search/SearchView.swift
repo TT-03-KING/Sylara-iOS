@@ -1,12 +1,12 @@
 import SwiftData
 import SwiftUI
 
-/// Online search, plus the account's own content when nothing is typed.
+/// The 在线 tab.
 ///
-/// Kept as its own tab rather than folded into the library's search field: the
-/// library search filters rows that already exist, this one asks a remote
-/// service and can add rows that do not. Mixing them made "why does my search
-/// show songs I never imported" the obvious question.
+/// Two modes sharing one screen: nothing typed shows the account's shelf
+/// (`OnlineHomeView` — greeting, daily recommendations, playlists), anything
+/// typed replaces it with search results. A separate tab for each would have
+/// given the app six tabs for one feature.
 struct SearchView: View {
     @Environment(OnlineMusicService.self) private var online
     @Environment(LibraryStore.self) private var library
@@ -15,7 +15,7 @@ struct SearchView: View {
 
     @State private var searchText = ""
     @State private var isAddingAll = false
-    @State private var showsLogin = false
+    @State private var playlistTarget: OnlineTrack?
 
     private var hasQuery: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -32,7 +32,7 @@ struct SearchView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    PageTitle(title: "搜索")
+                    PageTitle(title: hasQuery ? "搜索" : "在线")
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if hasQuery, !online.tracks.isEmpty {
@@ -64,8 +64,8 @@ struct SearchView: View {
             .onSubmit(of: .search) {
                 online.searchImmediately(searchText)
             }
-            .sheet(isPresented: $showsLogin) {
-                OnlineLoginSheet()
+            .sheet(item: $playlistTarget) { track in
+                OnlinePlaylistPickerSheet(track: track)
             }
     }
 
@@ -74,11 +74,11 @@ struct SearchView: View {
         if !online.isEnabled {
             EmptyStateView(
                 icon: "wifi.slash",
-                title: "在线搜索还没开启",
-                message: "到「设置 › 在线音乐」打开开关，就能在这里搜索在线歌曲了。"
+                title: "在线功能还没开启",
+                message: "到「设置 › 在线音乐」打开开关，就能搜索和播放在线歌曲了。"
             )
         } else if !hasQuery {
-            homeContent
+            OnlineHomeView()
         } else if online.tracks.isEmpty, online.isSearching {
             ProgressView("正在搜索…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -102,104 +102,6 @@ struct SearchView: View {
             resultList
         }
     }
-
-    // MARK: - 首页
-
-    private var homeContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Sp.xl) {
-                if !online.session.isLoggedIn {
-                    loginPrompt
-                } else if online.isLoadingHome {
-                    ProgressView("正在读取账号…")
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, Sp.xxxl)
-                } else {
-                    if let error = online.homeError {
-                        Text(error)
-                            .font(Ty.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, Sp.gutter)
-                    }
-                    if !online.dailyTracks.isEmpty {
-                        dailySection
-                    }
-                    if !online.myPlaylists.isEmpty {
-                        playlistsSection
-                    }
-                    if online.dailyTracks.isEmpty,
-                       online.myPlaylists.isEmpty,
-                       online.homeError == nil {
-                        EmptyStateView(
-                            icon: "music.note.list",
-                            title: "账号里还没有内容",
-                            message: "试试搜索一首歌，或者把常听的加进资料库。"
-                        )
-                    }
-                }
-            }
-            .padding(.top, Sp.m)
-            .padding(.bottom, Sp.l)
-        }
-        .scrollIndicators(.hidden)
-        .refreshable { await online.loadHome(force: true) }
-        .task { await online.loadHome() }
-    }
-
-    private var loginPrompt: some View {
-        EmptyStateView(
-            icon: "person.crop.circle.badge.questionmark",
-            title: "登录后可用",
-            message: "登录网易云音乐账号，这里会显示每日推荐和你的歌单。",
-            actionTitle: "登录",
-            action: { showsLogin = true }
-        )
-        .padding(.top, Sp.xxl)
-    }
-
-    private var dailySection: some View {
-        VStack(alignment: .leading, spacing: Sp.xs) {
-            sectionHeader("每日推荐", detail: "\(online.dailyTracks.count) 首")
-            ForEach(online.dailyTracks.prefix(10)) { track in
-                row(track)
-            }
-        }
-    }
-
-    private var playlistsSection: some View {
-        VStack(alignment: .leading, spacing: Sp.m) {
-            sectionHeader("我的歌单", detail: "\(online.myPlaylists.count) 个")
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: Sp.m) {
-                    ForEach(online.myPlaylists) { playlist in
-                        NavigationLink {
-                            OnlinePlaylistDetailView(playlist: playlist)
-                        } label: {
-                            PlaylistCard(playlist: playlist)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, Sp.gutter)
-            }
-        }
-    }
-
-    private func sectionHeader(_ title: String, detail: String?) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title)
-                .font(Ty.sectionTitle)
-            Spacer(minLength: Sp.s)
-            if let detail {
-                Text(detail)
-                    .font(Ty.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, Sp.gutter)
-    }
-
-    // MARK: - 搜索结果
 
     private var resultList: some View {
         ScrollView {
@@ -245,9 +147,14 @@ struct SearchView: View {
         )
         .contentShape(Rectangle())
         .onTapGesture { play(track) }
+        .contextMenu {
+            Button {
+                playlistTarget = track
+            } label: {
+                Label("加入在线歌单", systemImage: "text.badge.plus")
+            }
+        }
     }
-
-    // MARK: - 操作
 
     private func play(_ track: OnlineTrack) {
         Task { @MainActor in
@@ -277,26 +184,5 @@ struct SearchView: View {
             guard thenPlay, !resolved.isEmpty else { return }
             player.playAll(in: resolved, title: "在线搜索")
         }
-    }
-}
-
-// MARK: - 歌单卡片
-
-private struct PlaylistCard: View {
-    let playlist: NeteasePlaylist
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Sp.xs) {
-            RemoteArtwork(url: playlist.coverURL, side: 128, cornerRadius: Rd.card)
-            Text(playlist.displayName)
-                .font(Ty.rowSubtitle)
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .frame(width: 128, alignment: .leading)
-            Text("\(playlist.trackCount) 首")
-                .font(Ty.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .frame(width: 128)
     }
 }

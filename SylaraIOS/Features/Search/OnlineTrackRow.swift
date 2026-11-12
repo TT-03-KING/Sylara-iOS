@@ -61,24 +61,53 @@ struct RemoteArtwork: View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .fill(Color(uiColor: .secondarySystemFill))
             .frame(width: side, height: side)
-            .overlay {
-                if let url {
-                    AsyncImage(url: url) { phase in
-                        if let image = phase.image {
-                            image.resizable().scaledToFill()
-                        } else {
-                            placeholder
-                        }
-                    }
-                } else {
-                    placeholder
-                }
-            }
+            .overlay { RemoteImage(url: url) }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
+/// The same cover, sized by its container and kept square.
+///
+/// Used by the card grids, where the column decides the width and a fixed side
+/// would either overflow a narrow phone or float in the middle of a wide iPad.
+struct RemoteArtworkFill: View {
+    let url: URL?
+    var cornerRadius: CGFloat = Rd.card
+    var symbolSize: CGFloat = 26
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(Color(uiColor: .secondarySystemFill))
+            .aspectRatio(1, contentMode: .fit)
+            .overlay { RemoteImage(url: url, symbolSize: symbolSize) }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
+/// Remote image with a music-note placeholder, shared by the two shapes above.
+struct RemoteImage: View {
+    let url: URL?
+    var symbolSize: CGFloat = 16
+
+    var body: some View {
+        Group {
+            if let url {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        placeholder
+                    }
+                }
+            } else {
+                placeholder
+            }
+        }
     }
 
     private var placeholder: some View {
         Image(systemName: "music.note")
+            .font(.system(size: symbolSize))
             .foregroundStyle(.secondary)
     }
 }
@@ -117,6 +146,20 @@ enum OnlinePlayback {
                 }
             }
         }
+
+        // Rows that already existed but were stored without a cover — everything
+        // added before the search route's covers were being filled in — get one
+        // here. Cheap to skip: the guard is a nil check, and the service caches
+        // each downloaded cover for the session.
+        for track in tracks {
+            guard track.artworkURL != nil,
+                  let song = byExternalID[track.externalID],
+                  song.artworkData == nil else { continue }
+            if let data = await service.artworkData(for: track) {
+                library.storeArtwork(data, for: song)
+            }
+        }
+
         // Provider order, not insertion order: the queue a user gets from a
         // playlist must be in the playlist's order.
         return tracks.compactMap { byExternalID[$0.externalID] }

@@ -30,7 +30,7 @@ struct RootView: View {
                     miniPlayer
                 }
                 .tabItem {
-                    Label("搜索", systemImage: "magnifyingglass")
+                    Label("在线", systemImage: "globe")
                 }
                 .tag(AppTab.search)
 
