@@ -96,11 +96,6 @@ struct ToastView: View {
 
 struct GlassPanel: ViewModifier {
     var cornerRadius: CGFloat = Rd.panel
-    /// Opacity of the tint laid over the glass. `nil` keeps the panel default.
-    var tintOpacity: Double? = nil
-    /// Frosting strength, 0...100. Maps onto the five real system material
-    /// grades, with a continuous blend between neighbouring ones.
-    var frost: Double = 0
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -110,51 +105,18 @@ struct GlassPanel: ViewModifier {
         colorScheme == .dark ? .white.opacity(0.18) : .black.opacity(0.08)
     }
 
-    /// Only a light tint: the system material below is what gives the panel
-    /// the frosted look, so a heavy colour here would just cover it up.
-    private var panelFill: Color {
-        let alpha = min(1, max(0, tintOpacity ?? (colorScheme == .dark ? 0.08 : 0.14)))
-        return colorScheme == .dark
-            ? Color.black.opacity(alpha)
-            : Color.white.opacity(alpha)
-    }
-
     private var panelShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     }
 
-    /// One step per `Material` grade iOS offers, from ultra thin to ultra thick.
-    private var materialPosition: Double { min(4, max(0, frost / 25)) }
-    private var lowerGrade: Int { Int(materialPosition) }
-    private var gradeBlend: Double { materialPosition - Double(lowerGrade) }
-
-    /// The real thing: a system material samples and blurs whatever is behind
-    /// the panel, including the wallpaper, with the platform's own vibrancy.
-    /// A `.blur()` on a flat colour never did that — it only smeared the colour.
-    @ViewBuilder
-    private func systemMaterial(_ grade: Int) -> some View {
-        switch grade {
-        case 0: panelShape.fill(.ultraThinMaterial)
-        case 1: panelShape.fill(.thinMaterial)
-        case 2: panelShape.fill(.regularMaterial)
-        case 3: panelShape.fill(.thickMaterial)
-        default: panelShape.fill(.ultraThickMaterial)
-        }
-    }
-
+    /// The built-in look: one clean layer of the system's thinnest material.
+    /// No tint, no second grade, no extra `.blur()` — those only ever covered
+    /// up the frosted glass or smeared a flat colour. This is the effect the
+    /// two sliders landed on at 0% / 0%, so it is now the only effect.
     func body(content: Content) -> some View {
         content
             .background {
-                ZStack {
-                    systemMaterial(lowerGrade)
-                    // Blend into the next grade so the slider is continuous
-                    // instead of jumping between five fixed looks.
-                    if gradeBlend > 0.001, lowerGrade < 4 {
-                        systemMaterial(lowerGrade + 1).opacity(gradeBlend)
-                    }
-                    panelShape.fill(panelFill)
-                }
-                .clipShape(panelShape)
+                panelShape.fill(.ultraThinMaterial)
             }
             .overlay {
                 panelShape.stroke(strokeColor, lineWidth: 0.5)
@@ -163,18 +125,8 @@ struct GlassPanel: ViewModifier {
 }
 
 extension View {
-    func glassPanel(
-        cornerRadius: CGFloat = Rd.panel,
-        tintOpacity: Double? = nil,
-        frost: Double = 0
-    ) -> some View {
-        modifier(
-            GlassPanel(
-                cornerRadius: cornerRadius,
-                tintOpacity: tintOpacity,
-                frost: frost
-            )
-        )
+    func glassPanel(cornerRadius: CGFloat = Rd.panel) -> some View {
+        modifier(GlassPanel(cornerRadius: cornerRadius))
     }
 
     /// Hides the keyboard when the user taps outside the search field or

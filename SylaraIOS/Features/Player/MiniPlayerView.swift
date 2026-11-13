@@ -1,17 +1,35 @@
 import SwiftUI
 
 struct MiniPlayerView: View {
-    @Environment(AppSettings.self) private var settings
     @Environment(AudioPlayerService.self) private var player
     let openPlayer: () -> Void
 
     @State private var dragOffset: CGFloat = 0
 
-    private let barHeight: CGFloat = 58
+    /// Supplied by `RootView`, which reads it from the real tab bar so the two
+    /// bars line up on every device and OS.
+    var barHeight: CGFloat = LayoutMetrics.miniPlayerHeight
+
+    /// Artwork side and inner padding follow the bar height, so the card fills
+    /// whatever height the bar ends up with instead of overflowing it.
+    private var artworkSide: CGFloat { max(32, barHeight - 12) }
+    private let cardPadding: CGFloat = 6
+
+    /// Fully rounded, like the tab bar: a capsule when the height is small
+    /// enough relative to the width, which it always is here.
+    private var barCornerRadius: CGFloat { barHeight / 2 }
+
     /// Distance between two bars in the strip. It is wider than the bar so the
     /// neighbouring bars sit fully off screen instead of showing a sliver next
     /// to the rounded corners.
     private let pagePitchOverhang: CGFloat = 44
+
+    /// Explicit because the private stored properties below would otherwise
+    /// make the synthesised memberwise initialiser private too.
+    init(barHeight: CGFloat = LayoutMetrics.miniPlayerHeight, openPlayer: @escaping () -> Void) {
+        self.barHeight = barHeight
+        self.openPlayer = openPlayer
+    }
 
     var body: some View {
         if let song = player.currentSong {
@@ -65,7 +83,7 @@ struct MiniPlayerView: View {
         HStack(spacing: Sp.s + 1) {
             HStack(spacing: Sp.s + 1) {
                 ArtworkView(song: song, cornerRadius: Rd.chip, maxSide: 200)
-                    .frame(width: 42, height: 42)
+                    .frame(width: artworkSide, height: artworkSide)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(leadingLine(for: song, isCurrent: isCurrent))
@@ -101,12 +119,8 @@ struct MiniPlayerView: View {
             // off-screen "播放" button that does nothing.
             .accessibilityHidden(!isCurrent)
         }
-        .padding(7)
-        .glassPanel(
-            cornerRadius: Rd.card,
-            tintOpacity: settings.miniPlayerOpacity,
-            frost: settings.miniPlayerFrost
-        )
+        .padding(cardPadding)
+        .glassPanel(cornerRadius: barCornerRadius)
         .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
         .contentShape(Rectangle())
         .allowsHitTesting(isCurrent)
@@ -114,11 +128,16 @@ struct MiniPlayerView: View {
 
     // MARK: - Gesture
 
-    /// One spring for every settle, so a cancelled flick and a completed turn
+    /// One curve for every settle, so a cancelled flick and a completed turn
     /// do not feel like two different interactions.
+    ///
+    /// Critically damped on purpose. At `dampingFraction: 0.82` the spring
+    /// overshot its target and came back, so a card that had slid all the way
+    /// over visibly rebounded the other way before the song switched. With no
+    /// oscillation there is nothing left to bounce.
     private static let settleSpring = Animation.spring(
-        response: 0.34,
-        dampingFraction: 0.82
+        response: 0.32,
+        dampingFraction: 1
     )
 
     /// How far the turn is from resting (0) to fully committed (1).

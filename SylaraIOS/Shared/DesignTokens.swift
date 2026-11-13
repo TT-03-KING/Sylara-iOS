@@ -61,9 +61,10 @@ enum Ty {
 }
 
 enum LayoutMetrics {
-    /// Height of the mini player bar plus the padding applied around it, which
-    /// is what scrolling content has to clear.
-    static let miniPlayerHeight: CGFloat = 58
+    /// Fallback height of the mini player bar, used before the tab bar has been
+    /// measured and for the scroll insets that have to clear it. At runtime the
+    /// real height comes from the tab bar (a few points shorter than it).
+    static let miniPlayerHeight: CGFloat = 56
     static let miniPlayerBottomPadding: CGFloat = 4
     static let miniPlayerTotalHeight = miniPlayerHeight + miniPlayerBottomPadding
 

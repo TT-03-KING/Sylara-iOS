@@ -12,6 +12,28 @@ struct RootView: View {
     /// still survives within a session.
     @State private var selectedTab: AppTab = .library
     @State private var showsNowPlaying = false
+    /// Geometry of the system tab bar, read live so the mini player can sit
+    /// exactly as wide as it is.
+    @State private var tabBarMetrics: TabBarMetrics?
+
+    /// The mini player mirrors the tab bar: same width, rounded-rectangle
+    /// outline, just a few points shorter. Both numbers come from the tab bar
+    /// itself — a hard-coded inset drifts on iPad and on systems where the bar
+    /// is edge to edge.
+    private var miniPlayerInset: CGFloat {
+        // The floor also covers the case where the bar reports a full-width
+        // frame: the visible glass is still inset, so snapping to the screen
+        // edge would make the player read as the wider of the two.
+        guard let metrics = tabBarMetrics else { return Sp.gutter }
+        return min(28, max(16, metrics.inset))
+    }
+
+    private var miniPlayerHeight: CGFloat {
+        guard let metrics = tabBarMetrics else { return LayoutMetrics.miniPlayerHeight }
+        // Slightly shorter than the bar it sits above, and never so short that
+        // the artwork has to shrink below a legible size.
+        return min(60, max(46, metrics.height - 6))
+    }
 
     var body: some View {
         ZStack {
@@ -102,6 +124,15 @@ struct RootView: View {
                 .zIndex(10)
             }
         }
+        // Measures the tab bar the app is actually running with. The probe is
+        // zero-sized and inert; it only reports the bar's frame.
+        .background {
+            TabBarMetricsProbe { metrics in
+                tabBarMetrics = metrics
+            }
+            .frame(width: 1, height: 1)
+            .allowsHitTesting(false)
+        }
         // The animation is scoped to the player overlay rather than the whole
         // ZStack, which used to put the TabView into the same transaction.
         .animation(Motion.sheet, value: showsNowPlaying)
@@ -155,10 +186,10 @@ struct RootView: View {
     @ViewBuilder
     private var miniPlayer: some View {
         if player.hasCurrentSong {
-            MiniPlayerView {
+            MiniPlayerView(barHeight: miniPlayerHeight) {
                 showsNowPlaying = true
             }
-            .padding(.horizontal, CGFloat(settings.miniPlayerHorizontalInset))
+            .padding(.horizontal, miniPlayerInset)
             .padding(.bottom, LayoutMetrics.miniPlayerBottomPadding)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }

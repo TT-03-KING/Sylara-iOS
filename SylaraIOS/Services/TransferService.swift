@@ -81,9 +81,6 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var pageBackgroundDim: Double?
     var pageBackgroundLift: Double?
     var pageBackgroundBlur: Double?
-    /// Optional so a settings file from an older build still decodes.
-    var miniPlayerOpacity: Double?
-    var miniPlayerFrost: Double?
 
     init(
         appearance: String,
@@ -114,9 +111,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         pageBackgroundImageName: String? = nil,
         pageBackgroundDim: Double? = nil,
         pageBackgroundLift: Double? = nil,
-        pageBackgroundBlur: Double? = nil,
-        miniPlayerOpacity: Double? = nil,
-        miniPlayerFrost: Double? = nil
+        pageBackgroundBlur: Double? = nil
     ) {
         self.appearance = appearance
         self.launchAnimationDuration = launchAnimationDuration
@@ -147,8 +142,6 @@ struct AppSettingsSnapshot: Codable, Equatable {
         self.pageBackgroundDim = pageBackgroundDim
         self.pageBackgroundLift = pageBackgroundLift
         self.pageBackgroundBlur = pageBackgroundBlur
-        self.miniPlayerOpacity = miniPlayerOpacity
-        self.miniPlayerFrost = miniPlayerFrost
     }
 
     init(from decoder: Decoder) throws {
@@ -199,14 +192,6 @@ struct AppSettingsSnapshot: Codable, Equatable {
         pageBackgroundBlur = try container.decodeIfPresent(
             Double.self,
             forKey: .pageBackgroundBlur
-        )
-        miniPlayerOpacity = try container.decodeIfPresent(
-            Double.self,
-            forKey: .miniPlayerOpacity
-        )
-        miniPlayerFrost = try container.decodeIfPresent(
-            Double.self,
-            forKey: .miniPlayerFrost
         )
     }
 }
