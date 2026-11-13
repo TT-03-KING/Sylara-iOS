@@ -1,5 +1,9 @@
 import SwiftUI
 
+/// One duration shared by every cross-fade and programmatic page move in the
+/// bar, so a swipe, the next button and the cover fade all move in step.
+private let miniPlayerCrossfade = Animation.easeInOut(duration: 0.3)
+
 /// The bar that floats above the tab bar.
 ///
 /// The song information lives in a real horizontal pager — one page per song,
@@ -18,77 +22,6 @@ struct MiniPlayerView: View {
 
     /// Supplied by `RootView` from the real tab bar, so the two bars line up.
     var barHeight: CGFloat = LayoutMetrics.miniPlayerHeight
-
-    /// Pager position and its pending commit, held **outside** `@State` on
-    /// purpose.
-    ///
-    /// Every write the scroll view makes to its position binding used to be a
-    /// `@State` change: that re-evaluated the whole bar and made
-    /// `scrollPosition` re-apply the position while the system was still
-    /// decelerating. The result was the small tail that kept moving after the
-    /// text had already arrived. A plain class is not observed, so the scroll's
-    /// own callbacks invalidate nothing.
-    private final class PagerPosition {
-        var value: UUID?
-        var commitTask: Task<Void, Never>?
-        /// Captured from `ScrollViewReader` so the bar can ask the pager to
-        /// scroll without the pager itself watching the player. Watching it
-        /// meant every song change rebuilt the scroll view, and a rebuilt scroll
-        /// view re-applies its position — the last little settle after a swipe.
-        var scrollTo: ((UUID) -> Void)?
-        /// True while *we* are driving the pager (next button, lock screen,
-        /// track ending). The scroll view reports the ids it passes through on
-        /// the way, and those must not be mistaken for a swipe: committing them
-        /// is what made the bar jump forward and then straight back.
-        var isProgrammatic = false
-        /// The page the bar considers current: last committed, or last placed
-        /// programmatically. Used to tell "the pager has resolved a new page"
-        /// from "nothing happened yet".
-        var settled: UUID?
-
-        /// Guards against a nil position, which makes the scroll view fall back
-        /// to its first page — the flash of the queue's opening song.
-        func prepare(_ id: UUID) {
-            if value == nil { value = id }
-            if settled == nil { settled = id }
-        }
-
-        /// A user grab mid-flight ends any programmatic move at once, so the
-        /// gesture's own writes are honoured again without waiting for the
-        /// timed reset in `followPlaying`.
-        func endProgrammatic() {
-            isProgrammatic = false
-        }
-    }
-
-    /// Finishes a swipe exactly like the system pagers do — Apple Music and
-    /// NetEase included: the scroll view's own paging physics carry the page
-    /// in with one clean motion, and nothing ever retargets or re-animates it
-    /// halfway. Every interception scheme tried before (delayed `scrollTo`
-    /// snaps, poll-then-snap) fought the in-flight deceleration, and the race
-    /// showed up as a slow crawling tail, a missing animation, or a teleport.
-    private struct PagerSettleCurve: ViewModifier {
-        let position: PagerPosition
-
-        @ViewBuilder
-        func body(content: Content) -> some View {
-            if #available(iOS 18.0, *) {
-                content.onScrollPhaseChange { _, phase in
-                    // The user grabbing the pager ends any programmatic move
-                    // instantly; without this, a swipe started during the
-                    // button's own animation would be swallowed until the
-                    // timed reset fired.
-                    if phase == .interacting {
-                        position.endProgrammatic()
-                    }
-                }
-            } else {
-                content
-            }
-        }
-    }
-
-    @State private var position = PagerPosition()
 
     private var artworkSide: CGFloat { max(26, barHeight - 14) }
     private var artworkRadius: CGFloat { artworkSide * 0.24 }
@@ -117,31 +50,6 @@ struct MiniPlayerView: View {
         RoundedRectangle(cornerRadius: barCornerRadius, style: .continuous)
     }
 
-    /// The pager's position, routed through a box instead of `@State` so the
-    /// scroll's own callbacks never invalidate the bar. Reads never touch the
-    /// player, so the scroll view cannot end up depending on the playing song.
-    private var pagerPosition: Binding<UUID?> {
-        Binding(
-            // Deliberately does not fall back to the player: reading it here
-            // would make the scroll view depend on the playing song, so every
-            // song change would rebuild it and re-apply its position.
-            get: { position.value },
-            set: { newValue in
-                // Writes that come from our own animated scroll are not a
-                // choice. Treating them as one committed the ids the pager
-                // passed through, so a single tap on "next" moved forward and
-                // then straight back again.
-                if position.isProgrammatic {
-                    if newValue == position.value { position.isProgrammatic = false }
-                    return
-                }
-                guard position.value != newValue else { return }
-                position.value = newValue
-                scheduleCommit(for: newValue)
-            }
-        )
-    }
-
     var body: some View {
         if let song = player.currentSong {
             GeometryReader { geometry in
@@ -153,7 +61,15 @@ struct MiniPlayerView: View {
 
                 HStack(spacing: rowSpacing) {
                     cover(for: song)
-                    pager(width: stripWidth)
+                    MiniPlayerPager(
+                        width: stripWidth,
+                        barHeight: barHeight,
+                        stripGap: stripGap,
+                        queue: player.queue,
+                        playingID: song.id,
+                        openPlayer: openPlayer,
+                        commit: commitSwipe
+                    )
                     controls
                 }
                 .padding(.leading, leadingPadding)
@@ -166,16 +82,6 @@ struct MiniPlayerView: View {
                 .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
             }
             .frame(height: barHeight)
-            // `initial: true` seeds the pager with the song that is already
-            // playing. Without it the position stayed nil, and a nil position
-            // makes the scroll view fall back to its first page — the flash of
-            // the queue's opening song before it jumped where it belonged.
-            .onChange(of: player.currentSong?.id, initial: true) { _, newValue in
-                guard let newValue else { return }
-                position.prepare(newValue)
-                followPlaying(newValue)
-            }
-            .onDisappear { position.commitTask?.cancel() }
         }
     }
 
@@ -191,61 +97,8 @@ struct MiniPlayerView: View {
                 .clipShape(RoundedRectangle(cornerRadius: artworkRadius, style: .continuous))
         }
         .frame(width: artworkSide, height: artworkSide)
-        .animation(Self.crossfade, value: song.id)
+        .animation(miniPlayerCrossfade, value: song.id)
         .accessibilityHidden(true)
-    }
-
-    private func pager(width: CGFloat) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 0) {
-                    // Each page owns its "am I the playing song" check, so this
-                    // scroll view never reads the player. A body that did would
-                    // rebuild on every song change, and a rebuilt scroll view
-                    // re-applies its position — the settle that arrived a beat
-                    // after the swipe had already finished.
-                    ForEach(player.queue) { item in
-                        PageView(
-                            song: item,
-                            width: width,
-                            barHeight: barHeight,
-                            stripGap: stripGap,
-                            openPlayer: openPlayer
-                        )
-                        .id(item.id)
-                    }
-                }
-                .scrollTargetLayout()
-            }
-            // Aligned to each page's own geometry rather than to the container.
-            // Container paging recomputes the target from the lift-off position
-            // and velocity, so a page that is already 90% across still got a
-            // separate little correction at the end.
-            // System paging physics, one clean motion, no second correction.
-            .scrollTargetBehavior(.paging)
-            .scrollPosition(id: pagerPosition)
-            .scrollIndicators(.hidden)
-            .frame(width: width, height: barHeight)
-            // Ends a programmatic move the moment the user grabs the pager.
-            .modifier(PagerSettleCurve(position: position))
-            // Programmatic scrolling goes through the reader instead of the
-            // position binding: writing that binding is what used to re-drive
-            // the scroll a frame after it had already settled.
-            .onAppear {
-                position.scrollTo = { id in
-                    withAnimation(Self.crossfade) {
-                        proxy.scrollTo(id, anchor: .leading)
-                    }
-                }
-                // Opening page: jump (unanimated) to the song that is already
-                // playing instead of starting at the head of the queue.
-                DispatchQueue.main.async {
-                    if let current = position.value {
-                        proxy.scrollTo(current, anchor: .leading)
-                    }
-                }
-            }
-        }
     }
 
     private var controls: some View {
@@ -258,8 +111,8 @@ struct MiniPlayerView: View {
             }
 
             controlButton(icon: "forward.fill", label: "下一首") {
-                // The pager follows the player, not the other way round, so this
-                // animates the page across as well.
+                // The pager follows the player, not the other way round, so
+                // this animates the page across as well.
                 player.next()
             }
         }
@@ -285,62 +138,107 @@ struct MiniPlayerView: View {
 
     // MARK: - Committing
 
-    /// Cover cross-fade, and the programmatic scroll the next button uses.
-    /// A swipe needs to sit still for at least this long before it counts as
-    /// a choice — the song, and with it every page's "is this the playing
-    /// song" flag, must never change while the pager is still settling.
-    private static let crossfade = Animation.easeInOut(duration: 0.4)
-    private static let commitDelay: UInt64 = 320_000_000
-
     /// Plays whatever page the pager settled on.
     ///
-    /// Debounced on purpose: during a flick the scroll position can pass through
-    /// several songs, and playing each one would stutter the audio. The task is
-    /// replaced on every change, so only the final page commits.
-    private func scheduleCommit(for id: UUID?) {
-        position.commitTask?.cancel()
-        // No player read here: this runs while the scroll view is updating, and
-        // touching an observed property there would tie the scroll view to the
-        // song again. The task itself re-checks.
-        guard let id else { return }
+    /// Called by the pager only after its own debounce, so during a flick the
+    /// intermediate pages never reach here.
+    private func commitSwipe(_ id: UUID) {
+        // One step either way keeps the queue's own rules — random mode
+        // decides the next song, and `next()` must be the one that asks it.
+        if id == player.nextQueueSong?.id {
+            player.next()
+        } else if id == player.previousQueueSong?.id {
+            player.previous(restartCurrent: false)
+        } else if let index = player.queue.firstIndex(where: { $0.id == id }) {
+            player.playQueueIndex(index)
+        }
+    }
+}
 
-        position.commitTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: Self.commitDelay)
-            guard !Task.isCancelled, id != player.currentSong?.id else { return }
+/// The song information pager of the mini bar.
+///
+/// The scroll position lives in `@State` here on purpose. Writing the
+/// `.scrollPosition` binding inside a transaction is the documented animated
+/// programmatic-scroll API, and it always carries the page across with the
+/// given animation — unlike `ScrollViewReader.scrollTo`, which could be
+/// applied without its animation when the scroll view was busy (mid-settle or
+/// with the landing cell not yet built by the lazy stack), and read as an
+/// instant teleport of the whole strip. The position state is private to this
+/// child, so the scroll view's own writes never invalidate the bar around it.
+private struct MiniPlayerPager: View {
+    let width: CGFloat
+    let barHeight: CGFloat
+    let stripGap: CGFloat
+    let queue: [Song]
+    let playingID: UUID?
+    let openPlayer: () -> Void
+    let commit: (UUID) -> Void
 
-            // One step either way keeps the queue's own rules — random mode
-            // decides the next song, and `next()` must be the one that asks it.
-            if id == player.nextQueueSong?.id {
-                player.next()
-            } else if id == player.previousQueueSong?.id {
-                player.previous(restartCurrent: false)
-            } else if let index = player.queue.firstIndex(where: { $0.id == id }) {
-                player.playQueueIndex(index)
+    @State private var position: UUID?
+    @State private var commitTask: Task<Void, Never>?
+
+    /// How long a page must stay under the finger-free pager before the swipe
+    /// counts as a choice. Short on purpose: the audio and the cover follow
+    /// this commit, and every millisecond here is heard as the song lagging
+    /// behind the page the user is already looking at.
+    private static let commitDelay: UInt64 = 100_000_000
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                ForEach(queue) { item in
+                    PageView(
+                        song: item,
+                        width: width,
+                        barHeight: barHeight,
+                        stripGap: stripGap,
+                        openPlayer: openPlayer
+                    )
+                    .id(item.id)
+                }
             }
-            position.settled = id
+            .scrollTargetLayout()
+        }
+        // System paging physics: one clean motion per swipe, nothing ever
+        // retargets or re-animates the page halfway — the same feel as the
+        // system pagers.
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $position)
+        .scrollIndicators(.hidden)
+        .frame(width: width, height: barHeight)
+        // Opening page: jump straight to the song that is already playing
+        // instead of starting at the head of the queue.
+        .onAppear {
+            if position == nil { position = playingID }
+        }
+        .onDisappear { commitTask?.cancel() }
+        .onChange(of: playingID, initial: true) { _, newID in
+            guard let newID else { return }
+            // The player has moved from somewhere else — the next button, the
+            // lock screen, a track ending. A swipe that has not committed yet
+            // is moot now.
+            commitTask?.cancel()
+            guard position != newID else { return }
+            withAnimation(miniPlayerCrossfade) { position = newID }
+        }
+        .onChange(of: position) { _, id in
+            guard let id else { return }
+            scheduleCommit(id)
         }
     }
 
-    /// Keeps the pager on the playing song when the change came from somewhere
-    /// else — the next button, the lock screen, or a track ending.
-    private func followPlaying(_ id: UUID?) {
-        guard let id, id != position.value else { return }
-        // A swipe that has not committed yet must not fire after the player has
-        // already moved somewhere else.
-        position.commitTask?.cancel()
-        position.isProgrammatic = true
-        position.value = id
-        position.settled = id
-        position.scrollTo?(id)
-        // If the scroll view never reports the target — or the user grabs the
-        // pager mid-flight (iOS 18+ clears the flag on .interacting) — stop
-        // treating its writes as ours once the 0.4s animation has finished.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-            position.isProgrammatic = false
+    /// Debounced on purpose: during a flick the scroll position can pass
+    /// through several songs, and playing each one would stutter the audio.
+    /// The task is replaced on every change, so only the final page commits.
+    /// Programmatic moves land on the playing song and no-op after the delay.
+    private func scheduleCommit(_ id: UUID) {
+        commitTask?.cancel()
+        commitTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: Self.commitDelay)
+            guard !Task.isCancelled, id != playingID else { return }
+            commit(id)
         }
     }
-
-    // MARK: - Content
 }
 
 /// One song page of the bar's pager.
