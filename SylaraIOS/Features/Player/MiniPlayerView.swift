@@ -226,6 +226,9 @@ private struct MiniPlayerPager: View {
                 removal: .move(edge: insertEdge == .trailing ? .leading : .trailing)
             ))
         }
+        // Hard window: nothing the pager renders — pages mid-swipe, jumping
+        // transitions, text cross-fades — may ever draw outside the capsule.
+        .clipped()
         // Opening page: jump straight to the song that is already playing
         // instead of starting at the head of the queue.
         .onAppear {
@@ -356,12 +359,15 @@ private struct PageHeadline: View {
             .font(Ty.caption.weight(.medium))
             .foregroundStyle(.primary.opacity(0.86))
             .lineLimit(1)
-            // The line changes twice for different reasons: the lyric advances,
-            // and a page that has just become the playing one swaps its album
-            // name for the lyric. That second swap lands right after a swipe has
-            // settled, and as a hard cut it reads as the last little tail of the
-            // motion. Cross-fading makes it read as the line settling.
-            .contentTransition(.opacity)
+            // Cross-fade, but built by hand: `.contentTransition(.opacity)` is
+            // a known flight risk — when the line changes inside the same
+            // transaction that moves the page (a commit landing mid-swipe),
+            // the system interpolates the old text's position to the new one
+            // and the words visibly fly across the bar. Re-identifying the
+            // view per line and fading opacity alone keeps every cross-fade
+            // pinned to its own spot.
+            .id(text)
+            .transition(.opacity)
             .animation(.easeInOut(duration: 0.16), value: text)
     }
 

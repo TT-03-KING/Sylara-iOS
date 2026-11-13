@@ -13,9 +13,9 @@ struct OnlineHomeView: View {
     @State private var showsLogin = false
     @State private var showsCreatePlaylist = false
     @State private var newPlaylistName = ""
-    /// One subscription at a time: a second long-press during the fetch would
-    /// refill the same slot twice and overwrite the first result.
-    @State private var isSubscribing = false
+    /// One playlist update at a time: a second long-press during the fetch
+    /// would refill the same slot twice or overwrite the first result.
+    @State private var isUpdatingPlaylists = false
 
     private let columns = Array(
         repeating: GridItem(.flexible(), spacing: Sp.m),
@@ -100,24 +100,44 @@ struct OnlineHomeView: View {
         }
     }
 
-    /// 长按收藏一个推荐歌单。
+    /// 收藏一个推荐歌单（长按菜单里的"收藏歌单"）。
     ///
     /// The service does the three steps — subscribe, refill the slot, reload
     /// 我的歌单 — and this view only gives the touches their feedback. A card
     /// fades out and its replacement fades in through the transitions on the
-    /// grids, driven by the `withAnimation`-wrapped state changes.
+    /// grids.
     private func subscribe(_ playlist: NeteasePlaylist) {
-        guard !isSubscribing else { return }
-        isSubscribing = true
+        guard !isUpdatingPlaylists else { return }
+        isUpdatingPlaylists = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         Task { @MainActor in
-            defer { isSubscribing = false }
+            defer { isUpdatingPlaylists = false }
             do {
                 try await online.subscribeRecommendedPlaylist(playlist)
                 library.notify("已收藏歌单《\(playlist.displayName)》")
             } catch {
                 library.errorPresentation = AppErrorPresentation(
                     title: "收藏歌单失败",
+                    message: error.localizedDescription
+                )
+            }
+        }
+    }
+
+    /// 取消收藏（长按"我的歌单"里的收藏卡）。卡片通过网格自身的透明度过渡
+    /// 原地淡出，其余卡片平滑补位。
+    private func unsubscribe(_ playlist: NeteasePlaylist) {
+        guard !isUpdatingPlaylists else { return }
+        isUpdatingPlaylists = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Task { @MainActor in
+            defer { isUpdatingPlaylists = false }
+            do {
+                try await online.unsubscribePlaylist(playlist)
+                library.notify("已取消收藏《\(playlist.displayName)》")
+            } catch {
+                library.errorPresentation = AppErrorPresentation(
+                    title: "取消收藏失败",
                     message: error.localizedDescription
                 )
             }
@@ -209,13 +229,24 @@ struct OnlineHomeView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    // 长按收藏：直接订阅，不弹菜单。长按被识别后系统会取消
-                    // 这次点击，所以松手不会顺手把歌单详情打开。
-                    .simultaneousGesture(
-                        LongPressGesture(minimumDuration: 0.5).onEnded { _ in
-                            subscribe(playlist)
+                    // 长按弹菜单：和长按歌曲的交互一致，收藏是菜单里的一项，
+                    // 而不是长按直接收藏。contextMenu 原生就是长按触发，且
+                    // 不影响点击进入歌单详情。
+                    .contextMenu {
+                        if online.session.isLoggedIn {
+                            Button {
+                                subscribe(playlist)
+                            } label: {
+                                Label("收藏歌单", systemImage: "plus.square.on.square")
+                            }
+                        } else {
+                            Button {
+                                showsLogin = true
+                            } label: {
+                                Label("登录后可收藏", systemImage: "person.crop.circle")
+                            }
                         }
-                    )
+                    }
                     // 收藏后旧卡片原地淡出、新推荐原地淡入——不滑入，不移位。
                     .transition(.opacity)
                 }
@@ -243,7 +274,18 @@ struct OnlineHomeView: View {
                     .buttonStyle(.plain)
                     // A freshly collected playlist lands at the newest position
                     // (after 我的喜欢 and the account's own playlists) and fades
-                    // in here, in place.
+                    // in here, in place. Long-pressing a collected one offers
+                    // un-collect; the account's own playlists offer nothing —
+                    // they cannot be un-collected on the server.
+                    .contextMenu {
+                        if !playlist.isOwned {
+                            Button(role: .destructive) {
+                                unsubscribe(playlist)
+                            } label: {
+                                Label("取消收藏", systemImage: "bookmark.slash")
+                            }
+                        }
+                    }
                     .transition(.opacity)
                 }
                 if !online.recentTracks.isEmpty {

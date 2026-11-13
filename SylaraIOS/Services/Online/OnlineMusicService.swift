@@ -598,6 +598,20 @@ final class OnlineMusicService {
         }
     }
 
+    /// 取消收藏一个已收藏的歌单（长按"我的歌单"里的收藏卡触发）。
+    ///
+    /// Only meaningful for collected playlists: the account's own playlists
+    /// (including 我的喜欢) cannot be un-collected, and the view only offers
+    /// this entry when `isOwned` is false. The card fades out through the
+    /// grid's own opacity transition once the reloaded list lands.
+    func unsubscribePlaylist(_ playlist: NeteasePlaylist) async throws {
+        guard let netease else { throw OnlineMusicError.notConfigured }
+        try await netease.subscribePlaylist(id: playlist.id, subscribe: false)
+        if let userID = account?.userID {
+            myPlaylists = (try? await netease.userPlaylists(userID: userID)) ?? myPlaylists
+        }
+    }
+
     // MARK: - 自检
 
     /// Walks the four calls the feature depends on and reports what each one
