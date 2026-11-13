@@ -291,7 +291,10 @@ extension NeteaseMusicProvider {
         guard let userID = response.profile?.userId ?? response.account?.id, userID > 0 else {
             return nil
         }
-        let tier = await vipLevel(userID: userID)
+        let tier = await vipLevel(
+            userID: userID,
+            profileType: response.profile?.vipType
+        )
         return NeteaseAccount(
             userID: userID,
             nickname: response.profile?.nickname ?? "",
@@ -300,11 +303,16 @@ extension NeteaseMusicProvider {
         )
     }
 
-    /// The account's paid tier, used only for the badge next to its name.
+    /// The account's paid tier, used for the badge next to its name.
     ///
-    /// A failure is not worth surfacing: the account is still valid, and the
-    /// badge simply does not appear.
-    private func vipLevel(userID: Int64) async -> NeteaseVipLevel {
+    /// `redVipLevel` is a **growth level**, not a membership flag — ordinary
+    /// accounts and lapsed members keep a non-zero value, which is why any
+    /// logic based on it showed a gold badge to everybody. The actual
+    /// entitlement is `musicPackage.expireTime` (or `associator.expireTime`),
+    /// a millisecond timestamp: only a future one means an active membership.
+    /// A past one is definitive proof the membership lapsed, even though the
+    /// type fields still read non-zero.
+    private func vipLevel(userID: Int64, profileType: Int?) async -> NeteaseVipLevel {
         guard let data = try? await weapiData(
             "music-vip-membership/client/vip/info",
             body: ["userId": userID]
@@ -312,21 +320,31 @@ extension NeteaseMusicProvider {
             return .none
         }
         let info = response.data
-        // `vipType` stays non-zero after the subscription lapses — the server
-        // only stops honouring it at `expireTime`. Without this check a lapsed
-        // member kept the gold badge forever.
-        let rawExpire = info?.expireTime ?? 0
-        let expireSeconds = rawExpire > 1_000_000_000_000 ? rawExpire / 1000 : rawExpire
-        if expireSeconds > 0, Date().timeIntervalSince1970 > expireSeconds {
-            return .none
+        let now = Date().timeIntervalSince1970
+        // Some generations of the endpoint reply with seconds instead; both
+        // shapes are far apart in magnitude, so the unit is unambiguous.
+        func seconds(_ raw: Double?) -> Double? {
+            guard let raw, raw > 0 else { return nil }
+            return raw > 1_000_000_000_000 ? raw / 1000 : raw
         }
-        if (info?.svipType ?? 0) > 0 {
+        let expiries = [
+            info?.musicPackage?.expireTime,
+            info?.associator?.expireTime,
+            info?.expireTime
+        ].compactMap(seconds)
+
+        if !expiries.isEmpty {
+            guard expiries.contains(where: { $0 > now }) else { return .none }
+        } else {
+            // No expiry field at all: fall back to the account endpoint's own
+            // type flag. Never to `redVipLevel`.
+            guard (profileType ?? 0) > 0 else { return .none }
+        }
+
+        if (info?.svipType ?? 0) > 0 || (profileType ?? 0) >= 11 {
             return .svip
         }
-        if (info?.vipType ?? 0) > 0 || (info?.redVipLevel ?? 0) > 0 {
-            return .vip
-        }
-        return .none
+        return .vip
     }
 
     /// Playlists the account created plus the ones it collected.
@@ -702,6 +720,9 @@ private struct AccountResponse: Decodable {
         let userId: Int64?
         let nickname: String?
         let avatarUrl: String?
+        /// 0 on an ordinary or lapsed account; non-zero on an active member.
+        /// Used only when the vip/info endpoint gives no expiry field.
+        let vipType: Int?
     }
     struct Account: Decodable {
         let id: Int64?
@@ -780,14 +801,21 @@ private struct StreamResponse: Decodable {
 
 /// VIP 信息。字段名在三代接口之间换过几次，因此全部按可选解码。
 private struct VipResponse: Decodable {
+    /// A paid entitlement. `expireTime` is milliseconds in the current API,
+    /// seconds in some older generations.
+    struct Entitlement: Decodable {
+        let vipCode: Int?
+        let expireTime: Double?
+    }
+
     struct Info: Decodable {
         let vipType: Int?
         let svipType: Int?
+        /// Growth level — NOT proof of membership.
         let redVipLevel: Int?
-        /// The membership's end, in seconds or milliseconds depending on which
-        /// generation of the endpoint answered. Read to tell a lapsed member
-        /// from an active one — `vipType` alone does not.
         let expireTime: Double?
+        let musicPackage: Entitlement?
+        let associator: Entitlement?
     }
 
     let data: Info?

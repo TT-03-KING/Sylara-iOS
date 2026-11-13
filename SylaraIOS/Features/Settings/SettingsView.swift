@@ -315,10 +315,8 @@ struct SettingsView: View {
                     : "未登录，部分歌曲无法播放"
             ) {
                 HStack(spacing: Sp.s) {
-                    if online.session.isLoggedIn,
-                       let level = online.account?.vipLevel,
-                       level != .none {
-                        VipBadge(level: level)
+                    if online.session.isLoggedIn, online.account != nil {
+                        VipBadge(level: online.account?.vipLevel ?? .none)
                     }
                     Button(online.session.isLoggedIn ? "退出" : "登录") {
                         if online.session.isLoggedIn {

@@ -92,8 +92,10 @@ struct SearchView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    if let level = online.account?.vipLevel, level != .none {
-                        VipBadge(level: level)
+                    // A grey marker for an ordinary account, gold only when
+                    // the membership is active.
+                    if online.account != nil {
+                        VipBadge(level: online.account?.vipLevel ?? .none)
                     }
                 }
             }

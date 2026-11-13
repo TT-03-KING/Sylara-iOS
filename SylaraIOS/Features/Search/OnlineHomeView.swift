@@ -310,28 +310,44 @@ struct OnlineGridCard: View {
     }
 }
 
-/// The gold tier marker shown next to the account name.
+/// The membership marker next to the account name: gold only for an active
+/// membership, muted grey for an ordinary account.
 struct VipBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
     let level: NeteaseVipLevel
 
     var body: some View {
-        Text(level.label ?? "")
+        Text(level.label ?? "VIP")
             .font(.system(size: 9, weight: .heavy))
-            .foregroundStyle(Color(red: 0.32, green: 0.20, blue: 0.02))
+            .foregroundStyle(foreground)
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
-            .background(
-                Capsule().fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.99, green: 0.87, blue: 0.52),
-                            Color(red: 0.86, green: 0.66, blue: 0.24)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
+            .background {
+                if level == .none {
+                    Capsule().fill(
+                        colorScheme == .dark
+                            ? Color.white.opacity(0.16)
+                            : Color.black.opacity(0.10)
                     )
-                )
-            )
-            .accessibilityLabel(level.label ?? "")
+                } else {
+                    Capsule().fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.99, green: 0.87, blue: 0.52),
+                                Color(red: 0.86, green: 0.66, blue: 0.24)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+            }
+            .accessibilityLabel(level == .none ? "非会员" : (level.label ?? "会员"))
+    }
+
+    private var foreground: Color {
+        level == .none
+            ? .secondary
+            : Color(red: 0.32, green: 0.20, blue: 0.02)
     }
 }
