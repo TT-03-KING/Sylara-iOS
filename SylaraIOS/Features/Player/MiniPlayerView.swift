@@ -24,6 +24,13 @@ struct MiniPlayerView: View {
     @State private var dragX: CGFloat = 0
     @State private var dragAxis: DragAxis?
 
+    /// How lifted the bar is, 0...1. Kept separately from `dragX` on purpose:
+    /// the commit shifts `dragX` by a whole page to hand the track over to the
+    /// next song, and anything derived from it jumped at that instant — the bar
+    /// visibly popped bigger for one frame, then eased back. This value only
+    /// follows the finger.
+    @State private var lift: CGFloat = 0
+
     private var artworkSide: CGFloat { max(26, barHeight - 14) }
     private var artworkRadius: CGFloat { artworkSide * 0.24 }
     private var barCornerRadius: CGFloat { barHeight / 2 }
@@ -62,25 +69,41 @@ struct MiniPlayerView: View {
                         - artworkSide - controlsWidth - rowSpacing * 2
                 )
                 let pitch = stripWidth + stripGap
-                let progress = min(1, abs(dragX) / max(1, pitch))
 
-                HStack(spacing: rowSpacing) {
-                    cover(for: song)
-                    track(for: song, width: stripWidth, pitch: pitch)
+                ZStack(alignment: .trailing) {
+                    // The drag lives on a layer that is never scaled and never
+                    // re-shaped: scaling the view that owns a gesture changes
+                    // its coordinate space mid-gesture, and the drag used to be
+                    // cancelled half way — the strip froze with the finger still
+                    // moving, then a new gesture pulled it back to zero.
+                    Color.clear
+                        .contentShape(panelShape)
+                        .highPriorityGesture(dragGesture(pitch: pitch, stripWidth: stripWidth))
+                        .onTapGesture { openPlayer() }
+
+                    // Everything drawn is inert, so the touch always reaches the
+                    // layer above; the buttons get their own live copy on top.
+                    HStack(spacing: rowSpacing) {
+                        cover(for: song)
+                        track(for: song, width: stripWidth, pitch: pitch)
+                        Color.clear.frame(width: controlsWidth, height: 1)
+                    }
+                    .padding(.leading, leadingPadding)
+                    .padding(.trailing, trailingPadding)
+                    .frame(width: geometry.size.width, height: barHeight)
+                    .clipShape(panelShape)
+                    .glassPanel(cornerRadius: barCornerRadius)
+                    // Subtle: a wide shadow visually widens the capsule past
+                    // the tab bar's edges, which is exactly what it must not do.
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
+                    .scaleEffect(1 + 0.03 * lift)
+                    .allowsHitTesting(false)
+
                     controls(pitch: pitch)
+                        .padding(.trailing, trailingPadding)
+                        .scaleEffect(1 + 0.03 * lift)
                 }
-                .padding(.leading, leadingPadding)
-                .padding(.trailing, trailingPadding)
                 .frame(width: geometry.size.width, height: barHeight)
-                .clipShape(panelShape)
-                .glassPanel(cornerRadius: barCornerRadius)
-                // Subtle: a wide shadow visually widens the capsule past the
-                // tab bar's edges, which is exactly what it must not do.
-                .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
-                .scaleEffect(1 + 0.03 * progress)
-                .contentShape(panelShape)
-                .gesture(dragGesture(pitch: pitch, stripWidth: stripWidth))
-                .onTapGesture { openPlayer() }
             }
             .frame(height: barHeight)
             .onDisappear { resetDragState() }
@@ -235,6 +258,7 @@ struct MiniPlayerView: View {
                 }
                 guard dragAxis == .horizontal else { return }
                 dragX = clamped(value.translation.width, limit: limit)
+                lift = min(1, abs(dragX) / max(1, limit))
             }
             .onEnded { value in
                 defer { dragAxis = nil }
@@ -248,6 +272,7 @@ struct MiniPlayerView: View {
                 } else {
                     withAnimation(Self.settle) {
                         dragX = 0
+                        lift = 0
                     }
                 }
             }
@@ -256,6 +281,7 @@ struct MiniPlayerView: View {
     private func resetDragState() {
         dragAxis = nil
         dragX = 0
+        lift = 0
     }
 
     /// Handles the commit without ever moving the track twice.
@@ -272,6 +298,7 @@ struct MiniPlayerView: View {
         guard hasNeighbour else {
             withAnimation(Self.settle) {
                 dragX = 0
+                lift = 0
             }
             return
         }
@@ -299,6 +326,7 @@ struct MiniPlayerView: View {
         DispatchQueue.main.async {
             withAnimation(Self.settle) {
                 dragX = 0
+                lift = 0
             }
         }
     }
