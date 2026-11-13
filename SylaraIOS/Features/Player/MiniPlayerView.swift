@@ -122,9 +122,12 @@ struct MiniPlayerView: View {
             }
             .scrollTargetLayout()
         }
-        // One song per page, snapped by the container width — no manual
-        // threshold, no predicted-translation guessing.
-        .scrollTargetBehavior(.paging)
+        // Aligned to each page's own geometry rather than to the container.
+        // Container paging recomputes the target from the lift-off position and
+        // velocity, so a page that is already 90% across still gets a separate
+        // little correction at the end — which reads as the text arriving in two
+        // steps. Page geometry snaps to the page you are actually on.
+        .scrollTargetBehavior(.viewAligned)
         .scrollPosition(id: pagerPosition)
         .scrollIndicators(.hidden)
         .frame(width: width, height: barHeight)
@@ -188,9 +191,13 @@ struct MiniPlayerView: View {
     // MARK: - Committing
 
     /// Cover cross-fade, and how long a pager has to sit still before the swipe
-    /// counts as a choice.
+    /// counts as a choice. Longer than the snap takes, so the song — and with it
+    /// every page's "is this the playing song" flag — never changes while the
+    /// pager is still decelerating. A commit landing mid-snap used to flip the
+    /// outgoing line's text, which is the second, smaller movement that was
+    /// visible at the end of a swipe.
     private static let crossfade = Animation.easeInOut(duration: 0.22)
-    private static let commitDelay: UInt64 = 160_000_000
+    private static let commitDelay: UInt64 = 320_000_000
 
     /// Plays whatever page the pager settled on.
     ///
