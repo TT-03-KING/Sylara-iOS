@@ -36,6 +36,7 @@ final class OnlineMusicService {
     private(set) var recommendedPlaylists: [NeteasePlaylist] = []
     private(set) var isLoadingHome = false
     private(set) var homeError: String?
+    @ObservationIgnored private var isRefreshingAccount = false
     @ObservationIgnored private var hasLoadedHome = false
     /// Bumped whenever the cached home is invalidated.
     @ObservationIgnored private var homeGeneration = 0
@@ -251,6 +252,16 @@ final class OnlineMusicService {
 
     // MARK: - 歌词
 
+    /// How many passes the lyrics lookup makes before settling on a miss, and
+    /// how long it waits between passes.
+    ///
+    /// Song start is when the connection is busiest — stream, artwork and this
+    /// request all fire together — so a single failed round trip used to lock in
+    /// a session-long "no lyrics". Two retries a second apart rescue the
+    /// transient failures without meaningfully delaying the real answer.
+    private static let lyricsFetchAttempts = 3
+    private static let lyricsRetryDelay: TimeInterval = 1.2
+
     /// Provider lyrics first, lrclib second.
     ///
     /// Order matters: the platform's own lyric is timed against the exact
@@ -262,19 +273,26 @@ final class OnlineMusicService {
         if let cached = lyricsCache[cacheKey] { return cached }
         if lyricsMisses.contains(cacheKey) { return nil }
 
-        if let provider, let payload = try? await provider.lyrics(for: track), !payload.isEmpty {
-            lyricsCache[cacheKey] = payload
-            return payload
-        }
+        for attempt in 0..<Self.lyricsFetchAttempts {
+            if attempt > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(Self.lyricsRetryDelay * 1_000_000_000))
+                if Task.isCancelled { return nil }
+            }
 
-        if let text = await lyricsFallback.lyrics(
-            title: track.title,
-            artist: track.artist,
-            album: track.album
-        ) {
-            let payload = OnlineLyricsPayload(lrc: text, translation: nil)
-            lyricsCache[cacheKey] = payload
-            return payload
+            if let provider, let payload = try? await provider.lyrics(for: track), !payload.isEmpty {
+                lyricsCache[cacheKey] = payload
+                return payload
+            }
+
+            if let text = await lyricsFallback.lyrics(
+                title: track.title,
+                artist: track.artist,
+                album: track.album
+            ) {
+                let payload = OnlineLyricsPayload(lrc: text, translation: nil)
+                lyricsCache[cacheKey] = payload
+                return payload
+            }
         }
 
         // Negative results are remembered for the session only. Keeping them
@@ -284,6 +302,34 @@ final class OnlineMusicService {
     }
 
     // MARK: - 首页
+
+    /// Re-fetches just the account (nickname, VIP tier) without rebuilding the
+    /// whole shelf.
+    ///
+    /// VIP state changes outside the app — a subscription lapsing, a pass
+    /// expiring — and the home is cached for the session, so the badge kept
+    /// showing a tier the account no longer had until the app was restarted.
+    func refreshAccount() async {
+        guard let netease, session.isLoggedIn else { return }
+        if isRefreshingAccount { return }
+        isRefreshingAccount = true
+        defer { isRefreshingAccount = false }
+        do {
+            guard let resolved = try await netease.account() else { return }
+            account = resolved
+        } catch {
+            // A failed refresh keeps the cached account; nothing on screen
+            // depends on this call succeeding.
+            AppLog.log("Account refresh failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Light account refresh for tab re-appearances, where the full load would
+    /// be a session-cache hit anyway.
+    func refreshAccountIfLoaded() async {
+        guard hasLoadedHome else { return }
+        await refreshAccount()
+    }
 
     /// Loads the account, its playlists and the daily recommendations.
     ///

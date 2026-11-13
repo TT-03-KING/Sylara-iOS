@@ -301,37 +301,36 @@ struct FavoritesView: View {
                 .animation(Motion.cell, value: displayedOrderKey)
             }
         case .list:
-            List(filteredSongs) { song in
-                SongListRow(
-                    song: song,
-                    isSelecting: isSelecting,
-                    isSelected: selectedIDs.contains(song.id),
-                    isCurrent: player.currentSong?.id == song.id,
-                    isPlaying: player.isPlaying
-                )
-                .contextMenu {
-                    contextMenu(for: song)
+            // ScrollView + LazyVStack, the same construction as the 音乐 tab —
+            // a `List` paints its own row surfaces that read as flat white or
+            // black bands over the page background, where the library tab's
+            // rows sit straight on the wallpaper.
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(filteredSongs) { song in
+                        SongListRow(
+                            song: song,
+                            isSelecting: isSelecting,
+                            isSelected: selectedIDs.contains(song.id),
+                            isCurrent: player.currentSong?.id == song.id,
+                            isPlaying: player.isPlaying
+                        )
+                        .padding(.horizontal, Sp.gutter)
+                        .padding(.vertical, Sp.s + 1)
+                        .contextMenu {
+                            contextMenu(for: song)
+                        }
+                        .onTapGesture {
+                            handleTap(song)
+                        }
+                        Divider()
+                            .padding(.leading, LayoutMetrics.songRowSeparatorInset)
+                    }
                 }
-                .onTapGesture {
-                    handleTap(song)
-                }
+                .padding(.top, Sp.s)
+                .padding(.bottom, listBottomPadding)
             }
-            .listStyle(.plain)
-            // The scroll view paints white behind a plain list; clearing it lets
-            // the page background through instead of ending in a hard edge.
-            .scrollContentBackground(.hidden)
-            // A default `List` indents its rows about 16pt, which no longer lined
-            // up with the grid's leading edge. Matching them keeps the left edge
-            // stable when the view style is switched.
-            .listRowInsets(
-                EdgeInsets(
-                    top: Sp.s + 1,
-                    leading: Sp.gutter,
-                    bottom: Sp.s + 1,
-                    trailing: Sp.gutter
-                )
-            )
-            .safeAreaPadding(.bottom, listBottomPadding)
+            .scrollIndicators(.hidden)
         }
     }
 

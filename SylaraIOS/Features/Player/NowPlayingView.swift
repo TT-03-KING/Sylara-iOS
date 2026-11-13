@@ -617,28 +617,13 @@ struct NowPlayingView: View {
                 Text(timeText(isScrubbing ? scrubProgress * player.duration : player.currentTime))
                     .font(.system(size: Self.timeReadoutSize, weight: .semibold).monospacedDigit())
                 Spacer()
-                // A stalled buffer is not the same as a pause: saying so keeps the
-                // readout honest while the player catches up. It is an overlay so
-                // the row keeps exactly the same layout whether it shows or not;
-                // inserting it between the two times shifted them sideways.
                 Text(remainingTimeText(
                     isScrubbing ? scrubProgress * player.duration : player.currentTime,
                     duration: player.duration
                 ))
                 .font(.system(size: Self.timeReadoutSize, weight: .semibold).monospacedDigit())
-                .overlay(alignment: .center) {
-                    if player.isBuffering, !isScrubbing {
-                        Text("缓冲中…")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(settings.playerTextColor.opacity(0.62))
-                            .padding(.horizontal, Sp.s)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .transition(.opacity)
-                    }
-                }
             }
             .foregroundStyle(settings.playerTextColor.opacity(0.72))
-            .animation(Motion.toast, value: player.isBuffering)
         }
     }
 

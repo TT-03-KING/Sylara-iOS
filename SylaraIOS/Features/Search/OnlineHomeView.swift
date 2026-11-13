@@ -59,7 +59,12 @@ struct OnlineHomeView: View {
         }
         .scrollIndicators(.hidden)
         .refreshable { await online.loadHome(force: true) }
-        .task { await online.loadHome() }
+        .task {
+            // Re-appearances of this tab get a light account refresh (nickname,
+            // VIP badge) before the cached home short-circuits the full load.
+            await online.refreshAccountIfLoaded()
+            await online.loadHome()
+        }
         .sheet(isPresented: $showsLogin) {
             OnlineLoginSheet()
         }
