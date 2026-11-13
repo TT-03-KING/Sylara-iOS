@@ -185,37 +185,77 @@ struct SettingsView: View {
     private var appearanceSection: some View {
         @Bindable var settings = settings
 
-        return Section("外观") {
-            Picker("主题", selection: $settings.appearance) {
-                ForEach(AppAppearance.allCases) { appearance in
-                    Label(appearance.title, systemImage: appearance.icon).tag(appearance)
+        return Group {
+            Section("外观") {
+                Picker("主题", selection: $settings.appearance) {
+                    ForEach(AppAppearance.allCases) { appearance in
+                        Label(appearance.title, systemImage: appearance.icon).tag(appearance)
+                    }
                 }
+                .pickerStyle(.inline)
+                .pageRow()
+
+                if settings.supportsLockScreenFullScreenEffect {
+                    SettingsRow(
+                        title: "锁屏全屏特效",
+                        detail: "用当前封面作为锁屏全屏背景"
+                    ) {
+                        Toggle("锁屏全屏特效", isOn: $settings.lockScreenFullScreenEffect)
+                            .labelsHidden()
+                            .onChange(of: settings.lockScreenFullScreenEffect) { _, _ in
+                                player.refreshNowPlaying()
+                            }
+                    }
+                }
+
+                NavigationLink {
+                    PageBackgroundSettingsView()
+                } label: {
+                    SettingsLinkRow(
+                        title: "页面背景",
+                        summary: settings.pageBackgroundStyle.title
+                    )
+                }
+                .pageRow()
             }
-            .pickerStyle(.inline)
+
+            Section {
+            VStack(alignment: .leading, spacing: Sp.xs) {
+                HStack {
+                    Text("面板不透明度")
+                    Spacer()
+                    Text("\(Int((settings.miniPlayerOpacity * 100).rounded()))%")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Slider(value: $settings.miniPlayerOpacity, in: 0...0.7, step: 0.01)
+                    .accessibilityLabel("迷你播放栏不透明度")
+            }
             .pageRow()
 
-            if settings.supportsLockScreenFullScreenEffect {
-                SettingsRow(
-                    title: "锁屏全屏特效",
-                    detail: "用当前封面作为锁屏全屏背景"
-                ) {
-                    Toggle("锁屏全屏特效", isOn: $settings.lockScreenFullScreenEffect)
-                        .labelsHidden()
-                        .onChange(of: settings.lockScreenFullScreenEffect) { _, _ in
-                            player.refreshNowPlaying()
-                        }
+            VStack(alignment: .leading, spacing: Sp.xs) {
+                HStack {
+                    Text("磨砂程度")
+                    Spacer()
+                    Text("\(Int((settings.miniPlayerFrost * 100).rounded()))%")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
                 }
-            }
-
-            NavigationLink {
-                PageBackgroundSettingsView()
-            } label: {
-                SettingsLinkRow(
-                    title: "页面背景",
-                    summary: settings.pageBackgroundStyle.title
-                )
+                Slider(value: $settings.miniPlayerFrost, in: 0...1, step: 0.01)
+                    .accessibilityLabel("迷你播放栏磨砂程度")
             }
             .pageRow()
+
+            Button("恢复默认") {
+                settings.miniPlayerOpacity = 0.28
+                settings.miniPlayerFrost = 0
+            }
+            .pageRow()
+        } header: {
+            Text("迷你播放栏")
+        } footer: {
+            Text("不透明度越高面板越实，磨砂越高越朦胧；调到 0% 磨砂就是清透玻璃。")
+        }
         }
     }
 

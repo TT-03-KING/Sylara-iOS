@@ -42,25 +42,17 @@ struct SearchView: View {
                 // that does nothing. Per-song actions live in the row's
                 // long-press menu.
                 ToolbarItem(placement: .principal) {
-                    Group {
-                        if hasQuery {
-                            PageTitle(title: "搜索")
-                        } else {
-                            greetingTitle
-                        }
+                    if hasQuery {
+                        PageTitle(title: "搜索")
+                    } else {
+                        greetingTitle
                     }
-                    // Attached to a toolbar view, not to the whole content: on
-                    // the content the drawer starts visible on some devices and
-                    // is pulled down together with the refresh control. From the
-                    // toolbar it starts hidden and is only revealed by a
-                    // pull-down, matching the other tabs.
-                    .searchable(
-                        text: $searchText,
-                        placement: .navigationBarDrawer(displayMode: .automatic),
-                        prompt: "搜索在线歌曲"
-                    )
                 }
             }
+            // System-drawn search field, attached to the content exactly like
+            // the 音乐 / 喜爱 / 歌单 tabs. (Hanging `.searchable` off a toolbar
+            // item made the field disappear altogether on some devices.)
+            .searchable(text: $searchText, prompt: "搜索在线歌曲")
             .dismissesKeyboardOnInteraction()
             .onChange(of: searchText) { _, newValue in
                 online.search(newValue)

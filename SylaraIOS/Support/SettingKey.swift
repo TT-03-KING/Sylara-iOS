@@ -56,6 +56,8 @@ enum SettingKey: String {
     case pageBackgroundDim = "sylara.ios.pageBackgroundDim"
     case pageBackgroundLift = "sylara.ios.pageBackgroundLift"
     case pageBackgroundBlur = "sylara.ios.pageBackgroundBlur"
+    case miniPlayerOpacity = "sylara.ios.miniPlayerOpacity"
+    case miniPlayerFrost = "sylara.ios.miniPlayerFrost"
 
     // Navigation
     case selectedTab = "sylara.ios.selectedTab"

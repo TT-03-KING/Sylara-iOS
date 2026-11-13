@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MiniPlayerView: View {
+    @Environment(AppSettings.self) private var settings
     @Environment(AudioPlayerService.self) private var player
     let openPlayer: () -> Void
 
@@ -90,7 +91,11 @@ struct MiniPlayerView: View {
             .accessibilityHidden(!isCurrent)
         }
         .padding(7)
-        .glassPanel(cornerRadius: Rd.card)
+        .glassPanel(
+            cornerRadius: Rd.card,
+            tintOpacity: settings.miniPlayerOpacity,
+            frost: settings.miniPlayerFrost
+        )
         .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
         .contentShape(Rectangle())
         .allowsHitTesting(isCurrent)

@@ -141,6 +141,17 @@ final class AppSettings {
         didSet { defaults.set(pageBackgroundBlur, forKey: SettingKey.pageBackgroundBlur.rawValue) }
     }
 
+    /// Opacity of the mini player's own glass panel, 0...0.7.
+    var miniPlayerOpacity: Double {
+        didSet { defaults.set(miniPlayerOpacity, forKey: SettingKey.miniPlayerOpacity.rawValue) }
+    }
+
+    /// How much system frosting is layered over the mini player, 0...1.
+    /// 0 is a clear glass tint, 1 is the full ultra-thin material.
+    var miniPlayerFrost: Double {
+        didSet { defaults.set(miniPlayerFrost, forKey: SettingKey.miniPlayerFrost.rawValue) }
+    }
+
     /// True when the device can render the full-screen lock screen effect.
     var supportsLockScreenFullScreenEffect: Bool {
         if #available(iOS 26.0, *) { return true }
@@ -193,6 +204,8 @@ final class AppSettings {
         pageBackgroundDim = defaults.object(forKey: SettingKey.pageBackgroundDim.rawValue) as? Double ?? 0.35
         pageBackgroundLift = defaults.object(forKey: SettingKey.pageBackgroundLift.rawValue) as? Double ?? 0.15
         pageBackgroundBlur = defaults.object(forKey: SettingKey.pageBackgroundBlur.rawValue) as? Double ?? 12
+        miniPlayerOpacity = defaults.object(forKey: SettingKey.miniPlayerOpacity.rawValue) as? Double ?? 0.28
+        miniPlayerFrost = defaults.object(forKey: SettingKey.miniPlayerFrost.rawValue) as? Double ?? 0
     }
 
     func snapshot() -> AppSettingsSnapshot {
@@ -224,7 +237,9 @@ final class AppSettings {
             pageBackgroundImageName: pageBackgroundImageName,
             pageBackgroundDim: pageBackgroundDim,
             pageBackgroundLift: pageBackgroundLift,
-            pageBackgroundBlur: pageBackgroundBlur
+            pageBackgroundBlur: pageBackgroundBlur,
+            miniPlayerOpacity: miniPlayerOpacity,
+            miniPlayerFrost: miniPlayerFrost
         )
     }
 
@@ -266,6 +281,8 @@ final class AppSettings {
         pageBackgroundDim = min(0.7, max(0, snapshot.pageBackgroundDim ?? pageBackgroundDim))
         pageBackgroundLift = min(0.7, max(0, snapshot.pageBackgroundLift ?? pageBackgroundLift))
         pageBackgroundBlur = min(30, max(0, snapshot.pageBackgroundBlur ?? pageBackgroundBlur))
+        miniPlayerOpacity = min(0.7, max(0, snapshot.miniPlayerOpacity ?? miniPlayerOpacity))
+        miniPlayerFrost = min(1, max(0, snapshot.miniPlayerFrost ?? miniPlayerFrost))
     }
 
     /// Restores every setting to the value a fresh install would read. The
@@ -304,7 +321,9 @@ final class AppSettings {
         pageBackgroundImageName: nil,
         pageBackgroundDim: 0.35,
         pageBackgroundLift: 0.15,
-        pageBackgroundBlur: 12
+        pageBackgroundBlur: 12,
+        miniPlayerOpacity: 0.28,
+        miniPlayerFrost: 0
     )
 
     func setPlayerTextColor(_ color: Color) {

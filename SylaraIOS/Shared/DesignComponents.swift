@@ -96,6 +96,10 @@ struct ToastView: View {
 
 struct GlassPanel: ViewModifier {
     var cornerRadius: CGFloat = Rd.panel
+    /// Opacity of the tinted glass. `nil` keeps the panel's own default.
+    var tintOpacity: Double? = nil
+    /// How much system frosting is layered in, 0...1. 0 is clear glass.
+    var frost: Double = 0
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -106,21 +110,29 @@ struct GlassPanel: ViewModifier {
     }
 
     /// A translucent colour rather than a material. The page wallpaper is
-    /// already blurred; putting `.ultraThinMaterial` on top blurred it a second
-    /// time and the mini player read as a grey fog. A plain tint keeps the
-    /// background visible through the panel while the stroke gives it an edge.
+    /// already blurred; putting a full material on top blurred it a second
+    /// time and the mini player read as a grey fog. `frost` adds that layer
+    /// back by degree, so the user can choose how frosted the glass is.
     private var panelFill: Color {
-        colorScheme == .dark
-            ? Color.black.opacity(0.18)
-            : Color.white.opacity(0.42)
+        let alpha = min(1, max(0, tintOpacity ?? (colorScheme == .dark ? 0.18 : 0.42)))
+        return colorScheme == .dark
+            ? Color.black.opacity(alpha)
+            : Color.white.opacity(alpha)
     }
 
     func body(content: Content) -> some View {
         content
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(panelFill)
-            )
+            .background {
+                ZStack {
+                    if frost > 0 {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                            .opacity(min(1, max(0, frost)))
+                    }
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(panelFill)
+                }
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .stroke(strokeColor, lineWidth: 0.5)
@@ -129,8 +141,18 @@ struct GlassPanel: ViewModifier {
 }
 
 extension View {
-    func glassPanel(cornerRadius: CGFloat = Rd.panel) -> some View {
-        modifier(GlassPanel(cornerRadius: cornerRadius))
+    func glassPanel(
+        cornerRadius: CGFloat = Rd.panel,
+        tintOpacity: Double? = nil,
+        frost: Double = 0
+    ) -> some View {
+        modifier(
+            GlassPanel(
+                cornerRadius: cornerRadius,
+                tintOpacity: tintOpacity,
+                frost: frost
+            )
+        )
     }
 
     /// Hides the keyboard when the user taps outside the search field or
