@@ -52,6 +52,53 @@ struct MiniPlayerView: View {
             if value == nil { value = id }
             if settled == nil { settled = id }
         }
+
+        /// Watches for the decelerating pager's landing page and hands it to
+        /// `snap` the moment it is known. Polling instead of a single delayed
+        /// check on purpose: when deceleration *starts*, the position binding
+        /// usually still holds the previous page — the scroll view only writes
+        /// the landing id once it has committed to it. A one-shot check at
+        /// +0.05s therefore read the stale id, saw `target == settled`, and
+        /// never intercepted, leaving the system's slow `viewAligned` spring
+        /// to crawl the last stretch on its own.
+        var snapTask: Task<Void, Never>?
+
+        func beginSnapMonitoring(snap: @escaping (UUID) -> Void) {
+            snapTask?.cancel()
+            snapTask = Task { @MainActor in
+                var lastSeen: UUID?
+                var stableTicks = 0
+                // Roughly one frame per tick, and long enough to cover even a
+                // slow flick before falling back to the system's own settle.
+                for _ in 0..<30 {
+                    try? await Task.sleep(nanoseconds: 16_000_000)
+                    if Task.isCancelled { return }
+                    guard let current = value else { return }
+                    // The binding can legitimately still hold the previous
+                    // (== settled) id early in the deceleration; that is not a
+                    // reason to give up — keep polling until the landing page
+                    // shows up or the window closes.
+                    if current == settled { continue }
+                    if current == lastSeen {
+                        stableTicks += 1
+                        if stableTicks >= 3 {
+                            snap(current)
+                            return
+                        }
+                    } else {
+                        // Still flying through pages; wait for the id to stop
+                        // changing before committing to it.
+                        stableTicks = 0
+                        lastSeen = current
+                    }
+                }
+            }
+        }
+
+        func cancelSnapMonitoring() {
+            snapTask?.cancel()
+            snapTask = nil
+        }
     }
 
     /// Finishes a swipe with the bar's own curve instead of the scroll view's.
@@ -69,14 +116,21 @@ struct MiniPlayerView: View {
         @ViewBuilder
         func body(content: Content) -> some View {
             if #available(iOS 18.0, *) {
-                content.onScrollPhaseChange { _, phase in
-                    guard phase == .decelerating else { return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        guard let target = position.value,
-                              target != position.settled else { return }
-                        snap(target)
+                content
+                    .onScrollPhaseChange { _, phase in
+                        guard phase == .decelerating else {
+                            // Flick cancelled mid-air (user grabbed the pager
+                            // again) — stop watching, the new gesture restarts
+                            // monitoring on its own deceleration.
+                            if phase == .interacting || phase == .idle {
+                                position.cancelSnapMonitoring()
+                            }
+                            return
+                        }
+                        position.beginSnapMonitoring { target in
+                            snap(target)
+                        }
                     }
-                }
             } else {
                 content
             }
@@ -289,7 +343,7 @@ struct MiniPlayerView: View {
     /// pager is still decelerating. A commit landing mid-snap used to flip the
     /// outgoing line's text, which is the second, smaller movement that was
     /// visible at the end of a swipe.
-    private static let crossfade = Animation.easeInOut(duration: 0.22)
+    private static let crossfade = Animation.easeInOut(duration: 0.4)
     private static let commitDelay: UInt64 = 320_000_000
 
     /// Plays whatever page the pager settled on.
