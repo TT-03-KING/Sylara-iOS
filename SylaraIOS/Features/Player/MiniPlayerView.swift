@@ -53,84 +53,35 @@ struct MiniPlayerView: View {
             if settled == nil { settled = id }
         }
 
-        /// Watches for the decelerating pager's landing page and hands it to
-        /// `snap` the moment it is known. Polling instead of a single delayed
-        /// check on purpose: when deceleration *starts*, the position binding
-        /// usually still holds the previous page — the scroll view only writes
-        /// the landing id once it has committed to it. A one-shot check at
-        /// +0.05s therefore read the stale id, saw `target == settled`, and
-        /// never intercepted, leaving the system's slow `viewAligned` spring
-        /// to crawl the last stretch on its own.
-        var snapTask: Task<Void, Never>?
-
-        func beginSnapMonitoring(snap: @escaping (UUID) -> Void) {
-            snapTask?.cancel()
-            snapTask = Task { @MainActor in
-                var lastSeen: UUID?
-                var stableTicks = 0
-                // Roughly one frame per tick, and long enough to cover even a
-                // slow flick before falling back to the system's own settle.
-                for _ in 0..<30 {
-                    try? await Task.sleep(nanoseconds: 16_000_000)
-                    if Task.isCancelled { return }
-                    guard let current = value else { return }
-                    // The binding can legitimately still hold the previous
-                    // (== settled) id early in the deceleration; that is not a
-                    // reason to give up — keep polling until the landing page
-                    // shows up or the window closes.
-                    if current == settled { continue }
-                    if current == lastSeen {
-                        stableTicks += 1
-                        if stableTicks >= 3 {
-                            snap(current)
-                            return
-                        }
-                    } else {
-                        // Still flying through pages; wait for the id to stop
-                        // changing before committing to it.
-                        stableTicks = 0
-                        lastSeen = current
-                    }
-                }
-            }
-        }
-
-        func cancelSnapMonitoring() {
-            snapTask?.cancel()
-            snapTask = nil
+        /// A user grab mid-flight ends any programmatic move at once, so the
+        /// gesture's own writes are honoured again without waiting for the
+        /// timed reset in `followPlaying`.
+        func endProgrammatic() {
+            isProgrammatic = false
         }
     }
 
-    /// Finishes a swipe with the bar's own curve instead of the scroll view's.
-    ///
-    /// `viewAligned` settles with the system's spring, which lands a fraction
-    /// late — the little bounce a swipe shows and the next button never does.
-    /// On iOS 18+ the landing page is taken over at the moment deceleration
-    /// starts and animated with the same ease the button uses, so both paths
-    /// move identically. If the page is not known yet, nothing is intercepted
-    /// and the system finishes as before.
+    /// Finishes a swipe exactly like the system pagers do — Apple Music and
+    /// NetEase included: the scroll view's own paging physics carry the page
+    /// in with one clean motion, and nothing ever retargets or re-animates it
+    /// halfway. Every interception scheme tried before (delayed `scrollTo`
+    /// snaps, poll-then-snap) fought the in-flight deceleration, and the race
+    /// showed up as a slow crawling tail, a missing animation, or a teleport.
     private struct PagerSettleCurve: ViewModifier {
         let position: PagerPosition
-        let snap: (UUID) -> Void
 
         @ViewBuilder
         func body(content: Content) -> some View {
             if #available(iOS 18.0, *) {
-                content
-                    .onScrollPhaseChange { _, phase in
-                        guard phase == .decelerating else {
-                            // Flick cancelled mid-air (user grabbed the pager
-                            // again) — stop watching, the new gesture restarts
-                            // monitoring on its own deceleration.
-                            if phase == .interacting || phase == .idle {
-                                position.cancelSnapMonitoring()
-                            }
-                            return
-                        }
-                        position.beginSnapMonitoring { target in
-                            snap(target)
-                        }
+                content.onScrollPhaseChange { _, phase in
+                    // The user grabbing the pager ends any programmatic move
+                    // instantly; without this, a swipe started during the
+                    // button's own animation would be swallowed until the
+                    // timed reset fired.
+                    if phase == .interacting {
+                        position.endProgrammatic()
                     }
+                }
             } else {
                 content
             }
@@ -270,16 +221,13 @@ struct MiniPlayerView: View {
             // Container paging recomputes the target from the lift-off position
             // and velocity, so a page that is already 90% across still got a
             // separate little correction at the end.
-            .scrollTargetBehavior(.viewAligned)
+            // System paging physics, one clean motion, no second correction.
+            .scrollTargetBehavior(.paging)
             .scrollPosition(id: pagerPosition)
             .scrollIndicators(.hidden)
             .frame(width: width, height: barHeight)
-            // Same curve as the next button.
-            .modifier(PagerSettleCurve(position: position) { id in
-                withAnimation(Self.crossfade) {
-                    proxy.scrollTo(id, anchor: .leading)
-                }
-            })
+            // Ends a programmatic move the moment the user grabs the pager.
+            .modifier(PagerSettleCurve(position: position))
             // Programmatic scrolling goes through the reader instead of the
             // position binding: writing that binding is what used to re-drive
             // the scroll a frame after it had already settled.
@@ -337,12 +285,10 @@ struct MiniPlayerView: View {
 
     // MARK: - Committing
 
-    /// Cover cross-fade, and how long a pager has to sit still before the swipe
-    /// counts as a choice. Longer than the snap takes, so the song — and with it
-    /// every page's "is this the playing song" flag — never changes while the
-    /// pager is still decelerating. A commit landing mid-snap used to flip the
-    /// outgoing line's text, which is the second, smaller movement that was
-    /// visible at the end of a swipe.
+    /// Cover cross-fade, and the programmatic scroll the next button uses.
+    /// A swipe needs to sit still for at least this long before it counts as
+    /// a choice — the song, and with it every page's "is this the playing
+    /// song" flag, must never change while the pager is still settling.
     private static let crossfade = Animation.easeInOut(duration: 0.4)
     private static let commitDelay: UInt64 = 320_000_000
 
@@ -387,9 +333,9 @@ struct MiniPlayerView: View {
         position.settled = id
         position.scrollTo?(id)
         // If the scroll view never reports the target — or the user grabs the
-        // pager mid-flight — stop treating its writes as ours once the animation
-        // would have finished.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+        // pager mid-flight (iOS 18+ clears the flag on .interacting) — stop
+        // treating its writes as ours once the 0.4s animation has finished.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
             position.isProgrammatic = false
         }
     }
@@ -482,7 +428,11 @@ private struct PageHeadline: View {
     }
 
     private var currentLyricText: String? {
-        guard let index = player.currentLyricIndex,
+        // The loaded document must belong to *this* song. Lyric loads are
+        // asynchronous; without the ownership check, a song whose lyrics load
+        // slowly could show the previous song's line under its own cover.
+        guard player.lyricsSongID == song.id,
+              let index = player.currentLyricIndex,
               player.lyricsDocument.lines.indices.contains(index) else {
             return nil
         }

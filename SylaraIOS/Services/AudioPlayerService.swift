@@ -29,6 +29,12 @@ final class AudioPlayerService {
     private(set) var currentLyricIndex: Int?
     private(set) var lyricsDocument: LyricsDocument = .empty
     private(set) var lyricsState: LyricsLoadState = .loading
+    /// Which song `lyricsDocument` belongs to. Every load clears it and every
+    /// finished load stamps it, so the interface can verify the document it is
+    /// about to show really is the playing song's — without this check, a slow
+    /// lyric load (or any path that swapped songs without a full lyric reset)
+    /// let the previous song's line keep showing under the new song's cover.
+    private(set) var lyricsSongID: UUID?
     private(set) var lyricsOffset: TimeInterval = 0
     /// Advances every time the position the audio is *actually* at changes on its
     /// own: a seek the player performed, not one the user is dragging towards.
@@ -909,6 +915,7 @@ final class AudioPlayerService {
             isPlaying = false
             lyricsDocument = .empty
             lyricsState = .unavailable
+            lyricsSongID = nil
             currentLyricIndex = nil
             nowPlayingService.clear()
             UserDefaults.standard.removeObject(forKey: SettingKey.lastSongID.rawValue)
@@ -953,6 +960,7 @@ final class AudioPlayerService {
         cachedSystemLyrics = nil
         lyricsDocument = .empty
         lyricsState = .unavailable
+        lyricsSongID = nil
         currentLyricIndex = nil
         lyricsOffset = 0
         rate = 1
@@ -1021,6 +1029,7 @@ final class AudioPlayerService {
         // song's position until the new document loads.
         lyricsDocument = .empty
         lyricsState = .loading
+        lyricsSongID = nil
         currentLyricIndex = nil
         // A seek belonging to the previous song must not bleed into this one.
         isPreviewingSeek = false
@@ -1771,6 +1780,7 @@ final class AudioPlayerService {
         // the previous track on the lock screen.
         lyricsDocument = .empty
         lyricsState = .loading
+        lyricsSongID = nil
         currentLyricIndex = nil
         syncPlaybackAnchor()
         updateNowPlaying()
@@ -2051,6 +2061,7 @@ final class AudioPlayerService {
         let songID = song.id
         lyricsDocument = .empty
         lyricsState = .loading
+        lyricsSongID = nil
         lyricsService.invalidate(songID: songID)
         onlineService.clearLyricsCache(for: song)
         Task { @MainActor in
@@ -2098,6 +2109,7 @@ final class AudioPlayerService {
         guard currentSong?.id == songID else { return }
         lyricsDocument = resolved
         lyricsState = resolved.lines.isEmpty ? .unavailable : .available
+        lyricsSongID = songID
         updateLyricIndex()
         updateNowPlaying()
     }
