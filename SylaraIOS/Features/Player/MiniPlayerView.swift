@@ -234,17 +234,19 @@ struct MiniPlayerView: View {
         withAnimation(Self.settleSpring) {
             dragOffset = forward ? -pitch : pitch
         } completion: {
-            if forward {
-                player.next()
-            } else {
-                player.previous(restartCurrent: false)
-            }
-            // The new song is already the centred card now. Letting this reset
-            // animate would slide a second time and undo the cross-fade.
+            // Both changes have to land in the same frame. Doing them as two
+            // separate assignments redrew once with the new song still sitting
+            // at ±pitch (and scaled down / faded), then again at 0 — the little
+            // jolt after the card had already slid fully into place.
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 dragOffset = 0
+                if forward {
+                    player.next()
+                } else {
+                    player.previous(restartCurrent: false)
+                }
             }
         }
     }

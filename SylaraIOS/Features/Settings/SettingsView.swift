@@ -220,42 +220,42 @@ struct SettingsView: View {
             }
 
             Section {
-            VStack(alignment: .leading, spacing: Sp.xs) {
-                HStack {
-                    Text("模糊程度")
-                    Spacer()
-                    Text("\(Int(settings.miniPlayerFrost.rounded())) pt")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                VStack(alignment: .leading, spacing: Sp.xs) {
+                    HStack {
+                        Text("毛玻璃强度")
+                        Spacer()
+                        Text("\(Int(settings.miniPlayerFrost.rounded()))%")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(value: $settings.miniPlayerFrost, in: 0...100, step: 1)
+                        .accessibilityLabel("迷你播放栏毛玻璃强度")
                 }
-                Slider(value: $settings.miniPlayerFrost, in: 0...20, step: 0.5)
-                    .accessibilityLabel("迷你播放栏模糊程度")
-            }
-            .pageRow()
+                .pageRow()
 
-            VStack(alignment: .leading, spacing: Sp.xs) {
-                HStack {
-                    Text("面板浓度")
-                    Spacer()
-                    Text("\(Int((settings.miniPlayerOpacity * 100).rounded()))%")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                VStack(alignment: .leading, spacing: Sp.xs) {
+                    HStack {
+                        Text("面板浓度")
+                        Spacer()
+                        Text("\(Int((settings.miniPlayerOpacity * 100).rounded()))%")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(value: $settings.miniPlayerOpacity, in: 0...0.7, step: 0.01)
+                        .accessibilityLabel("迷你播放栏面板浓度")
                 }
-                Slider(value: $settings.miniPlayerOpacity, in: 0...0.7, step: 0.01)
-                    .accessibilityLabel("迷你播放栏面板浓度")
-            }
-            .pageRow()
+                .pageRow()
 
-            Button("恢复默认") {
-                settings.miniPlayerFrost = 0
-                settings.miniPlayerOpacity = 0.28
+                Button("恢复默认") {
+                    settings.miniPlayerFrost = 45
+                    settings.miniPlayerOpacity = 0.12
+                }
+                .pageRow()
+            } header: {
+                Text("迷你播放栏")
+            } footer: {
+                Text("使用 iPhone 系统毛玻璃：从超薄到超厚五档连续过渡，实时模糊身后的壁纸。面板浓度只调玻璃底色深浅。")
             }
-            .pageRow()
-        } header: {
-            Text("迷你播放栏")
-        } footer: {
-            Text("模糊程度是真实的高斯模糊半径，越大越朦胧；面板浓度只调玻璃底色深浅。")
-        }
         }
     }
 

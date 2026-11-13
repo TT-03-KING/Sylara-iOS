@@ -96,9 +96,10 @@ struct ToastView: View {
 
 struct GlassPanel: ViewModifier {
     var cornerRadius: CGFloat = Rd.panel
-    /// Opacity of the tinted glass. `nil` keeps the panel's own default.
+    /// Opacity of the tint laid over the glass. `nil` keeps the panel default.
     var tintOpacity: Double? = nil
-    /// Blur radius of the frosted layer in points, 0...20. 0 is clear glass.
+    /// Frosting strength, 0...100. Maps onto the five real system material
+    /// grades, with a continuous blend between neighbouring ones.
     var frost: Double = 0
 
     @Environment(\.colorScheme) private var colorScheme
@@ -109,12 +110,10 @@ struct GlassPanel: ViewModifier {
         colorScheme == .dark ? .white.opacity(0.18) : .black.opacity(0.08)
     }
 
-    /// A translucent colour rather than a material. The page wallpaper is
-    /// already blurred; putting a full material on top blurred it a second
-    /// time and the mini player read as a grey fog. `frost` adds that layer
-    /// back by degree, so the user can choose how frosted the glass is.
+    /// Only a light tint: the system material below is what gives the panel
+    /// the frosted look, so a heavy colour here would just cover it up.
     private var panelFill: Color {
-        let alpha = min(1, max(0, tintOpacity ?? (colorScheme == .dark ? 0.18 : 0.42)))
+        let alpha = min(1, max(0, tintOpacity ?? (colorScheme == .dark ? 0.08 : 0.14)))
         return colorScheme == .dark
             ? Color.black.opacity(alpha)
             : Color.white.opacity(alpha)
@@ -124,17 +123,35 @@ struct GlassPanel: ViewModifier {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     }
 
+    /// One step per `Material` grade iOS offers, from ultra thin to ultra thick.
+    private var materialPosition: Double { min(4, max(0, frost / 25)) }
+    private var lowerGrade: Int { Int(materialPosition) }
+    private var gradeBlend: Double { materialPosition - Double(lowerGrade) }
+
+    /// The real thing: a system material samples and blurs whatever is behind
+    /// the panel, including the wallpaper, with the platform's own vibrancy.
+    /// A `.blur()` on a flat colour never did that — it only smeared the colour.
+    @ViewBuilder
+    private func systemMaterial(_ grade: Int) -> some View {
+        switch grade {
+        case 0: panelShape.fill(.ultraThinMaterial)
+        case 1: panelShape.fill(.thinMaterial)
+        case 2: panelShape.fill(.regularMaterial)
+        case 3: panelShape.fill(.thickMaterial)
+        default: panelShape.fill(.ultraThickMaterial)
+        }
+    }
+
     func body(content: Content) -> some View {
         content
             .background {
                 ZStack {
-                    // Only this layer is blurred, so the panel keeps a crisp
-                    // edge while the frosted glass behind it goes from clear to
-                    // hazy as the radius grows.
-                    panelShape
-                        .fill(.ultraThinMaterial)
-                        .opacity(min(1, max(0, frost / 12)))
-                        .blur(radius: CGFloat(min(20, max(0, frost))))
+                    systemMaterial(lowerGrade)
+                    // Blend into the next grade so the slider is continuous
+                    // instead of jumping between five fixed looks.
+                    if gradeBlend > 0.001, lowerGrade < 4 {
+                        systemMaterial(lowerGrade + 1).opacity(gradeBlend)
+                    }
                     panelShape.fill(panelFill)
                 }
                 .clipShape(panelShape)
