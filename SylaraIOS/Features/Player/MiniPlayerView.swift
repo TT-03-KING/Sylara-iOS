@@ -36,6 +36,51 @@ struct MiniPlayerView: View {
         /// meant every song change rebuilt the scroll view, and a rebuilt scroll
         /// view re-applies its position — the last little settle after a swipe.
         var scrollTo: ((UUID) -> Void)?
+        /// True while *we* are driving the pager (next button, lock screen,
+        /// track ending). The scroll view reports the ids it passes through on
+        /// the way, and those must not be mistaken for a swipe: committing them
+        /// is what made the bar jump forward and then straight back.
+        var isProgrammatic = false
+        /// The page the bar considers current: last committed, or last placed
+        /// programmatically. Used to tell "the pager has resolved a new page"
+        /// from "nothing happened yet".
+        var settled: UUID?
+
+        /// Guards against a nil position, which makes the scroll view fall back
+        /// to its first page — the flash of the queue's opening song.
+        func prepare(_ id: UUID) {
+            if value == nil { value = id }
+            if settled == nil { settled = id }
+        }
+    }
+
+    /// Finishes a swipe with the bar's own curve instead of the scroll view's.
+    ///
+    /// `viewAligned` settles with the system's spring, which lands a fraction
+    /// late — the little bounce a swipe shows and the next button never does.
+    /// On iOS 18+ the landing page is taken over at the moment deceleration
+    /// starts and animated with the same ease the button uses, so both paths
+    /// move identically. If the page is not known yet, nothing is intercepted
+    /// and the system finishes as before.
+    private struct PagerSettleCurve: ViewModifier {
+        let position: PagerPosition
+        let snap: (UUID) -> Void
+
+        @ViewBuilder
+        func body(content: Content) -> some View {
+            if #available(iOS 18.0, *) {
+                content.onScrollPhaseChange { _, phase in
+                    guard phase == .decelerating else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        guard let target = position.value,
+                              target != position.settled else { return }
+                        snap(target)
+                    }
+                }
+            } else {
+                content
+            }
+        }
     }
 
     @State private var position = PagerPosition()
@@ -67,18 +112,24 @@ struct MiniPlayerView: View {
         RoundedRectangle(cornerRadius: barCornerRadius, style: .continuous)
     }
 
-    /// Falls back to the playing song, so the pager opens on the right page
-    /// without a first-frame jump to the head of the queue. Writes land in the
-    /// box and schedule a commit — never in `@State`, so a swipe invalidates
-    /// nothing while it is in flight.
+    /// The pager's position, routed through a box instead of `@State` so the
+    /// scroll's own callbacks never invalidate the bar. Reads never touch the
+    /// player, so the scroll view cannot end up depending on the playing song.
     private var pagerPosition: Binding<UUID?> {
         Binding(
             // Deliberately does not fall back to the player: reading it here
             // would make the scroll view depend on the playing song, so every
-            // song change would rebuild it and re-apply its position. The
-            // initial page is set once, in `onAppear`.
+            // song change would rebuild it and re-apply its position.
             get: { position.value },
             set: { newValue in
+                // Writes that come from our own animated scroll are not a
+                // choice. Treating them as one committed the ids the pager
+                // passed through, so a single tap on "next" moved forward and
+                // then straight back again.
+                if position.isProgrammatic {
+                    if newValue == position.value { position.isProgrammatic = false }
+                    return
+                }
                 guard position.value != newValue else { return }
                 position.value = newValue
                 scheduleCommit(for: newValue)
@@ -110,7 +161,13 @@ struct MiniPlayerView: View {
                 .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
             }
             .frame(height: barHeight)
-            .onChange(of: player.currentSong?.id) { _, newValue in
+            // `initial: true` seeds the pager with the song that is already
+            // playing. Without it the position stayed nil, and a nil position
+            // makes the scroll view fall back to its first page — the flash of
+            // the queue's opening song before it jumped where it belonged.
+            .onChange(of: player.currentSong?.id, initial: true) { _, newValue in
+                guard let newValue else { return }
+                position.prepare(newValue)
                 followPlaying(newValue)
             }
             .onDisappear { position.commitTask?.cancel() }
@@ -163,6 +220,12 @@ struct MiniPlayerView: View {
             .scrollPosition(id: pagerPosition)
             .scrollIndicators(.hidden)
             .frame(width: width, height: barHeight)
+            // Same curve as the next button.
+            .modifier(PagerSettleCurve(position: position) { id in
+                withAnimation(Self.crossfade) {
+                    proxy.scrollTo(id, anchor: .leading)
+                }
+            })
             // Programmatic scrolling goes through the reader instead of the
             // position binding: writing that binding is what used to re-drive
             // the scroll a frame after it had already settled.
@@ -172,11 +235,10 @@ struct MiniPlayerView: View {
                         proxy.scrollTo(id, anchor: .leading)
                     }
                 }
-                // Opening page: the song that is already playing, so the bar
-                // does not start at the head of the queue and slide across.
-                if position.value == nil, let current = player.currentSong?.id {
-                    position.value = current
-                    DispatchQueue.main.async {
+                // Opening page: jump (unanimated) to the song that is already
+                // playing instead of starting at the head of the queue.
+                DispatchQueue.main.async {
+                    if let current = position.value {
                         proxy.scrollTo(current, anchor: .leading)
                     }
                 }
@@ -255,6 +317,7 @@ struct MiniPlayerView: View {
             } else if let index = player.queue.firstIndex(where: { $0.id == id }) {
                 player.playQueueIndex(index)
             }
+            position.settled = id
         }
     }
 
@@ -265,8 +328,16 @@ struct MiniPlayerView: View {
         // A swipe that has not committed yet must not fire after the player has
         // already moved somewhere else.
         position.commitTask?.cancel()
+        position.isProgrammatic = true
         position.value = id
+        position.settled = id
         position.scrollTo?(id)
+        // If the scroll view never reports the target — or the user grabs the
+        // pager mid-flight — stop treating its writes as ours once the animation
+        // would have finished.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            position.isProgrammatic = false
+        }
     }
 
     // MARK: - Content
