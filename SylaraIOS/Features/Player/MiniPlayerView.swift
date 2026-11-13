@@ -1,28 +1,41 @@
 import SwiftUI
 
+/// The bar that floats above the tab bar.
+///
+/// The swipe does not move the bar. It moves the song information *inside* it,
+/// the way the system music app does: the artwork on the left and the play
+/// button on the right are the two edges of that track, and anything sliding
+/// past them is clipped away. The bar itself only breathes up a couple of
+/// points while the drag is live, and switches to the neighbouring song —
+/// artwork included — once the swipe commits.
+///
+/// This replaced a design that slid three whole glass cards sideways. Every one
+/// of them carried its own material, shadow and artwork, and all of it was
+/// animated at once, which is what made the swipe feel heavy. Here exactly one
+/// material exists and it never animates: only text moves.
 struct MiniPlayerView: View {
     @Environment(AudioPlayerService.self) private var player
     let openPlayer: () -> Void
 
-    @State private var dragOffset: CGFloat = 0
-
-    /// Supplied by `RootView`, which reads it from the real tab bar so the two
-    /// bars line up on every device and OS.
+    /// Supplied by `RootView` from the real tab bar, so the two bars line up.
     var barHeight: CGFloat = LayoutMetrics.miniPlayerHeight
 
-    /// The artwork takes whatever height is left, so the card fills the bar
-    /// exactly; only the vertical padding is fixed.
-    private var artworkSide: CGFloat { max(32, barHeight - 12) }
-    private let cardPadding: CGFloat = 6
+    /// Horizontal travel of the information track. Positive drags to the right.
+    @State private var dragX: CGFloat = 0
+    @State private var dragAxis: DragAxis?
 
-    /// Fully rounded, like the tab bar: a capsule when the height is small
-    /// enough relative to the width, which it always is here.
+    /// The cover is inset equally top and bottom, which is what gives the bar
+    /// its equal margins instead of a slab of padding above the text.
+    private var artworkSide: CGFloat { max(26, barHeight - 16) }
+    private var artworkRadius: CGFloat { artworkSide * 0.24 }
     private var barCornerRadius: CGFloat { barHeight / 2 }
 
-    /// Distance between two bars in the strip. It is wider than the bar so the
-    /// neighbouring bars sit fully off screen instead of showing a sliver next
-    /// to the rounded corners.
-    private let pagePitchOverhang: CGFloat = 44
+    private let leadingPadding: CGFloat = 14
+    private let trailingPadding: CGFloat = 10
+    private let rowSpacing: CGFloat = 10
+    /// Gap between one song's information and the next one's.
+    private let stripGap: CGFloat = 28
+    private let buttonSide: CGFloat = 30
 
     /// Explicit because the private stored properties below would otherwise
     /// make the synthesised memberwise initialiser private too.
@@ -31,197 +44,151 @@ struct MiniPlayerView: View {
         self.openPlayer = openPlayer
     }
 
+    private var panelShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: barCornerRadius, style: .continuous)
+    }
+
     var body: some View {
         if let song = player.currentSong {
             GeometryReader { geometry in
-                let width = geometry.size.width
-                let pitch = width + pagePitchOverhang
-                let next = player.nextQueueSong
-                let previous = player.previousQueueSong
-                let offset = min(pitch, max(-pitch, dragOffset))
-                let previousX = -pitch + offset
-                let nextX = pitch + offset
-
-                ZStack {
-                    // All three slots are always built, even at the ends of the
-                    // queue. Dropping a branch changes the structural identity
-                    // of the slots after it, which used to make the bar being
-                    // animated appear as a brand new view — and a brand new
-                    // view does not inherit the running animation, so it landed
-                    // in place instead of sliding there.
-                    card(for: previous ?? song, isCurrent: false)
-                        .offset(x: previousX)
-                        .scaleEffect(cardScale(at: previousX, pitch: pitch))
-                        .opacity(previous == nil ? 0 : cardOpacity(at: previousX, pitch: pitch))
-
-                    card(for: next ?? song, isCurrent: false)
-                        .offset(x: nextX)
-                        .scaleEffect(cardScale(at: nextX, pitch: pitch))
-                        .opacity(next == nil ? 0 : cardOpacity(at: nextX, pitch: pitch))
-
-                    card(for: song, isCurrent: true)
-                        .offset(x: offset)
-                        // Style depends on position only, so a bar taking over
-                        // the current role at the same x looks exactly the same.
-                        .scaleEffect(cardScale(at: offset, pitch: pitch))
-                        .opacity(cardOpacity(at: offset, pitch: pitch))
-                        .gesture(dragGesture(width: width))
-                }
-                .frame(width: width, height: barHeight)
-                // The neighbouring bars slide in *through* the glass, not over
-                // the wallpaper beside it, so the strip is clipped to the same
-                // capsule the card is drawn in.
-                .clipShape(
-                    RoundedRectangle(cornerRadius: barCornerRadius, style: .continuous)
+                let stripWidth = max(
+                    40,
+                    geometry.size.width - leadingPadding - trailingPadding
+                        - artworkSide - buttonSide - rowSpacing * 2
                 )
+                let pitch = stripWidth + stripGap
+                let progress = min(1, abs(dragX) / max(1, pitch))
+
+                HStack(spacing: rowSpacing) {
+                    artwork(for: song)
+                    track(for: song, width: stripWidth)
+                    playButton
+                }
+                .padding(.leading, leadingPadding)
+                .padding(.trailing, trailingPadding)
+                .frame(width: geometry.size.width, height: barHeight)
+                .clipShape(panelShape)
+                .glassPanel(cornerRadius: barCornerRadius)
+                // Subtle: a wide shadow visually widens the capsule past the
+                // tab bar's edges, which is exactly what it must not do.
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
+                // A few points of lift while the drag is live, so the bar reads
+                // as the thing being handled.
+                .scaleEffect(1 + 0.03 * progress)
+                .contentShape(panelShape)
+                .gesture(dragGesture(pitch: pitch, stripWidth: stripWidth))
+                .onTapGesture { openPlayer() }
             }
             .frame(height: barHeight)
-            // A cancelled gesture never calls `onEnded`, whose `defer` is the only
-            // thing that clears the axis. Without this the axis could stay locked
-            // on `.vertical` and the page-turn strip became permanently
-            // unswipeable for the lifetime of the view.
             .onDisappear { resetDragState() }
         }
     }
 
-    // MARK: - Cards
+    // MARK: - Pieces
 
-    private func card(for song: Song, isCurrent: Bool) -> some View {
-        HStack(spacing: Sp.s + 1) {
-            HStack(spacing: Sp.s + 1) {
-                ArtworkView(song: song, cornerRadius: Rd.chip, maxSide: 200)
-                    .frame(width: artworkSide, height: artworkSide)
+    private func artwork(for song: Song) -> some View {
+        ArtworkView(song: song, cornerRadius: artworkRadius, maxSide: 200)
+            .frame(width: artworkSide, height: artworkSide)
+            .clipShape(RoundedRectangle(cornerRadius: artworkRadius, style: .continuous))
+            // Fixed on purpose: it is the left edge of the track, so it holds
+            // still while the information slides past it, and changes only when
+            // the song does.
+            .accessibilityHidden(true)
+    }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(leadingLine(for: song, isCurrent: isCurrent))
-                        .font(Ty.caption.weight(.medium))
-                        .foregroundStyle(.primary.opacity(0.86))
-                        .lineLimit(1)
-                    Text("\(song.title) · \(song.displayArtist)")
-                        .font(Ty.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 6)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard isCurrent else { return }
-                openPlayer()
+    /// The clipped window between the artwork and the play button. Only what is
+    /// inside it is drawn; the neighbouring songs are parked one full width
+    /// outside and slide in with the drag.
+    private func track(for song: Song, width: CGFloat) -> some View {
+        ZStack(alignment: .leading) {
+            if let previous = player.previousQueueSong {
+                info(previous, width: width, isCurrent: false)
+                    .offset(x: dragX - (width + stripGap))
             }
 
-            Button {
-                player.togglePlayPause()
-            } label: {
-                Image(systemName: isCurrent && player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 16, weight: .bold))
-                    .frame(width: 30, height: 30)
+            if let next = player.nextQueueSong {
+                info(next, width: width, isCurrent: false)
+                    .offset(x: dragX + (width + stripGap))
             }
-            .buttonStyle(.plain)
-            .minimumHitTarget()
-            .accessibilityLabel(isCurrent && player.isPlaying ? "暂停" : "播放")
-            // The neighbouring cards are inert (see `allowsHitTesting` below), but
-            // they are still built, so without this VoiceOver could focus an
-            // off-screen "播放" button that does nothing.
-            .accessibilityHidden(!isCurrent)
+
+            info(song, width: width, isCurrent: true)
+                .offset(x: dragX)
         }
-        // The bar is a capsule, so its left and right edges curve inwards by
-        // most of the corner radius. A symmetric inset of 6 left the artwork
-        // hanging outside the glass, so the content clears the curve instead.
-        .padding(.leading, 12)
-        .padding(.trailing, 10)
-        .padding(.vertical, cardPadding)
-        // Belt and braces: nothing in the card may be drawn outside the glass.
-        .clipShape(RoundedRectangle(cornerRadius: barCornerRadius, style: .continuous))
-        .glassPanel(cornerRadius: barCornerRadius)
-        .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
-        .contentShape(Rectangle())
-        .allowsHitTesting(isCurrent)
+        .frame(width: width, alignment: .leading)
+        .clipped()
+        .allowsHitTesting(false)
+    }
+
+    private func info(_ song: Song, width: CGFloat, isCurrent: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(leadingLine(for: song, isCurrent: isCurrent))
+                .font(Ty.caption.weight(.medium))
+                .foregroundStyle(.primary.opacity(0.86))
+                .lineLimit(1)
+            Text("\(song.title) · \(song.displayArtist)")
+                .font(Ty.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(width: width, alignment: .leading)
+        // The neighbouring songs are parked off the track, but they are still
+        // built: without this VoiceOver would read a song that is not playing.
+        .accessibilityHidden(!isCurrent)
+    }
+
+    private var playButton: some View {
+        Button {
+            player.togglePlayPause()
+        } label: {
+            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 16, weight: .bold))
+                .frame(width: buttonSide, height: buttonSide)
+        }
+        .buttonStyle(.plain)
+        .minimumHitTarget()
+        .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
     }
 
     // MARK: - Gesture
 
-    /// One curve for every settle, so a cancelled flick and a completed turn
-    /// do not feel like two different interactions.
-    ///
-    /// Critically damped: a bar that has arrived has to stop. At
-    /// `dampingFraction: 0.82` the curve oscillated past its target, which was
-    /// one source of the little rebound — but only one, so the commit itself
-    /// had to change too (see `turnPage`).
-    private static let settleSpring = Animation.spring(
-        response: 0.32,
-        dampingFraction: 1
-    )
+    /// One curve for every settle. Critically damped, so a bar that has arrived
+    /// stops there instead of springing back.
+    private static let settle = Animation.spring(response: 0.26, dampingFraction: 1)
 
-    /// How far the bar is from resting (0) to one full page away (1).
-    private func turnProgress(at x: CGFloat, pitch: CGFloat) -> CGFloat {
-        min(1, abs(x) / max(1, pitch))
-    }
-
-    /// Style depends on **where** a bar sits, never on whether it is the current
-    /// one. That matters at the instant the song changes: the incoming bar takes
-    /// over at the same x with the same scale and opacity, so the swap is
-    /// invisible and nothing has to animate afterwards.
-    ///
-    /// Helpers with explicitly typed intermediates: mixing a `CGFloat` progress
-    /// with untyped numeric literals inside `.opacity(Double)` is ambiguous
-    /// under Swift 5, so every value here has one unambiguous type.
-    private func cardScale(at x: CGFloat, pitch: CGFloat) -> CGFloat {
-        let progress: CGFloat = turnProgress(at: x, pitch: pitch)
-        return 1 - 0.10 * progress
-    }
-
-    private func cardOpacity(at x: CGFloat, pitch: CGFloat) -> Double {
-        let progress: Double = Double(turnProgress(at: x, pitch: pitch))
-        return 1 - 0.70 * progress
-    }
-
-    /// One set of ratios for the whole gesture. The clamp limit and the commit
-    /// threshold used to disagree, so a card dragged past the point where it
-    /// already looked settled could still snap back.
-    private static let snapRatio: CGFloat = 0.28
+    /// Share of the track a drag has to cover to commit, and how far it may be
+    /// pulled before that. The two used to disagree, which made a card that had
+    /// already looked settled snap back.
+    private static let snapRatio: CGFloat = 0.22
     private static let dragLimitRatio: CGFloat = 0.55
-    private static let predictedRatio: CGFloat = 0.45
+    private static let predictedRatio: CGFloat = 0.40
 
-    /// Direction the drag is going, decided once on the first move.
-    ///
-    /// The handler used to return early on a vertical drag, but only after the
-    /// gesture had already been claimed, so a vertical swipe over the strip felt
-    /// stuck. Deciding the axis once and handing vertical drags back to the
-    /// parent keeps scrolling and the page turn from fighting.
-    @State private var dragAxis: DragAxis?
-
+    /// Direction of the current drag, decided once on the first move so a
+    /// vertical scribble hands the gesture back to the page instead of locking
+    /// the track.
     private enum DragAxis {
         case horizontal
         case vertical
     }
 
-    private func dragGesture(width: CGFloat) -> some Gesture {
-        let threshold = width * Self.snapRatio
-        let limit = width * Self.dragLimitRatio
-        let predictedLimit = width * Self.predictedRatio
+    private func dragGesture(pitch: CGFloat, stripWidth: CGFloat) -> some Gesture {
+        let threshold = stripWidth * Self.snapRatio
+        let limit = stripWidth * Self.dragLimitRatio
+        let predictedLimit = stripWidth * Self.predictedRatio
 
-        return DragGesture(minimumDistance: 8)
+        return DragGesture(minimumDistance: 6)
             .onChanged { value in
                 if dragAxis == nil {
-                    // A previous gesture may have been cancelled mid-drag, before
-                    // its `onEnded` could settle the strip. Starting a new one from
-                    // whatever offset was left behind made the strip jump.
-                    if dragOffset != 0, value.translation == .zero {
-                        dragOffset = 0
+                    // A cancelled gesture never settles, so a fresh one must not
+                    // start from whatever offset was left behind.
+                    if dragX != 0, value.translation == .zero {
+                        dragX = 0
                     }
                     dragAxis = abs(value.translation.width) > abs(value.translation.height)
                         ? .horizontal
                         : .vertical
                 }
                 guard dragAxis == .horizontal else { return }
-                dragOffset = clamped(
-                    value.translation.width,
-                    limit: limit,
-                    hasNext: player.nextQueueSong != nil,
-                    hasPrevious: player.previousQueueSong != nil
-                )
+                dragX = clamped(value.translation.width, limit: limit)
             }
             .onEnded { value in
                 defer { dragAxis = nil }
@@ -229,12 +196,12 @@ struct MiniPlayerView: View {
                 let horizontal = value.translation.width
                 let predicted = value.predictedEndTranslation.width
                 if horizontal < -threshold || predicted < -predictedLimit {
-                    turnPage(width: width, forward: true)
+                    turn(forward: true, pitch: pitch)
                 } else if horizontal > threshold || predicted > predictedLimit {
-                    turnPage(width: width, forward: false)
+                    turn(forward: false, pitch: pitch)
                 } else {
-                    withAnimation(Self.settleSpring) {
-                        dragOffset = 0
+                    withAnimation(Self.settle) {
+                        dragX = 0
                     }
                 }
             }
@@ -242,36 +209,28 @@ struct MiniPlayerView: View {
 
     private func resetDragState() {
         dragAxis = nil
-        dragOffset = 0
+        dragX = 0
     }
 
-    /// Finishes the page turn without ever moving the strip twice.
+    /// Handles the commit without ever moving the track twice.
     ///
-    /// The previous version slid to `±pitch`, and only in the animation's
-    /// completion did it switch songs and reset the offset. That is two state
-    /// commits for one movement: any drift between the end of the animation and
-    /// the completion — a spring tail, a frame landing early, a view re-created
-    /// at a new identity — showed up as the card rebounding a little *after* it
-    /// had already arrived. Critically damping the spring did not remove it,
-    /// because the bounce was never the spring.
-    ///
-    /// Now the song switches first, inside the same transaction that shifts the
-    /// strip by exactly one page. The incoming bar therefore starts at the very
-    /// spot it is already drawn at, and a single spring carries everything to
-    /// rest. There is no follow-up commit, so there is nothing left to bounce.
-    private func turnPage(width: CGFloat, forward: Bool) {
-        let pitch = width + pagePitchOverhang
+    /// The song switches first, inside the same transaction that shifts the
+    /// track by exactly one page. The incoming song's information therefore
+    /// starts at the very spot it is already drawn at, and one spring carries
+    /// it to centre. There is no follow-up commit at the end of the animation,
+    /// which is what used to show up as the bar rebounding after it arrived.
+    private func turn(forward: Bool, pitch: CGFloat) {
         let hasNeighbour = forward
             ? player.nextQueueSong != nil
             : player.previousQueueSong != nil
         guard hasNeighbour else {
-            withAnimation(Self.settleSpring) {
-                dragOffset = 0
+            withAnimation(Self.settle) {
+                dragX = 0
             }
             return
         }
 
-        let start = dragOffset
+        let start = dragX
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -280,35 +239,27 @@ struct MiniPlayerView: View {
             } else {
                 player.previous(restartCurrent: false)
             }
-            // One page of compensation, so the new current bar keeps the exact
-            // position the incoming bar had a frame earlier.
-            dragOffset = forward ? start + pitch : start - pitch
+            dragX = forward ? start + pitch : start - pitch
         }
 
-        // The spring has to start from the compensated offset, and SwiftUI only
-        // sees one value per run loop turn: setting both in the same turn would
-        // animate from the pre-swap offset and drag the new bar in from the
-        // wrong side. One pass later the compensation is on screen — at exactly
-        // the position the incoming bar already occupied, so that frame is
-        // invisible — and the settle starts from there.
+        // SwiftUI keeps one value per run loop turn, so the compensation has to
+        // reach the screen before the spring starts: setting both in the same
+        // turn would animate from the pre-swap position and drag the new
+        // information in from the wrong side. The compensating frame is
+        // indistinguishable from the frame before it, so nothing flickers.
         DispatchQueue.main.async {
-            withAnimation(Self.settleSpring) {
-                dragOffset = 0
+            withAnimation(Self.settle) {
+                dragX = 0
             }
         }
     }
 
-    private func clamped(
-        _ translation: CGFloat,
-        limit: CGFloat,
-        hasNext: Bool,
-        hasPrevious: Bool
-    ) -> CGFloat {
+    private func clamped(_ translation: CGFloat, limit: CGFloat) -> CGFloat {
         var value = min(limit, max(-limit, translation))
-        if !hasNext {
+        if player.nextQueueSong == nil {
             value = max(0, value)
         }
-        if !hasPrevious {
+        if player.previousQueueSong == nil {
             value = min(0, value)
         }
         return value
@@ -318,7 +269,8 @@ struct MiniPlayerView: View {
 
     /// Shows the current lyric line for the playing song, and stays neutral
     /// while lyrics are still loading instead of claiming that the song has
-    /// none. Previews show the album so the strip reads like a browse control.
+    /// none. The neighbours show their album, since their lyrics are not what
+    /// is playing yet.
     private func leadingLine(for song: Song, isCurrent: Bool) -> String {
         guard isCurrent else { return song.displayAlbum }
         return currentLyricText ?? song.displayAlbum

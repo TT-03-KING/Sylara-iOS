@@ -21,19 +21,18 @@ struct RootView: View {
     /// itself — a hard-coded inset drifts on iPad and on systems where the bar
     /// is edge to edge.
     private var miniPlayerInset: CGFloat {
+        // Exactly the tab bar's own inset: the two capsules share the same left
+        // and right edges, the player is only shorter. No extra allowance — an
+        // added margin made the player narrower than the bar it sits above.
         guard let metrics = tabBarMetrics else { return Sp.gutter }
-        // The system bar paints its glass a little inside its own frame, so the
-        // visible capsule is a few points narrower than the frame it reports.
-        // Without that allowance the player looked a touch wider than the bar.
-        let glassMargin: CGFloat = metrics.inset > 8 ? 6 : 0
-        return min(28, max(16, metrics.inset + glassMargin))
+        return min(28, max(16, metrics.inset))
     }
 
     private var miniPlayerHeight: CGFloat {
         guard let metrics = tabBarMetrics else { return LayoutMetrics.miniPlayerHeight }
-        // Slightly shorter than the bar it sits above, and never so short that
+        // Noticeably shorter than the bar it sits above, and never so short that
         // the artwork has to shrink below a legible size.
-        return min(60, max(46, metrics.height - 6))
+        return min(54, max(42, metrics.height - 12))
     }
 
     var body: some View {
