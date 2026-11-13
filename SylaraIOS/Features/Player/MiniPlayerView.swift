@@ -19,12 +19,21 @@ struct MiniPlayerView: View {
     /// Supplied by `RootView` from the real tab bar, so the two bars line up.
     var barHeight: CGFloat = LayoutMetrics.miniPlayerHeight
 
-    /// The page sitting under the track. Written by the pager; read back to work
-    /// out which song to play once the swipe settles.
-    @State private var visibleID: UUID?
-    /// Cancelled and replaced on every change, so only the page the swipe
-    /// actually stopped on is committed.
-    @State private var commitTask: Task<Void, Never>?
+    /// Pager position and its pending commit, held **outside** `@State` on
+    /// purpose.
+    ///
+    /// Every write the scroll view makes to its position binding used to be a
+    /// `@State` change: that re-evaluated the whole bar and made
+    /// `scrollPosition` re-apply the position while the system was still
+    /// decelerating. The result was the small tail that kept moving after the
+    /// text had already arrived. A plain class is not observed, so the scroll's
+    /// own callbacks invalidate nothing.
+    private final class PagerPosition {
+        var value: UUID?
+        var commitTask: Task<Void, Never>?
+    }
+
+    @State private var position = PagerPosition()
 
     private var artworkSide: CGFloat { max(26, barHeight - 14) }
     private var artworkRadius: CGFloat { artworkSide * 0.24 }
@@ -54,11 +63,17 @@ struct MiniPlayerView: View {
     }
 
     /// Falls back to the playing song, so the pager opens on the right page
-    /// without a first-frame jump to the head of the queue.
+    /// without a first-frame jump to the head of the queue. Writes land in the
+    /// box and schedule a commit — never in `@State`, so a swipe invalidates
+    /// nothing while it is in flight.
     private var pagerPosition: Binding<UUID?> {
         Binding(
-            get: { visibleID ?? player.currentSong?.id },
-            set: { visibleID = $0 }
+            get: { position.value ?? player.currentSong?.id },
+            set: { newValue in
+                guard position.value != newValue else { return }
+                position.value = newValue
+                scheduleCommit(for: newValue)
+            }
         )
     }
 
@@ -86,13 +101,7 @@ struct MiniPlayerView: View {
                 .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
             }
             .frame(height: barHeight)
-            .onChange(of: visibleID) { _, newValue in
-                scheduleCommit(for: newValue)
-            }
-            .onChange(of: player.currentSong?.id) { _, newValue in
-                followPlaying(newValue)
-            }
-            .onDisappear { commitTask?.cancel() }
+            .onDisappear { position.commitTask?.cancel() }
         }
     }
 
@@ -113,24 +122,31 @@ struct MiniPlayerView: View {
     }
 
     private func pager(width: CGFloat) -> some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 0) {
-                ForEach(player.queue) { item in
-                    page(item, width: width, isCurrent: item.id == player.currentSong?.id)
-                        .id(item.id)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(player.queue) { item in
+                        page(item, width: width, isCurrent: item.id == player.currentSong?.id)
+                            .id(item.id)
+                    }
                 }
+                .scrollTargetLayout()
             }
-            .scrollTargetLayout()
+            // Aligned to each page's own geometry rather than to the container.
+            // Container paging recomputes the target from the lift-off position
+            // and velocity, so a page that is already 90% across still got a
+            // separate little correction at the end.
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id: pagerPosition)
+            .scrollIndicators(.hidden)
+            .frame(width: width, height: barHeight)
+            // Programmatic scrolling goes through the reader instead of the
+            // position binding: writing that binding is what used to re-drive
+            // the scroll a frame after it had already settled.
+            .onChange(of: player.currentSong?.id) { _, newValue in
+                followPlaying(newValue, proxy: proxy)
+            }
         }
-        // Aligned to each page's own geometry rather than to the container.
-        // Container paging recomputes the target from the lift-off position and
-        // velocity, so a page that is already 90% across still gets a separate
-        // little correction at the end — which reads as the text arriving in two
-        // steps. Page geometry snaps to the page you are actually on.
-        .scrollTargetBehavior(.viewAligned)
-        .scrollPosition(id: pagerPosition)
-        .scrollIndicators(.hidden)
-        .frame(width: width, height: barHeight)
     }
 
     private func page(_ song: Song, width: CGFloat, isCurrent: Bool) -> some View {
@@ -205,10 +221,10 @@ struct MiniPlayerView: View {
     /// several songs, and playing each one would stutter the audio. The task is
     /// replaced on every change, so only the final page commits.
     private func scheduleCommit(for id: UUID?) {
-        commitTask?.cancel()
+        position.commitTask?.cancel()
         guard let id, id != player.currentSong?.id else { return }
 
-        commitTask = Task { @MainActor in
+        position.commitTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: Self.commitDelay)
             guard !Task.isCancelled, id != player.currentSong?.id else { return }
 
@@ -226,10 +242,14 @@ struct MiniPlayerView: View {
 
     /// Keeps the pager on the playing song when the change came from somewhere
     /// else — the next button, the lock screen, or a track ending.
-    private func followPlaying(_ id: UUID?) {
-        guard let id, visibleID != id else { return }
+    private func followPlaying(_ id: UUID?, proxy: ScrollViewProxy) {
+        guard let id, id != position.value else { return }
+        // A swipe that has not committed yet must not fire after the player has
+        // already moved somewhere else.
+        position.commitTask?.cancel()
+        position.value = id
         withAnimation(Self.crossfade) {
-            visibleID = id
+            proxy.scrollTo(id, anchor: .leading)
         }
     }
 
