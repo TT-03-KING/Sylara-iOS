@@ -84,6 +84,13 @@ struct RootView: View {
                 }
                 .tag(AppTab.settings)
             }
+            // With a wallpaper on, the tab bar needs no system material of its
+            // own: it was the milky strip at the bottom, and it flashed when the
+            // appearance changed. On the system background the default bar stays.
+            .toolbarBackground(
+                settings.pageBackgroundStyle == .system ? .automatic : .hidden,
+                for: .tabBar
+            )
 
             if showsNowPlaying {
                 NowPlayingView {

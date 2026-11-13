@@ -42,21 +42,25 @@ struct SearchView: View {
                 // that does nothing. Per-song actions live in the row's
                 // long-press menu.
                 ToolbarItem(placement: .principal) {
-                    if hasQuery {
-                        PageTitle(title: "搜索")
-                    } else {
-                        greetingTitle
+                    Group {
+                        if hasQuery {
+                            PageTitle(title: "搜索")
+                        } else {
+                            greetingTitle
+                        }
                     }
+                    // Attached to a toolbar view, not to the whole content: on
+                    // the content the drawer starts visible on some devices and
+                    // is pulled down together with the refresh control. From the
+                    // toolbar it starts hidden and is only revealed by a
+                    // pull-down, matching the other tabs.
+                    .searchable(
+                        text: $searchText,
+                        placement: .navigationBarDrawer(displayMode: .automatic),
+                        prompt: "搜索在线歌曲"
+                    )
                 }
             }
-            // Default placement, the same as the other tabs: the field's row
-            // appears when it is relevant and hides when it is not. (A forced
-            // always-drawn drawer was tried here to stop the pull-to-refresh
-            // jump, but it kept the field permanently on screen and its bar
-            // background flashed on every tab switch and back-navigation —
-            // the flash is fixed at the bar layer instead, see
-            // `pageNavigationBar()`.)
-            .searchable(text: $searchText, prompt: "搜索在线歌曲")
             .dismissesKeyboardOnInteraction()
             .onChange(of: searchText) { _, newValue in
                 online.search(newValue)

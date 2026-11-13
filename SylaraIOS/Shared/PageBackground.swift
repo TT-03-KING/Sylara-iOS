@@ -300,7 +300,10 @@ private struct PageSurfaceModifier: ViewModifier {
                 .listRowSeparator(.hidden)
                 // The layer is redrawn here rather than shared with the root
                 // page: a screen pushed onto the navigation stack sits above the
-                // root, so it has to paint its own copy.
+                // root, so it has to paint its own copy. The bar draws no system
+                // material either — that material was what flashed when the
+                // page changed, especially right after a light/dark switch.
+                .toolbarBackground(.hidden, for: .navigationBar)
                 .background { PageBackgroundLayer() }
         }
     }
@@ -365,17 +368,21 @@ private struct PageBackdropModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            // Harmless on a plain `ScrollView`; needed where the content is a
-            // `List` whose scroll backdrop would otherwise stay white.
-            .scrollContentBackground(.hidden)
-            .background {
-                if settings.pageBackgroundStyle == .system {
+        if settings.pageBackgroundStyle == .system {
+            content
+                .scrollContentBackground(.hidden)
+                .background {
                     Color(uiColor: grouped ? .systemGroupedBackground : .systemBackground)
-                } else {
-                    PageBackgroundLayer()
                 }
-            }
+        } else {
+            content
+                .scrollContentBackground(.hidden)
+                // No system bar material on pushed pages either: it was what
+                // flashed when switching pages, most noticeably right after a
+                // light/dark appearance change.
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .background { PageBackgroundLayer() }
+        }
     }
 }
 

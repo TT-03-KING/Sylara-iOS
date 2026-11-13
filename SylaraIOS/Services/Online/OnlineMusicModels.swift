@@ -94,7 +94,7 @@ enum OnlineMusicError: LocalizedError {
         case .serviceUnavailable:
             return "无法连接在线音源，请检查网络后重试。"
         case .noStream:
-            return "这首歌暂时没有可用音源，可能已下架或受版权限制。"
+            return "这首歌仅限会员播放，或暂时没有可用音源（可能已下架或受版权限制）。"
         case .malformedResponse:
             return "在线音源的返回内容无法解析，接口格式可能已经变了。"
         case .notLoggedIn:

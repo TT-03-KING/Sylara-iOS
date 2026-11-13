@@ -1227,9 +1227,21 @@ final class AudioPlayerService {
                 self.isBuffering = false
                 self.isPlaying = false
                 AppLog.log("Online stream resolve failed: \(error.localizedDescription)")
+                // `noStream` is also how a members-only song answers a request
+                // without an active membership. Saying only "无法播放" left the
+                // user thinking the app was broken; name the actual reason.
+                let membershipOnly: Bool
+                if let musicError = error as? OnlineMusicError {
+                    if case .noStream = musicError { membershipOnly = true }
+                    else { membershipOnly = false }
+                } else {
+                    membershipOnly = false
+                }
                 self.library.errorPresentation = AppErrorPresentation(
-                    title: "无法播放在线歌曲",
-                    message: error.localizedDescription
+                    title: membershipOnly ? "仅限会员播放" : "无法播放在线歌曲",
+                    message: membershipOnly
+                        ? "这首歌需要网易云会员才能播放。如果已是会员，可能是歌曲下架或版权限制。"
+                        : error.localizedDescription
                 )
             }
         }

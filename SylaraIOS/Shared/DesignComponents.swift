@@ -102,14 +102,24 @@ struct GlassPanel: ViewModifier {
     /// A white hairline reads as a highlight on a dark background but
     /// disappears entirely on a light one, so the stroke follows the scheme.
     private var strokeColor: Color {
-        colorScheme == .dark ? .white.opacity(0.14) : .black.opacity(0.08)
+        colorScheme == .dark ? .white.opacity(0.18) : .black.opacity(0.08)
+    }
+
+    /// A translucent colour rather than a material. The page wallpaper is
+    /// already blurred; putting `.ultraThinMaterial` on top blurred it a second
+    /// time and the mini player read as a grey fog. A plain tint keeps the
+    /// background visible through the panel while the stroke gives it an edge.
+    private var panelFill: Color {
+        colorScheme == .dark
+            ? Color.black.opacity(0.18)
+            : Color.white.opacity(0.42)
     }
 
     func body(content: Content) -> some View {
         content
             .background(
-                .ultraThinMaterial,
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(panelFill)
             )
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
