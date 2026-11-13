@@ -44,8 +44,8 @@ struct MiniPlayerView: View {
                         // The outgoing bar recedes as the incoming one grows
                         // into place: a plain horizontal slide read as a hard
                         // swap, especially on a short flick.
-                        .scaleEffect(1 - 0.06 * turnProgress(offset: offset, pitch: pitch))
-                        .opacity(1 - 0.40 * turnProgress(offset: offset, pitch: pitch))
+                        .scaleEffect(currentScale(offset: offset, pitch: pitch))
+                        .opacity(currentOpacity(offset: offset, pitch: pitch))
                         .gesture(dragGesture(width: width))
                 }
                 .frame(width: width, height: barHeight)
@@ -126,14 +126,27 @@ struct MiniPlayerView: View {
         min(1, abs(offset) / max(1, pitch))
     }
 
-    /// A neighbour starts smaller and dimmer, and grows to full size as it is
-    /// dragged into the middle of the strip.
-    private func neighbourScale(at x: CGFloat, pitch: CGFloat) -> CGFloat {
-        0.90 + 0.10 * (1 - turnProgress(offset: x, pitch: pitch))
+    /// Helpers with explicitly typed intermediates: mixing a `CGFloat`
+    /// progress with untyped numeric literals inside `.opacity(Double)` is
+    /// ambiguous under Swift 5, so every value here has one unambiguous type.
+    private func currentScale(offset: CGFloat, pitch: CGFloat) -> CGFloat {
+        let progress: CGFloat = turnProgress(offset: offset, pitch: pitch)
+        return 1 - 0.06 * progress
     }
 
-    private func neighbourOpacity(at x: CGFloat, pitch: CGFloat) -> CGFloat {
-        0.30 + 0.70 * (1 - turnProgress(offset: x, pitch: pitch))
+    private func currentOpacity(offset: CGFloat, pitch: CGFloat) -> Double {
+        let progress: Double = Double(turnProgress(offset: offset, pitch: pitch))
+        return 1 - 0.40 * progress
+    }
+
+    private func neighbourScale(at x: CGFloat, pitch: CGFloat) -> CGFloat {
+        let progress: CGFloat = turnProgress(offset: x, pitch: pitch)
+        return 0.90 + 0.10 * (1 - progress)
+    }
+
+    private func neighbourOpacity(at x: CGFloat, pitch: CGFloat) -> Double {
+        let progress: Double = Double(turnProgress(offset: x, pitch: pitch))
+        return 0.30 + 0.70 * (1 - progress)
     }
 
     /// One set of ratios for the whole gesture. The clamp limit and the commit

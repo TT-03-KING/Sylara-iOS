@@ -134,7 +134,7 @@ struct GlassPanel: ViewModifier {
                     panelShape
                         .fill(.ultraThinMaterial)
                         .opacity(min(1, max(0, frost / 12)))
-                        .blur(radius: min(20, max(0, frost)))
+                        .blur(radius: CGFloat(min(20, max(0, frost))))
                     panelShape.fill(panelFill)
                 }
                 .clipShape(panelShape)
