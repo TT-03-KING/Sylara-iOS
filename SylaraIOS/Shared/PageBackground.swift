@@ -306,6 +306,27 @@ private struct PageSurfaceModifier: ViewModifier {
     }
 }
 
+/// While a wallpaper is on, the navigation bar paints no material of its own.
+///
+/// The system bar background was what flashed: switching tabs, or returning
+/// from a pushed page, briefly rendered the default bar material behind the
+/// search field and the toolbar buttons before it went transparent again. With
+/// no material at all there is nothing to flash — the wallpaper shows straight
+/// through the bar, which is what the custom background promised anyway.
+private struct PageNavigationBarModifier: ViewModifier {
+    @Environment(AppSettings.self) private var settings
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if settings.pageBackgroundStyle == .system {
+            content
+        } else {
+            content
+                .toolbarBackground(.hidden, for: .navigationBar)
+        }
+    }
+}
+
 extension View {
     /// Gives a form screen the shared background instead of its own opaque
     /// grouped surface, while keeping the rows readable.
@@ -322,6 +343,12 @@ extension View {
     /// unchanged when no background is chosen.
     func pageBackdrop(grouped: Bool = true) -> some View {
         modifier(PageBackdropModifier(grouped: grouped))
+    }
+
+    /// Applies to the four content-tab roots: no system bar material while a
+    /// wallpaper is on, so tab switches and back-navigation cannot flash it.
+    func pageNavigationBar() -> some View {
+        modifier(PageNavigationBarModifier())
     }
 
     /// Turns the opaque grouped card behind a `Form` row into a translucent

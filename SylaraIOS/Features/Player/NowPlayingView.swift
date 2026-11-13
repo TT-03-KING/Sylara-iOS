@@ -2,9 +2,27 @@ import AVKit
 import SwiftUI
 import UIKit
 
+/// What the player's song menu can present. Mirrors `OnlineSheet`: one enum
+/// driving a single `.sheet(item:)` instead of stacked sheet modifiers.
+private enum NowPlayingSheet: Identifiable {
+    case localPlaylist(Song)
+    case onlinePlaylist(OnlineTrack)
+
+    var id: String {
+        switch self {
+        case .localPlaylist(let song):
+            return "local-\(song.id.uuidString)"
+        case .onlinePlaylist(let track):
+            return "online-\(track.providerID)-\(track.externalID)"
+        }
+    }
+}
+
 struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettings.self) private var settings
+    @Environment(LibraryStore.self) private var library
+    @Environment(OnlineMusicService.self) private var online
     @Environment(AudioPlayerService.self) private var player
     private let onClose: (() -> Void)?
 
@@ -14,6 +32,10 @@ struct NowPlayingView: View {
     @State private var showsOffsetEditor = false
     @State private var backgroundImage: UIImage?
     @State private var backgroundTint: UIColor?
+    /// The song-action menu's picker sheets. One item-driven sheet, the same
+    /// pattern as everywhere else — stacked `.sheet` modifiers on one view are
+    /// the trap that makes buttons look dead.
+    @State private var sheet: NowPlayingSheet?
 
     init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
@@ -56,6 +78,14 @@ struct NowPlayingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)
+        .sheet(item: $sheet) { presented in
+            switch presented {
+            case .localPlaylist(let song):
+                PlaylistPickerSheet(songs: [song])
+            case .onlinePlaylist(let track):
+                OnlinePlaylistPickerSheet(track: track)
+            }
+        }
         .onAppear {
             // Entering the player always closes the keyboard, even if the user
             // was searching right before.
@@ -108,9 +138,83 @@ struct NowPlayingView: View {
             .accessibilityLabel("收起播放界面")
 
             Spacer()
+
+            // The song's own actions, one tap from wherever playback is
+            // controlled — reaching back to a list row to favourite the song
+            // being heard was a detour only the queue offered.
+            if let song = player.currentSong {
+                Menu {
+                    nowPlayingActions(song)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .bold))
+                        .frame(width: Self.headerControlSide, height: Self.headerControlSide)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("歌曲操作")
+            }
         }
         .padding(.horizontal, Sp.playerGutter)
         .padding(.top, Self.headerTopPadding)
+    }
+
+    /// The current song's entries: local favourite and local playlist for every
+    /// song, the provider's like and playlists for a streamed one. Mirrors the
+    /// long-press menu on the list rows, so the same verb means the same thing
+    /// wherever it appears.
+    @ViewBuilder
+    private func nowPlayingActions(_ song: Song) -> some View {
+        Button {
+            library.toggleFavorite(song)
+        } label: {
+            Label(
+                song.isFavorite ? "取消喜爱" : "加入喜爱",
+                systemImage: song.isFavorite ? "heart.slash" : "heart"
+            )
+        }
+
+        Button {
+            sheet = .localPlaylist(song)
+        } label: {
+            Label("加入本地歌单", systemImage: "music.note.list")
+        }
+
+        if let track = onlineTrack(for: song), online.session.isLoggedIn {
+            Divider()
+            Button {
+                Task { @MainActor in
+                    await OnlinePlayback.setLiked(
+                        true,
+                        track: track,
+                        service: online,
+                        library: library
+                    )
+                }
+            } label: {
+                Label("收藏到我喜欢", systemImage: "heart.circle")
+            }
+            Button {
+                sheet = .onlinePlaylist(track)
+            } label: {
+                Label("加入在线歌单", systemImage: "text.badge.plus")
+            }
+        }
+    }
+
+    /// Rebuilds the provider track from the stored row — the player only ever
+    /// holds a `Song`, and the online actions speak in `OnlineTrack`s.
+    private func onlineTrack(for song: Song) -> OnlineTrack? {
+        guard song.source == .online, let externalID = song.externalID else { return nil }
+        return OnlineTrack(
+            providerID: song.onlineProviderID ?? "netease",
+            externalID: externalID,
+            title: song.title,
+            artist: song.artist,
+            album: song.album,
+            duration: song.duration,
+            artworkURL: song.onlineArtworkURL.flatMap { URL(string: $0) }
+        )
     }
 
     private var compactHeader: some View {

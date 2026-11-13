@@ -18,6 +18,7 @@ struct RootView: View {
             TabView(selection: $selectedTab) {
                 NavigationStack {
                     LibraryView()
+                        .pageNavigationBar()
                         .background {
                             PageBackgroundLayer()
                         }
@@ -32,6 +33,7 @@ struct RootView: View {
 
                 NavigationStack {
                     SearchView()
+                        .pageNavigationBar()
                         .background {
                             PageBackgroundLayer()
                         }
@@ -46,6 +48,7 @@ struct RootView: View {
 
                 NavigationStack {
                     FavoritesView()
+                        .pageNavigationBar()
                         .background {
                             PageBackgroundLayer()
                         }
@@ -60,6 +63,7 @@ struct RootView: View {
 
                 NavigationStack {
                     PlaylistsView()
+                        .pageNavigationBar()
                         .background {
                             PageBackgroundLayer()
                         }

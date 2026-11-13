@@ -14,7 +14,6 @@ struct SearchView: View {
     @Query private var songs: [Song]
 
     @State private var searchText = ""
-    @State private var isAddingAll = false
     /// Shared with the long-press menu; see `OnlineTrackMenuItems`.
     @State private var actions = OnlineTrackActions()
 
@@ -36,6 +35,12 @@ struct SearchView: View {
                 // sit in theirs: that is what keeps the top of this tab level
                 // with the others. Below it the system search field keeps its
                 // own row.
+                //
+                // No trailing menu on purpose: "全部加入资料库" resolved every
+                // result silently and the songs never show up in the 音乐 tab
+                // (online rows are filtered out there), so it read as a button
+                // that does nothing. Per-song actions live in the row's
+                // long-press menu.
                 ToolbarItem(placement: .principal) {
                     if hasQuery {
                         PageTitle(title: "搜索")
@@ -43,39 +48,15 @@ struct SearchView: View {
                         greetingTitle
                     }
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if hasQuery, !online.tracks.isEmpty {
-                        Menu {
-                            Button {
-                                addAll(thenPlay: true)
-                            } label: {
-                                Label("播放全部", systemImage: "play.circle")
-                            }
-                            Button {
-                                addAll(thenPlay: false)
-                            } label: {
-                                Label("全部加入资料库", systemImage: "plus.circle")
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .foregroundStyle(.primary)
-                        }
-                        .disabled(isAddingAll)
-                        .accessibilityLabel("搜索结果操作")
-                    }
-                }
             }
-            // The drawer is pinned to `.always` rather than left on the default
-            // automatic placement: the default shows and hides the field's row
-            // based on scroll offset, so the pull-to-refresh stretch — which
-            // swings the offset negative — made the field re-layout and jump
-            // down for a moment. A always-drawn drawer has no transition, and
-            // the field stays put through the pull.
-            .searchable(
-                text: $searchText,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "搜索在线歌曲"
-            )
+            // Default placement, the same as the other tabs: the field's row
+            // appears when it is relevant and hides when it is not. (A forced
+            // always-drawn drawer was tried here to stop the pull-to-refresh
+            // jump, but it kept the field permanently on screen and its bar
+            // background flashed on every tab switch and back-navigation —
+            // the flash is fixed at the bar layer instead, see
+            // `pageNavigationBar()`.)
+            .searchable(text: $searchText, prompt: "搜索在线歌曲")
             .dismissesKeyboardOnInteraction()
             .onChange(of: searchText) { _, newValue in
                 online.search(newValue)
@@ -232,24 +213,6 @@ struct SearchView: View {
                 player: player,
                 existing: songs
             )
-        }
-    }
-
-    private func addAll(thenPlay: Bool) {
-        guard !isAddingAll else { return }
-        isAddingAll = true
-        let tracks = online.tracks
-        Task { @MainActor in
-            defer { isAddingAll = false }
-            let resolved = await OnlinePlayback.resolve(
-                tracks,
-                service: online,
-                library: library,
-                existing: songs,
-                announce: !thenPlay
-            )
-            guard thenPlay, !resolved.isEmpty else { return }
-            player.playAll(in: resolved, title: "在线搜索")
         }
     }
 }

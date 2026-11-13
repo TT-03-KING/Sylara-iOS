@@ -34,6 +34,12 @@ struct EmptyStateView: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, Sp.xxxl)
         .padding(.vertical, compact ? Sp.xl : Sp.xxxl + Sp.xxl)
+        // Full-page variants must fill the screen. A bare VStack collapses to
+        // its own height, and the page-background layer behind the screen then
+        // only paints that strip — the wallpaper squeezed into a band with the
+        // bare surface showing above and below, on every empty/error state.
+        // Sheet and panel variants stay hugging their content.
+        .frame(maxHeight: compact ? nil : .infinity)
     }
 }
 

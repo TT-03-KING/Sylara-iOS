@@ -45,9 +45,6 @@ struct PlaylistDetailView: View {
     @State private var transferDocument: TransferDocument?
     @State private var showsExporter = false
     @State private var transferError: String?
-    /// Whether the playlist is shown as a draggable list. Edit mode is how a
-    /// playlist gets reordered: a grid has no natural "drag a row" gesture.
-    @State private var isEditingOrder = false
 
     /// The whole playlist in the user's chosen order, ignoring the search box.
     ///
@@ -103,12 +100,9 @@ struct PlaylistDetailView: View {
                     Spacer(minLength: 0)
                 }
             } else {
-                grid
+                songGrid
             }
         }
-        // A manual order is the playlist's own order, so a drag only means
-        // something while the sort is `.manual` and nothing is filtered out.
-        .environment(\.editMode, .constant(isEditingOrder ? .active : .inactive))
         // Pushed screens cover the root page, so they need their own copy of the
         // background; this one was plain white rather than grouped grey.
         .pageBackdrop(grouped: false)
@@ -134,14 +128,7 @@ struct PlaylistDetailView: View {
             }
 
             ToolbarItem(placement: .topBarTrailing) {
-                if isEditingOrder {
-                    Button("完成") {
-                        isEditingOrder = false
-                    }
-                    .fontWeight(.semibold)
-                } else {
-                    playlistActionsMenu(isEmpty: isPlaylistEmpty)
-                }
+                playlistActionsMenu(isEmpty: isPlaylistEmpty)
             }
         }
         .searchable(text: $searchText, prompt: "在歌单中搜索")
@@ -212,18 +199,6 @@ struct PlaylistDetailView: View {
         }
     }
 
-    /// Two-way binding to the playlist sort setting.
-    ///
-    /// Needed because `settings` is an environment object, so the menu's `Picker`
-    /// cannot take `$settings.playlistSort` directly the way a `@Bindable` local
-    /// would allow.
-    private var sortBinding: Binding<PlaylistSort> {
-        Binding(
-            get: { settings.playlistSort },
-            set: { settings.playlistSort = $0 }
-        )
-    }
-
     /// Glyph for the primary play button, reflecting what it will do.
     ///
     /// The button is icon-only, so the mode is carried by the symbol rather than
@@ -254,32 +229,31 @@ struct PlaylistDetailView: View {
     private func playlistActionsMenu(isEmpty: Bool) -> some View {
         Menu {
             if !isEmpty {
-                // Play, then sort. Both act on the songs in view rather than on
-                // the playlist itself, so they come before the management items.
+                // Play first: it acts on the songs in view rather than on the
+                // playlist itself, so it comes before the management items.
                 Button {
                     player.playAll(in: orderedSongs, title: playlist.name)
                 } label: {
                     Label(playButtonTitle, systemImage: playGlyph)
                 }
 
-                // A `Picker` inside the menu renders as the current choice with a
-                // checkmark, which is clearer than a second-level submenu.
-                Picker("排序方式", selection: sortBinding) {
+                // A `Section` header instead of a `Picker` label: the picker's
+                // own title row rendered as a tappable menu item that did
+                // nothing, reading as a broken button. The section header is
+                // genuinely inert, and the options below it carry checkmarks.
+                Section("排序方式") {
                     ForEach(PlaylistSort.allCases) { option in
-                        Label(option.title, systemImage: option.icon).tag(option)
+                        Button {
+                            settings.playlistSort = option
+                        } label: {
+                            if settings.playlistSort == option {
+                                Label(option.title, systemImage: "checkmark")
+                            } else {
+                                Text(option.title)
+                            }
+                        }
                     }
                 }
-
-                // Dragging rows is how the manual order is edited, so the entry
-                // point lives right below the sort it depends on.
-                Button {
-                    settings.playlistSort = .manual
-                    isEditingOrder = true
-                } label: {
-                    Label("调整顺序", systemImage: "arrow.up.arrow.down")
-                }
-
-                Divider()
 
                 Button {
                     isSelecting.toggle()
@@ -337,57 +311,6 @@ struct PlaylistDetailView: View {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("歌单操作")
-    }
-
-    private var grid: some View {
-        Group {
-            if isEditingOrder {
-                reorderList
-            } else {
-                songGrid
-            }
-        }
-    }
-
-    /// The playlist as an editable list, used only while the user arranges it.
-    ///
-    /// `onMove` writes the new order straight back to the playlist's manual
-    /// positions. The sort is pinned to `.manual` when editing starts, so the list
-    /// on screen and the order being written cannot disagree.
-    private var reorderList: some View {
-        List {
-            ForEach(orderedSongs) { song in
-                HStack(spacing: LayoutMetrics.songRowSpacing) {
-                    ArtworkView(song: song, cornerRadius: 9)
-                        .frame(width: 44, height: 44)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(song.title)
-                            .font(Ty.rowTitle)
-                            .lineLimit(1)
-                        Text(song.displayArtist)
-                            .font(Ty.rowSubtitle)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .listRowInsets(EdgeInsets(
-                    top: Sp.xs,
-                    leading: Sp.gutter,
-                    bottom: Sp.xs,
-                    trailing: Sp.gutter
-                ))
-            }
-            .onMove { source, destination in
-                var reordered = orderedSongs
-                reordered.move(fromOffsets: source, toOffset: destination)
-                library.moveSongs(in: playlist, toOrder: reordered.map(\.id))
-            }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Color.clear.frame(height: LayoutMetrics.miniPlayerTotalHeight + Sp.l)
-        }
     }
 
     private var songGrid: some View {

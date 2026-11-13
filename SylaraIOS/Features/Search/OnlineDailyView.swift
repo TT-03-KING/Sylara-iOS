@@ -12,7 +12,6 @@ struct OnlineDailyView: View {
     @Environment(AudioPlayerService.self) private var player
     @Query private var songs: [Song]
 
-    @State private var isPreparing = false
     /// Backs the long-press menu's sheets.
     @State private var actions = OnlineTrackActions()
 
@@ -38,29 +37,10 @@ struct OnlineDailyView: View {
         .onlineTrackSheets(actions)
         .navigationTitle("每日推荐")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if !tracks.isEmpty {
-                    Menu {
-                        Button {
-                            prepareAll(thenPlay: true)
-                        } label: {
-                            Label("播放全部", systemImage: "play.circle")
-                        }
-                        Button {
-                            prepareAll(thenPlay: false)
-                        } label: {
-                            Label("全部加入资料库", systemImage: "plus.circle")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .foregroundStyle(.primary)
-                    }
-                    .disabled(isPreparing)
-                    .accessibilityLabel("推荐操作")
-                }
-            }
-        }
+        // No trailing menu on purpose: "全部加入资料库" resolved every track
+        // silently and the songs never show up in the 音乐 tab (online rows
+        // are filtered out there), so it read as a button that does nothing.
+        // Per-song actions live in the row's long-press menu.
     }
 
     private var list: some View {
@@ -100,24 +80,6 @@ struct OnlineDailyView: View {
                 player: player,
                 existing: songs
             )
-        }
-    }
-
-    private func prepareAll(thenPlay: Bool) {
-        guard !isPreparing else { return }
-        isPreparing = true
-        let snapshot = tracks
-        Task { @MainActor in
-            defer { isPreparing = false }
-            let resolved = await OnlinePlayback.resolve(
-                snapshot,
-                service: online,
-                library: library,
-                existing: songs,
-                announce: !thenPlay
-            )
-            guard thenPlay, !resolved.isEmpty else { return }
-            player.playAll(in: resolved, title: "每日推荐")
         }
     }
 }

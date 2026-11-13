@@ -18,7 +18,6 @@ struct OnlinePlaylistDetailView: View {
     @State private var tracks: [OnlineTrack] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
-    @State private var isPreparing = false
     /// Backs the long-press menu's sheets.
     @State private var actions = OnlineTrackActions()
     /// A failed write, kept apart from `errorMessage` so a failed removal does
@@ -73,29 +72,11 @@ struct OnlinePlaylistDetailView: View {
         .onlineTrackSheets(actions)
         .navigationTitle(playlist.displayName)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if !displayedTracks.isEmpty {
-                    Menu {
-                        Button {
-                            prepareAll(thenPlay: true)
-                        } label: {
-                            Label("播放全部", systemImage: "play.circle")
-                        }
-                        Button {
-                            prepareAll(thenPlay: false)
-                        } label: {
-                            Label("全部加入资料库", systemImage: "plus.circle")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .foregroundStyle(.primary)
-                    }
-                    .disabled(isPreparing)
-                    .accessibilityLabel("歌单操作")
-                }
-            }
-        }
+        // No trailing menu on purpose. "播放全部" duplicated the row tap (which
+        // queues the whole list), and "全部加入资料库" resolved every track in
+        // silence — no progress, no visible change, so it read as a dead button.
+        // The per-row long-press menu keeps the same abilities one song at a
+        // time, where each action answers with a toast.
         .task { await load() }
         .alert(
             "操作失败",
@@ -224,24 +205,6 @@ struct OnlinePlaylistDetailView: View {
                 player: player,
                 existing: songs
             )
-        }
-    }
-
-    private func prepareAll(thenPlay: Bool) {
-        guard !isPreparing else { return }
-        isPreparing = true
-        let snapshot = displayedTracks
-        Task { @MainActor in
-            defer { isPreparing = false }
-            let resolved = await OnlinePlayback.resolve(
-                snapshot,
-                service: online,
-                library: library,
-                existing: songs,
-                announce: !thenPlay
-            )
-            guard thenPlay, !resolved.isEmpty else { return }
-            player.playAll(in: resolved, title: playlist.displayName)
         }
     }
 }
