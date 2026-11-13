@@ -31,6 +31,11 @@ struct MiniPlayerView: View {
     private final class PagerPosition {
         var value: UUID?
         var commitTask: Task<Void, Never>?
+        /// Captured from `ScrollViewReader` so the bar can ask the pager to
+        /// scroll without the pager itself watching the player. Watching it
+        /// meant every song change rebuilt the scroll view, and a rebuilt scroll
+        /// view re-applies its position — the last little settle after a swipe.
+        var scrollTo: ((UUID) -> Void)?
     }
 
     @State private var position = PagerPosition()
@@ -68,7 +73,11 @@ struct MiniPlayerView: View {
     /// nothing while it is in flight.
     private var pagerPosition: Binding<UUID?> {
         Binding(
-            get: { position.value ?? player.currentSong?.id },
+            // Deliberately does not fall back to the player: reading it here
+            // would make the scroll view depend on the playing song, so every
+            // song change would rebuild it and re-apply its position. The
+            // initial page is set once, in `onAppear`.
+            get: { position.value },
             set: { newValue in
                 guard position.value != newValue else { return }
                 position.value = newValue
@@ -101,6 +110,9 @@ struct MiniPlayerView: View {
                 .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
             }
             .frame(height: barHeight)
+            .onChange(of: player.currentSong?.id) { _, newValue in
+                followPlaying(newValue)
+            }
             .onDisappear { position.commitTask?.cancel() }
         }
     }
@@ -125,9 +137,20 @@ struct MiniPlayerView: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
+                    // Each page owns its "am I the playing song" check, so this
+                    // scroll view never reads the player. A body that did would
+                    // rebuild on every song change, and a rebuilt scroll view
+                    // re-applies its position — the settle that arrived a beat
+                    // after the swipe had already finished.
                     ForEach(player.queue) { item in
-                        page(item, width: width, isCurrent: item.id == player.currentSong?.id)
-                            .id(item.id)
+                        PageView(
+                            song: item,
+                            width: width,
+                            barHeight: barHeight,
+                            stripGap: stripGap,
+                            openPlayer: openPlayer
+                        )
+                        .id(item.id)
                     }
                 }
                 .scrollTargetLayout()
@@ -143,30 +166,22 @@ struct MiniPlayerView: View {
             // Programmatic scrolling goes through the reader instead of the
             // position binding: writing that binding is what used to re-drive
             // the scroll a frame after it had already settled.
-            .onChange(of: player.currentSong?.id) { _, newValue in
-                followPlaying(newValue, proxy: proxy)
+            .onAppear {
+                position.scrollTo = { id in
+                    withAnimation(Self.crossfade) {
+                        proxy.scrollTo(id, anchor: .leading)
+                    }
+                }
+                // Opening page: the song that is already playing, so the bar
+                // does not start at the head of the queue and slide across.
+                if position.value == nil, let current = player.currentSong?.id {
+                    position.value = current
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(current, anchor: .leading)
+                    }
+                }
             }
         }
-    }
-
-    private func page(_ song: Song, width: CGFloat, isCurrent: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(leadingLine(for: song, isCurrent: isCurrent))
-                .font(Ty.caption.weight(.medium))
-                .foregroundStyle(.primary.opacity(0.86))
-                .lineLimit(1)
-            Text("\(song.title) · \(song.displayArtist)")
-                .font(Ty.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .frame(width: max(0, width - stripGap), height: barHeight, alignment: .leading)
-        .frame(width: width, height: barHeight, alignment: .leading)
-        .contentShape(Rectangle())
-        .onTapGesture { openPlayer() }
-        // Every page is built, so VoiceOver would otherwise read the whole
-        // queue from the bar. Only the playing one is exposed.
-        .accessibilityHidden(!isCurrent)
     }
 
     private var controls: some View {
@@ -222,7 +237,10 @@ struct MiniPlayerView: View {
     /// replaced on every change, so only the final page commits.
     private func scheduleCommit(for id: UUID?) {
         position.commitTask?.cancel()
-        guard let id, id != player.currentSong?.id else { return }
+        // No player read here: this runs while the scroll view is updating, and
+        // touching an observed property there would tie the scroll view to the
+        // song again. The task itself re-checks.
+        guard let id else { return }
 
         position.commitTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: Self.commitDelay)
@@ -242,26 +260,100 @@ struct MiniPlayerView: View {
 
     /// Keeps the pager on the playing song when the change came from somewhere
     /// else — the next button, the lock screen, or a track ending.
-    private func followPlaying(_ id: UUID?, proxy: ScrollViewProxy) {
+    private func followPlaying(_ id: UUID?) {
         guard let id, id != position.value else { return }
         // A swipe that has not committed yet must not fire after the player has
         // already moved somewhere else.
         position.commitTask?.cancel()
         position.value = id
-        withAnimation(Self.crossfade) {
-            proxy.scrollTo(id, anchor: .leading)
-        }
+        position.scrollTo?(id)
     }
 
     // MARK: - Content
+}
 
-    /// Shows the current lyric line for the playing song, and stays neutral
-    /// while lyrics are still loading instead of claiming that the song has
-    /// none. The neighbours show their album, since their lyrics are not what
-    /// is playing yet.
-    private func leadingLine(for song: Song, isCurrent: Bool) -> String {
-        guard isCurrent else { return song.displayAlbum }
-        return currentLyricText ?? song.displayAlbum
+/// One song page of the bar's pager.
+///
+/// It owns the "am I the playing song" check so the scroll view above never
+/// reads the player: a scroll view whose body depends on the player is rebuilt
+/// on every song change, and a rebuilt scroll view re-applies its position —
+/// the little settle that used to show up a beat after a swipe finished.
+private struct PageView: View {
+    @Environment(AudioPlayerService.self) private var player
+    let song: Song
+    let width: CGFloat
+    let barHeight: CGFloat
+    let stripGap: CGFloat
+    let openPlayer: () -> Void
+
+    /// Written out because a private stored property would otherwise make the
+    /// synthesised initialiser private to this type.
+    init(song: Song, width: CGFloat, barHeight: CGFloat, stripGap: CGFloat, openPlayer: @escaping () -> Void) {
+        self.song = song
+        self.width = width
+        self.barHeight = barHeight
+        self.stripGap = stripGap
+        self.openPlayer = openPlayer
+    }
+
+    private var isCurrent: Bool { player.currentSong?.id == song.id }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            PageHeadline(song: song, isCurrent: isCurrent)
+            Text("\(song.title) · \(song.displayArtist)")
+                .font(Ty.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(width: max(0, width - stripGap), height: barHeight, alignment: .leading)
+        .frame(width: width, height: barHeight, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: openPlayer)
+        // Every page is built, so VoiceOver would otherwise read the whole
+        // queue from the bar. Only the playing one is exposed.
+        .accessibilityHidden(!isCurrent)
+    }
+}
+
+/// First line of a pager page: the playing lyric while this song is playing,
+/// its album name otherwise.
+///
+/// Deliberately a separate view. The lyric line changes several times a second
+/// during playback, and when the bar read it directly every one of those ticks
+/// re-evaluated the whole pager — including its scroll position — which is what
+/// kept nudging a swipe while it was still settling.
+private struct PageHeadline: View {
+    @Environment(AudioPlayerService.self) private var player
+    let song: Song
+    let isCurrent: Bool
+
+    /// Written out because a private stored property would otherwise make the
+    /// synthesised initialiser private to this type.
+    init(song: Song, isCurrent: Bool) {
+        self.song = song
+        self.isCurrent = isCurrent
+    }
+
+    var body: some View {
+        Text(text)
+            .font(Ty.caption.weight(.medium))
+            .foregroundStyle(.primary.opacity(0.86))
+            .lineLimit(1)
+            // The line changes twice for different reasons: the lyric advances,
+            // and a page that has just become the playing one swaps its album
+            // name for the lyric. That second swap lands right after a swipe has
+            // settled, and as a hard cut it reads as the last little tail of the
+            // motion. Cross-fading makes it read as the line settling.
+            .contentTransition(.opacity)
+            .animation(.easeInOut(duration: 0.16), value: text)
+    }
+
+    /// Stays on the album name while lyrics are still loading, instead of
+    /// claiming that the song has none.
+    private var text: String {
+        guard isCurrent, let line = currentLyricText else { return song.displayAlbum }
+        return line
     }
 
     private var currentLyricText: String? {
