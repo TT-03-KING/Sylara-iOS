@@ -10,8 +10,8 @@ struct MiniPlayerView: View {
     /// bars line up on every device and OS.
     var barHeight: CGFloat = LayoutMetrics.miniPlayerHeight
 
-    /// Artwork side and inner padding follow the bar height, so the card fills
-    /// whatever height the bar ends up with instead of overflowing it.
+    /// The artwork takes whatever height is left, so the card fills the bar
+    /// exactly; only the vertical padding is fixed.
     private var artworkSide: CGFloat { max(32, barHeight - 12) }
     private let cardPadding: CGFloat = 6
 
@@ -39,34 +39,41 @@ struct MiniPlayerView: View {
                 let next = player.nextQueueSong
                 let previous = player.previousQueueSong
                 let offset = min(pitch, max(-pitch, dragOffset))
+                let previousX = -pitch + offset
+                let nextX = pitch + offset
 
                 ZStack {
-                    if let previous {
-                        let x = -pitch + offset
-                        card(for: previous, isCurrent: false)
-                            .offset(x: x)
-                            .scaleEffect(neighbourScale(at: x, pitch: pitch))
-                            .opacity(neighbourOpacity(at: x, pitch: pitch))
-                    }
+                    // All three slots are always built, even at the ends of the
+                    // queue. Dropping a branch changes the structural identity
+                    // of the slots after it, which used to make the bar being
+                    // animated appear as a brand new view — and a brand new
+                    // view does not inherit the running animation, so it landed
+                    // in place instead of sliding there.
+                    card(for: previous ?? song, isCurrent: false)
+                        .offset(x: previousX)
+                        .scaleEffect(cardScale(at: previousX, pitch: pitch))
+                        .opacity(previous == nil ? 0 : cardOpacity(at: previousX, pitch: pitch))
 
-                    if let next {
-                        let x = pitch + offset
-                        card(for: next, isCurrent: false)
-                            .offset(x: x)
-                            .scaleEffect(neighbourScale(at: x, pitch: pitch))
-                            .opacity(neighbourOpacity(at: x, pitch: pitch))
-                    }
+                    card(for: next ?? song, isCurrent: false)
+                        .offset(x: nextX)
+                        .scaleEffect(cardScale(at: nextX, pitch: pitch))
+                        .opacity(next == nil ? 0 : cardOpacity(at: nextX, pitch: pitch))
 
                     card(for: song, isCurrent: true)
                         .offset(x: offset)
-                        // The outgoing bar recedes as the incoming one grows
-                        // into place: a plain horizontal slide read as a hard
-                        // swap, especially on a short flick.
-                        .scaleEffect(currentScale(offset: offset, pitch: pitch))
-                        .opacity(currentOpacity(offset: offset, pitch: pitch))
+                        // Style depends on position only, so a bar taking over
+                        // the current role at the same x looks exactly the same.
+                        .scaleEffect(cardScale(at: offset, pitch: pitch))
+                        .opacity(cardOpacity(at: offset, pitch: pitch))
                         .gesture(dragGesture(width: width))
                 }
                 .frame(width: width, height: barHeight)
+                // The neighbouring bars slide in *through* the glass, not over
+                // the wallpaper beside it, so the strip is clipped to the same
+                // capsule the card is drawn in.
+                .clipShape(
+                    RoundedRectangle(cornerRadius: barCornerRadius, style: .continuous)
+                )
             }
             .frame(height: barHeight)
             // A cancelled gesture never calls `onEnded`, whose `defer` is the only
@@ -119,7 +126,14 @@ struct MiniPlayerView: View {
             // off-screen "播放" button that does nothing.
             .accessibilityHidden(!isCurrent)
         }
-        .padding(cardPadding)
+        // The bar is a capsule, so its left and right edges curve inwards by
+        // most of the corner radius. A symmetric inset of 6 left the artwork
+        // hanging outside the glass, so the content clears the curve instead.
+        .padding(.leading, 12)
+        .padding(.trailing, 10)
+        .padding(.vertical, cardPadding)
+        // Belt and braces: nothing in the card may be drawn outside the glass.
+        .clipShape(RoundedRectangle(cornerRadius: barCornerRadius, style: .continuous))
         .glassPanel(cornerRadius: barCornerRadius)
         .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
         .contentShape(Rectangle())
@@ -131,41 +145,36 @@ struct MiniPlayerView: View {
     /// One curve for every settle, so a cancelled flick and a completed turn
     /// do not feel like two different interactions.
     ///
-    /// Critically damped on purpose. At `dampingFraction: 0.82` the spring
-    /// overshot its target and came back, so a card that had slid all the way
-    /// over visibly rebounded the other way before the song switched. With no
-    /// oscillation there is nothing left to bounce.
+    /// Critically damped: a bar that has arrived has to stop. At
+    /// `dampingFraction: 0.82` the curve oscillated past its target, which was
+    /// one source of the little rebound — but only one, so the commit itself
+    /// had to change too (see `turnPage`).
     private static let settleSpring = Animation.spring(
         response: 0.32,
         dampingFraction: 1
     )
 
-    /// How far the turn is from resting (0) to fully committed (1).
-    private func turnProgress(offset: CGFloat, pitch: CGFloat) -> CGFloat {
-        min(1, abs(offset) / max(1, pitch))
+    /// How far the bar is from resting (0) to one full page away (1).
+    private func turnProgress(at x: CGFloat, pitch: CGFloat) -> CGFloat {
+        min(1, abs(x) / max(1, pitch))
     }
 
-    /// Helpers with explicitly typed intermediates: mixing a `CGFloat`
-    /// progress with untyped numeric literals inside `.opacity(Double)` is
-    /// ambiguous under Swift 5, so every value here has one unambiguous type.
-    private func currentScale(offset: CGFloat, pitch: CGFloat) -> CGFloat {
-        let progress: CGFloat = turnProgress(offset: offset, pitch: pitch)
-        return 1 - 0.06 * progress
+    /// Style depends on **where** a bar sits, never on whether it is the current
+    /// one. That matters at the instant the song changes: the incoming bar takes
+    /// over at the same x with the same scale and opacity, so the swap is
+    /// invisible and nothing has to animate afterwards.
+    ///
+    /// Helpers with explicitly typed intermediates: mixing a `CGFloat` progress
+    /// with untyped numeric literals inside `.opacity(Double)` is ambiguous
+    /// under Swift 5, so every value here has one unambiguous type.
+    private func cardScale(at x: CGFloat, pitch: CGFloat) -> CGFloat {
+        let progress: CGFloat = turnProgress(at: x, pitch: pitch)
+        return 1 - 0.10 * progress
     }
 
-    private func currentOpacity(offset: CGFloat, pitch: CGFloat) -> Double {
-        let progress: Double = Double(turnProgress(offset: offset, pitch: pitch))
-        return 1 - 0.40 * progress
-    }
-
-    private func neighbourScale(at x: CGFloat, pitch: CGFloat) -> CGFloat {
-        let progress: CGFloat = turnProgress(offset: x, pitch: pitch)
-        return 0.90 + 0.10 * (1 - progress)
-    }
-
-    private func neighbourOpacity(at x: CGFloat, pitch: CGFloat) -> Double {
-        let progress: Double = Double(turnProgress(offset: x, pitch: pitch))
-        return 0.30 + 0.70 * (1 - progress)
+    private func cardOpacity(at x: CGFloat, pitch: CGFloat) -> Double {
+        let progress: Double = Double(turnProgress(at: x, pitch: pitch))
+        return 1 - 0.70 * progress
     }
 
     /// One set of ratios for the whole gesture. The clamp limit and the commit
@@ -236,8 +245,20 @@ struct MiniPlayerView: View {
         dragOffset = 0
     }
 
-    /// Finishes the page turn: the neighbouring bar slides into place, and only
-    /// then does the player switch songs, so the strip never jumps.
+    /// Finishes the page turn without ever moving the strip twice.
+    ///
+    /// The previous version slid to `±pitch`, and only in the animation's
+    /// completion did it switch songs and reset the offset. That is two state
+    /// commits for one movement: any drift between the end of the animation and
+    /// the completion — a spring tail, a frame landing early, a view re-created
+    /// at a new identity — showed up as the card rebounding a little *after* it
+    /// had already arrived. Critically damping the spring did not remove it,
+    /// because the bounce was never the spring.
+    ///
+    /// Now the song switches first, inside the same transaction that shifts the
+    /// strip by exactly one page. The incoming bar therefore starts at the very
+    /// spot it is already drawn at, and a single spring carries everything to
+    /// rest. There is no follow-up commit, so there is nothing left to bounce.
     private func turnPage(width: CGFloat, forward: Bool) {
         let pitch = width + pagePitchOverhang
         let hasNeighbour = forward
@@ -250,22 +271,29 @@ struct MiniPlayerView: View {
             return
         }
 
-        withAnimation(Self.settleSpring) {
-            dragOffset = forward ? -pitch : pitch
-        } completion: {
-            // Both changes have to land in the same frame. Doing them as two
-            // separate assignments redrew once with the new song still sitting
-            // at ±pitch (and scaled down / faded), then again at 0 — the little
-            // jolt after the card had already slid fully into place.
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
+        let start = dragOffset
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if forward {
+                player.next()
+            } else {
+                player.previous(restartCurrent: false)
+            }
+            // One page of compensation, so the new current bar keeps the exact
+            // position the incoming bar had a frame earlier.
+            dragOffset = forward ? start + pitch : start - pitch
+        }
+
+        // The spring has to start from the compensated offset, and SwiftUI only
+        // sees one value per run loop turn: setting both in the same turn would
+        // animate from the pre-swap offset and drag the new bar in from the
+        // wrong side. One pass later the compensation is on screen — at exactly
+        // the position the incoming bar already occupied, so that frame is
+        // invisible — and the settle starts from there.
+        DispatchQueue.main.async {
+            withAnimation(Self.settleSpring) {
                 dragOffset = 0
-                if forward {
-                    player.next()
-                } else {
-                    player.previous(restartCurrent: false)
-                }
             }
         }
     }

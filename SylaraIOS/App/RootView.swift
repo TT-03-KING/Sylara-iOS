@@ -21,11 +21,12 @@ struct RootView: View {
     /// itself — a hard-coded inset drifts on iPad and on systems where the bar
     /// is edge to edge.
     private var miniPlayerInset: CGFloat {
-        // The floor also covers the case where the bar reports a full-width
-        // frame: the visible glass is still inset, so snapping to the screen
-        // edge would make the player read as the wider of the two.
         guard let metrics = tabBarMetrics else { return Sp.gutter }
-        return min(28, max(16, metrics.inset))
+        // The system bar paints its glass a little inside its own frame, so the
+        // visible capsule is a few points narrower than the frame it reports.
+        // Without that allowance the player looked a touch wider than the bar.
+        let glassMargin: CGFloat = metrics.inset > 8 ? 6 : 0
+        return min(28, max(16, metrics.inset + glassMargin))
     }
 
     private var miniPlayerHeight: CGFloat {
@@ -106,13 +107,10 @@ struct RootView: View {
                 }
                 .tag(AppTab.settings)
             }
-            // With a wallpaper on, the tab bar needs no system material of its
-            // own: it was the milky strip at the bottom, and it flashed when the
-            // appearance changed. On the system background the default bar stays.
-            .toolbarBackground(
-                settings.pageBackgroundStyle == .system ? .automatic : .hidden,
-                for: .tabBar
-            )
+            // The bar's own background is handled by `TabBarMetricsProbe`, which
+            // gives it the same frosted glass as the mini player. SwiftUI's
+            // `.toolbarBackground` cannot express a material, and hiding the
+            // background here used to win over any appearance set on the bar.
 
             if showsNowPlaying {
                 NowPlayingView {
@@ -124,10 +122,11 @@ struct RootView: View {
                 .zIndex(10)
             }
         }
-        // Measures the tab bar the app is actually running with. The probe is
-        // zero-sized and inert; it only reports the bar's frame.
+        // Measures the tab bar the app is actually running with, and dresses it
+        // in the same material as the mini player. The probe is inert; it only
+        // reads the bar's frame and sets its appearance.
         .background {
-            TabBarMetricsProbe { metrics in
+            TabBarMetricsProbe(glassy: settings.pageBackgroundStyle != .system) { metrics in
                 tabBarMetrics = metrics
             }
             .frame(width: 1, height: 1)
