@@ -522,6 +522,19 @@ extension NeteaseMusicProvider {
         return String(id)
     }
 
+    /// Collects (收藏) or un-collects a playlist for the signed-in account.
+    ///
+    /// `t=1` collects, `t=2` removes. The route answers a bare `{"code":200}`
+    /// with no payload to decode, so a throw on failure is the only signal.
+    /// The collected playlist shows up on `user/playlist` right after the
+    /// account's own playlists, which is the ordering the home relies on.
+    func subscribePlaylist(id: String, subscribe: Bool) async throws {
+        _ = try await weapiData(
+            "playlist/subscribe",
+            body: ["id": id, "t": subscribe ? "1" : "2"]
+        )
+    }
+
     /// Adds tracks to one of the account's own playlists.
     func addTracks(_ externalIDs: [String], to playlistID: String) async throws {
         try await manipulateTracks(externalIDs, playlistID: playlistID, op: "add")

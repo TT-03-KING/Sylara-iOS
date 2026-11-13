@@ -562,6 +562,42 @@ final class OnlineMusicService {
         )
     }
 
+    /// 收藏一个推荐歌单（长按推荐卡片触发）。
+    ///
+    /// Three things happen in order: the playlist is collected on the account,
+    /// the card's slot in the 推荐歌单 shelf is refilled in place with a fresh
+    /// recommendation fetched from the network — never a playlist the shelf is
+    /// already showing — and 我的歌单 is reloaded, where the server lists the
+    /// collected playlist right after 我的喜欢 and the account's own playlists,
+    /// which is the newest position the home shows.
+    func subscribeRecommendedPlaylist(_ playlist: NeteasePlaylist) async throws {
+        guard let netease else { throw OnlineMusicError.notConfigured }
+        try await netease.subscribePlaylist(id: playlist.id, subscribe: true)
+
+        // Refill the freed slot in place. The personalized route answers
+        // anonymously and repeats its pool, so a wider fetch is filtered down
+        // to the first playlist this shelf is not already showing.
+        if let index = recommendedPlaylists.firstIndex(where: { $0.id == playlist.id }) {
+            var shelf = recommendedPlaylists
+            shelf.remove(at: index)
+            let candidates = (try? await netease.recommendedPlaylists(limit: 30)) ?? []
+            let shown = Set(shelf.map(\.id))
+            if let fresh = candidates.first(where: {
+                !shown.contains($0.id) && $0.id != playlist.id
+            }) {
+                shelf.insert(fresh, at: min(index, shelf.count))
+            }
+            recommendedPlaylists = shelf
+        }
+
+        // The subscribed playlist is listed by the server right after the
+        // account's own playlists, so a plain reload puts it in the newest
+        // position without any local sorting.
+        if let userID = account?.userID {
+            myPlaylists = (try? await netease.userPlaylists(userID: userID)) ?? myPlaylists
+        }
+    }
+
     // MARK: - 自检
 
     /// Walks the four calls the feature depends on and reports what each one

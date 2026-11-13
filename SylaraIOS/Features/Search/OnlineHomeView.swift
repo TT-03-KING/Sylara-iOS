@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The 在线 tab when nothing is being searched for.
 ///
@@ -12,6 +13,9 @@ struct OnlineHomeView: View {
     @State private var showsLogin = false
     @State private var showsCreatePlaylist = false
     @State private var newPlaylistName = ""
+    /// One subscription at a time: a second long-press during the fetch would
+    /// refill the same slot twice and overwrite the first result.
+    @State private var isSubscribing = false
 
     private let columns = Array(
         repeating: GridItem(.flexible(), spacing: Sp.m),
@@ -96,6 +100,30 @@ struct OnlineHomeView: View {
         }
     }
 
+    /// 长按收藏一个推荐歌单。
+    ///
+    /// The service does the three steps — subscribe, refill the slot, reload
+    /// 我的歌单 — and this view only gives the touches their feedback. A card
+    /// fades out and its replacement fades in through the transitions on the
+    /// grids, driven by the `withAnimation`-wrapped state changes.
+    private func subscribe(_ playlist: NeteasePlaylist) {
+        guard !isSubscribing else { return }
+        isSubscribing = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Task { @MainActor in
+            defer { isSubscribing = false }
+            do {
+                try await online.subscribeRecommendedPlaylist(playlist)
+                library.notify("已收藏歌单《\(playlist.displayName)》")
+            } catch {
+                library.errorPresentation = AppErrorPresentation(
+                    title: "收藏歌单失败",
+                    message: error.localizedDescription
+                )
+            }
+        }
+    }
+
     // MARK: - 问候语
 
     /// Five buckets, with the boundaries the design calls for.
@@ -156,7 +184,7 @@ struct OnlineHomeView: View {
 
     private var recommendedSection: some View {
         VStack(alignment: .leading, spacing: Sp.m) {
-            sectionHeader("推荐歌单", detail: nil)
+            sectionHeader("推荐歌单", detail: "长按可收藏")
             LazyVGrid(columns: columns, spacing: Sp.l) {
                 if !online.dailyTracks.isEmpty {
                     NavigationLink {
@@ -181,8 +209,18 @@ struct OnlineHomeView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    // 长按收藏：直接订阅，不弹菜单。长按被识别后系统会取消
+                    // 这次点击，所以松手不会顺手把歌单详情打开。
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: 0.5).onEnded { _ in
+                            subscribe(playlist)
+                        }
+                    )
+                    // 收藏后旧卡片原地淡出、新推荐原地淡入——不滑入，不移位。
+                    .transition(.opacity)
                 }
             }
+            .animation(.easeInOut(duration: 0.45), value: online.recommendedPlaylists.map(\.id))
             .padding(.horizontal, Sp.gutter)
         }
     }
@@ -203,6 +241,10 @@ struct OnlineHomeView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    // A freshly collected playlist lands at the newest position
+                    // (after 我的喜欢 and the account's own playlists) and fades
+                    // in here, in place.
+                    .transition(.opacity)
                 }
                 if !online.recentTracks.isEmpty {
                     NavigationLink {
@@ -216,6 +258,7 @@ struct OnlineHomeView: View {
                     .buttonStyle(.plain)
                 }
             }
+            .animation(.easeInOut(duration: 0.45), value: online.myPlaylists.map(\.id))
             .padding(.horizontal, Sp.gutter)
         }
     }
