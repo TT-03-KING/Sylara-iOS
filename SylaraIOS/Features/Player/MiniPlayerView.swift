@@ -176,6 +176,13 @@ private struct MiniPlayerPager: View {
 
     @State private var position: UUID?
     @State private var commitTask: Task<Void, Never>?
+    /// Identity of the scroll view itself. Bumped for a *long-distance* jump
+    /// (a tapped song that is not adjacent to the playing one, or a song from
+    /// another playlist / search results): the whole pager is then replaced
+    /// with a one-page slide transition instead of really scrolling across
+    /// every page in between. Direction of the slide-in edge.
+    @State private var insertEdge: Edge = .trailing
+    @State private var pagerGeneration = UUID()
 
     /// How long a page must stay under the finger-free pager before the swipe
     /// counts as a choice. Short on purpose: the audio and the cover follow
@@ -184,28 +191,41 @@ private struct MiniPlayerPager: View {
     private static let commitDelay: UInt64 = 100_000_000
 
     var body: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 0) {
-                ForEach(queue) { item in
-                    PageView(
-                        song: item,
-                        width: width,
-                        barHeight: barHeight,
-                        stripGap: stripGap,
-                        openPlayer: openPlayer
-                    )
-                    .id(item.id)
+        // The ZStack is deliberate: during a long-distance jump the outgoing
+        // and the incoming pager coexist for the length of the slide, and they
+        // must overlay — as siblings in a plain layout they would stack side
+        // by side and break the bar's width for a frame.
+        ZStack {
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(queue) { item in
+                        PageView(
+                            song: item,
+                            width: width,
+                            barHeight: barHeight,
+                            stripGap: stripGap,
+                            openPlayer: openPlayer
+                        )
+                        .id(item.id)
+                    }
                 }
+                .scrollTargetLayout()
             }
-            .scrollTargetLayout()
+            // System paging physics: one clean motion per swipe, nothing ever
+            // retargets or re-animates the page halfway — the same feel as the
+            // system pagers.
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $position)
+            .scrollIndicators(.hidden)
+            .frame(width: width, height: barHeight)
+            // Long-distance jumps replace the whole pager so the move reads as
+            // a single page slide, never a scroll past every page in between.
+            .id(pagerGeneration)
+            .transition(.asymmetric(
+                insertion: .move(edge: insertEdge),
+                removal: .move(edge: insertEdge == .trailing ? .leading : .trailing)
+            ))
         }
-        // System paging physics: one clean motion per swipe, nothing ever
-        // retargets or re-animates the page halfway — the same feel as the
-        // system pagers.
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $position)
-        .scrollIndicators(.hidden)
-        .frame(width: width, height: barHeight)
         // Opening page: jump straight to the song that is already playing
         // instead of starting at the head of the queue.
         .onAppear {
@@ -215,11 +235,38 @@ private struct MiniPlayerPager: View {
         .onChange(of: playingID, initial: true) { _, newID in
             guard let newID else { return }
             // The player has moved from somewhere else — the next button, the
-            // lock screen, a track ending. A swipe that has not committed yet
-            // is moot now.
+            // lock screen, a track ending, or a tapped song. A swipe that has
+            // not committed yet is moot now.
             commitTask?.cancel()
             guard position != newID else { return }
-            withAnimation(miniPlayerCrossfade) { position = newID }
+            guard let oldID = position else {
+                position = newID
+                return
+            }
+            let oldIndex = queue.firstIndex { $0.id == oldID }
+            let newIndex = queue.firstIndex { $0.id == newID }
+            if let oldIndex, let newIndex, abs(newIndex - oldIndex) == 1 {
+                // Adjacent in the same queue: the real pager scroll already
+                // looks like a one-page slide.
+                withAnimation(miniPlayerCrossfade) { position = newID }
+            } else {
+                // Same queue, non-adjacent, or a song that is not in this
+                // queue at all (another playlist, a search result): slide the
+                // whole pager over as one page. A song behind the playing one
+                // slides in from the leading edge, everything else — including
+                // songs outside the queue — from the trailing edge.
+                let forward: Bool
+                if let oldIndex, let newIndex {
+                    forward = newIndex > oldIndex
+                } else {
+                    forward = true
+                }
+                insertEdge = forward ? .trailing : .leading
+                withAnimation(miniPlayerCrossfade) {
+                    pagerGeneration = UUID()
+                    position = newID
+                }
+            }
         }
         .onChange(of: position) { _, id in
             guard let id else { return }
