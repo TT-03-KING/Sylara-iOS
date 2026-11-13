@@ -301,6 +301,14 @@ final class OnlineMusicService {
         return nil
     }
 
+    /// Drops the lyrics cache and the session miss for one song, so a manual
+    /// refresh genuinely re-asks both sources instead of replaying "no lyrics".
+    func clearLyricsCache(for song: Song) {
+        guard let track = track(for: song) else { return }
+        lyricsCache.removeValue(forKey: track.id)
+        lyricsMisses.remove(track.id)
+    }
+
     // MARK: - 首页
 
     /// Re-fetches just the account (nickname, VIP tier) without rebuilding the

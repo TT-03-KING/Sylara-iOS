@@ -220,7 +220,13 @@ struct NowPlayingView: View {
     private var compactHeader: some View {
         HStack(spacing: Sp.m) {
             compactArtwork
+                // Same cross-fade as the large cover: key by the song so the
+                // swap animates instead of snapping.
+                .id(player.currentSong?.id)
+                .transition(.opacity)
             compactSongDetails
+                .id(player.currentSong?.id)
+                .transition(.opacity)
 
             Spacer(minLength: Sp.xs)
 
@@ -264,6 +270,7 @@ struct NowPlayingView: View {
         // view, and pulling it up would collide with the status bar.
         .padding(.top, Self.compactHeaderTopPadding)
         .padding(.bottom, Sp.m)
+        .animation(.easeInOut(duration: 0.4), value: player.currentSong?.id)
     }
 
     /// Speed and sleep timer. Both are "how the song plays" rather than "where in
@@ -343,9 +350,15 @@ struct NowPlayingView: View {
                 .padding(.top, Self.coverTopInset)
                 .padding(.horizontal, Sp.playerGutter)
                 .frame(minHeight: geometry.size.height, alignment: .center)
+                // Keyed by the song: a switch swaps the whole block for a new
+                // copy, and the opacity transition turns the hard swap into a
+                // cross-fade instead of the artwork and title snapping apart.
+                .id(player.currentSong?.id)
+                .transition(.opacity)
             }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize)
+            .animation(.easeInOut(duration: 0.4), value: player.currentSong?.id)
         }
     }
 
@@ -449,6 +462,7 @@ struct NowPlayingView: View {
                             // heavy one plus a gradient that stacked past 75% dark
                             // at the bottom.
                             .overlay(Color.black.opacity(0.10))
+                            .transition(.opacity)
                     }
 
                     LinearGradient(
@@ -465,6 +479,10 @@ struct NowPlayingView: View {
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
+            // The new cover's tint and picture arrive after the switch; fading
+            // them in keeps the backdrop from snapping under the cross-fading
+            // artwork.
+            .animation(.easeInOut(duration: 0.4), value: backgroundImage)
         }
         .ignoresSafeArea()
         .task(id: player.currentSong?.id) {

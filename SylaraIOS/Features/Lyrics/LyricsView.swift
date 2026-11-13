@@ -52,6 +52,18 @@ struct LyricsView: View {
             Text("可以为当前歌曲导入同名 LRC 文件。")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
+            // A manual retry: the automatic fetch may have failed on a bad
+            // network moment, and this re-asks both sources without waiting for
+            // the song to change.
+            Button {
+                player.reloadLyrics()
+            } label: {
+                Label("重新获取", systemImage: "arrow.clockwise")
+                    .font(.system(size: 14, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(32)

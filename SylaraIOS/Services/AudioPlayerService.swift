@@ -2027,6 +2027,25 @@ final class AudioPlayerService {
         playbackAnchorDate = date
     }
 
+    /// Manual lyrics refresh for the "暂无歌词" state.
+    ///
+    /// The automatic load is tried once per song, and its online miss is cached
+    /// for the session — a failure locked the song into "no lyrics" until the
+    /// app restarted. This drops every cached answer for the song (the lyrics
+    /// service's, the online fetch's cache and miss included) and runs the full
+    /// load again, so both sources are genuinely re-asked.
+    func reloadLyrics() {
+        guard let song = currentSong else { return }
+        let songID = song.id
+        lyricsDocument = .empty
+        lyricsState = .loading
+        lyricsService.invalidate(songID: songID)
+        onlineService.clearLyricsCache(for: song)
+        Task { @MainActor in
+            await loadLyrics(for: song)
+        }
+    }
+
     private func loadLyrics(for song: Song) async {
         // The model is only read here, on the main actor. Everything after the
         // first `await` compares and uses these values: a `@Model` that SwiftData

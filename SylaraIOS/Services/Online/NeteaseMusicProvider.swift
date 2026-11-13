@@ -312,6 +312,14 @@ extension NeteaseMusicProvider {
             return .none
         }
         let info = response.data
+        // `vipType` stays non-zero after the subscription lapses — the server
+        // only stops honouring it at `expireTime`. Without this check a lapsed
+        // member kept the gold badge forever.
+        let rawExpire = info?.expireTime ?? 0
+        let expireSeconds = rawExpire > 1_000_000_000_000 ? rawExpire / 1000 : rawExpire
+        if expireSeconds > 0, Date().timeIntervalSince1970 > expireSeconds {
+            return .none
+        }
         if (info?.svipType ?? 0) > 0 {
             return .svip
         }
@@ -776,6 +784,10 @@ private struct VipResponse: Decodable {
         let vipType: Int?
         let svipType: Int?
         let redVipLevel: Int?
+        /// The membership's end, in seconds or milliseconds depending on which
+        /// generation of the endpoint answered. Read to tell a lapsed member
+        /// from an active one — `vipType` alone does not.
+        let expireTime: Double?
     }
 
     let data: Info?
