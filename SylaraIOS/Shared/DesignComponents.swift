@@ -98,7 +98,7 @@ struct GlassPanel: ViewModifier {
     var cornerRadius: CGFloat = Rd.panel
     /// Opacity of the tinted glass. `nil` keeps the panel's own default.
     var tintOpacity: Double? = nil
-    /// How much system frosting is layered in, 0...1. 0 is clear glass.
+    /// Blur radius of the frosted layer in points, 0...20. 0 is clear glass.
     var frost: Double = 0
 
     @Environment(\.colorScheme) private var colorScheme
@@ -120,22 +120,27 @@ struct GlassPanel: ViewModifier {
             : Color.white.opacity(alpha)
     }
 
+    private var panelShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    }
+
     func body(content: Content) -> some View {
         content
             .background {
                 ZStack {
-                    if frost > 0 {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(.ultraThinMaterial)
-                            .opacity(min(1, max(0, frost)))
-                    }
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(panelFill)
+                    // Only this layer is blurred, so the panel keeps a crisp
+                    // edge while the frosted glass behind it goes from clear to
+                    // hazy as the radius grows.
+                    panelShape
+                        .fill(.ultraThinMaterial)
+                        .opacity(min(1, max(0, frost / 12)))
+                        .blur(radius: min(20, max(0, frost)))
+                    panelShape.fill(panelFill)
                 }
+                .clipShape(panelShape)
             }
             .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(strokeColor, lineWidth: 0.5)
+                panelShape.stroke(strokeColor, lineWidth: 0.5)
             }
     }
 }

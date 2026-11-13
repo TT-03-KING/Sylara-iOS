@@ -141,13 +141,13 @@ final class AppSettings {
         didSet { defaults.set(pageBackgroundBlur, forKey: SettingKey.pageBackgroundBlur.rawValue) }
     }
 
-    /// Opacity of the mini player's own glass panel, 0...0.7.
+    /// Opacity of the mini player's glass tint, 0...0.7. Only affects how dark
+    /// or light the panel reads, not how blurred it is.
     var miniPlayerOpacity: Double {
         didSet { defaults.set(miniPlayerOpacity, forKey: SettingKey.miniPlayerOpacity.rawValue) }
     }
 
-    /// How much system frosting is layered over the mini player, 0...1.
-    /// 0 is a clear glass tint, 1 is the full ultra-thin material.
+    /// Gaussian blur radius of the mini player's frosted layer, 0...20 points.
     var miniPlayerFrost: Double {
         didSet { defaults.set(miniPlayerFrost, forKey: SettingKey.miniPlayerFrost.rawValue) }
     }
@@ -282,7 +282,7 @@ final class AppSettings {
         pageBackgroundLift = min(0.7, max(0, snapshot.pageBackgroundLift ?? pageBackgroundLift))
         pageBackgroundBlur = min(30, max(0, snapshot.pageBackgroundBlur ?? pageBackgroundBlur))
         miniPlayerOpacity = min(0.7, max(0, snapshot.miniPlayerOpacity ?? miniPlayerOpacity))
-        miniPlayerFrost = min(1, max(0, snapshot.miniPlayerFrost ?? miniPlayerFrost))
+        miniPlayerFrost = min(20, max(0, snapshot.miniPlayerFrost ?? miniPlayerFrost))
     }
 
     /// Restores every setting to the value a fresh install would read. The

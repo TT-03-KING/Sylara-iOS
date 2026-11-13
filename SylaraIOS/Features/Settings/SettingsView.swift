@@ -222,39 +222,39 @@ struct SettingsView: View {
             Section {
             VStack(alignment: .leading, spacing: Sp.xs) {
                 HStack {
-                    Text("面板不透明度")
+                    Text("模糊程度")
+                    Spacer()
+                    Text("\(Int(settings.miniPlayerFrost.rounded())) pt")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Slider(value: $settings.miniPlayerFrost, in: 0...20, step: 0.5)
+                    .accessibilityLabel("迷你播放栏模糊程度")
+            }
+            .pageRow()
+
+            VStack(alignment: .leading, spacing: Sp.xs) {
+                HStack {
+                    Text("面板浓度")
                     Spacer()
                     Text("\(Int((settings.miniPlayerOpacity * 100).rounded()))%")
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
                 Slider(value: $settings.miniPlayerOpacity, in: 0...0.7, step: 0.01)
-                    .accessibilityLabel("迷你播放栏不透明度")
-            }
-            .pageRow()
-
-            VStack(alignment: .leading, spacing: Sp.xs) {
-                HStack {
-                    Text("磨砂程度")
-                    Spacer()
-                    Text("\(Int((settings.miniPlayerFrost * 100).rounded()))%")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                Slider(value: $settings.miniPlayerFrost, in: 0...1, step: 0.01)
-                    .accessibilityLabel("迷你播放栏磨砂程度")
+                    .accessibilityLabel("迷你播放栏面板浓度")
             }
             .pageRow()
 
             Button("恢复默认") {
-                settings.miniPlayerOpacity = 0.28
                 settings.miniPlayerFrost = 0
+                settings.miniPlayerOpacity = 0.28
             }
             .pageRow()
         } header: {
             Text("迷你播放栏")
         } footer: {
-            Text("不透明度越高面板越实，磨砂越高越朦胧；调到 0% 磨砂就是清透玻璃。")
+            Text("模糊程度是真实的高斯模糊半径，越大越朦胧；面板浓度只调玻璃底色深浅。")
         }
         }
     }

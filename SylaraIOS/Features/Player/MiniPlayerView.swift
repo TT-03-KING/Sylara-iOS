@@ -24,17 +24,28 @@ struct MiniPlayerView: View {
 
                 ZStack {
                     if let previous {
+                        let x = -pitch + offset
                         card(for: previous, isCurrent: false)
-                            .offset(x: -pitch + offset)
+                            .offset(x: x)
+                            .scaleEffect(neighbourScale(at: x, pitch: pitch))
+                            .opacity(neighbourOpacity(at: x, pitch: pitch))
                     }
 
                     if let next {
+                        let x = pitch + offset
                         card(for: next, isCurrent: false)
-                            .offset(x: pitch + offset)
+                            .offset(x: x)
+                            .scaleEffect(neighbourScale(at: x, pitch: pitch))
+                            .opacity(neighbourOpacity(at: x, pitch: pitch))
                     }
 
                     card(for: song, isCurrent: true)
                         .offset(x: offset)
+                        // The outgoing bar recedes as the incoming one grows
+                        // into place: a plain horizontal slide read as a hard
+                        // swap, especially on a short flick.
+                        .scaleEffect(1 - 0.06 * turnProgress(offset: offset, pitch: pitch))
+                        .opacity(1 - 0.40 * turnProgress(offset: offset, pitch: pitch))
                         .gesture(dragGesture(width: width))
                 }
                 .frame(width: width, height: barHeight)
@@ -103,6 +114,28 @@ struct MiniPlayerView: View {
 
     // MARK: - Gesture
 
+    /// One spring for every settle, so a cancelled flick and a completed turn
+    /// do not feel like two different interactions.
+    private static let settleSpring = Animation.spring(
+        response: 0.34,
+        dampingFraction: 0.82
+    )
+
+    /// How far the turn is from resting (0) to fully committed (1).
+    private func turnProgress(offset: CGFloat, pitch: CGFloat) -> CGFloat {
+        min(1, abs(offset) / max(1, pitch))
+    }
+
+    /// A neighbour starts smaller and dimmer, and grows to full size as it is
+    /// dragged into the middle of the strip.
+    private func neighbourScale(at x: CGFloat, pitch: CGFloat) -> CGFloat {
+        0.90 + 0.10 * (1 - turnProgress(offset: x, pitch: pitch))
+    }
+
+    private func neighbourOpacity(at x: CGFloat, pitch: CGFloat) -> CGFloat {
+        0.30 + 0.70 * (1 - turnProgress(offset: x, pitch: pitch))
+    }
+
     /// One set of ratios for the whole gesture. The clamp limit and the commit
     /// threshold used to disagree, so a card dragged past the point where it
     /// already looked settled could still snap back.
@@ -159,7 +192,7 @@ struct MiniPlayerView: View {
                 } else if horizontal > threshold || predicted > predictedLimit {
                     turnPage(width: width, forward: false)
                 } else {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+                    withAnimation(Self.settleSpring) {
                         dragOffset = 0
                     }
                 }
@@ -179,13 +212,13 @@ struct MiniPlayerView: View {
             ? player.nextQueueSong != nil
             : player.previousQueueSong != nil
         guard hasNeighbour else {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+            withAnimation(Self.settleSpring) {
                 dragOffset = 0
             }
             return
         }
 
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+        withAnimation(Self.settleSpring) {
             dragOffset = forward ? -pitch : pitch
         } completion: {
             if forward {
@@ -193,7 +226,13 @@ struct MiniPlayerView: View {
             } else {
                 player.previous(restartCurrent: false)
             }
-            dragOffset = 0
+            // The new song is already the centred card now. Letting this reset
+            // animate would slide a second time and undo the cross-fade.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                dragOffset = 0
+            }
         }
     }
 
