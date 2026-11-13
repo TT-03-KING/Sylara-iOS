@@ -2,17 +2,16 @@ import SwiftUI
 
 /// The bar that floats above the tab bar.
 ///
-/// The swipe does not move the bar. It moves the song information *inside* it,
-/// the way the system music app does: the artwork on the left and the controls
-/// on the right are the two edges of that track, and anything sliding past them
-/// is clipped away. The bar itself only breathes up a couple of points while
-/// the drag is live.
+/// The song information lives in a real horizontal pager — one page per song,
+/// clipped between the artwork and the controls — instead of being slid by a
+/// hand-written drag. That is deliberate: UIKit's scroll view already owns the
+/// deceleration curve, the rubber band, the 60/120Hz touch tracking and, most
+/// importantly, the ability to interrupt a swipe cleanly. A `DragGesture`
+/// driven by `@State` did none of that: it can be cancelled without ever
+/// calling `onEnded`, which left the strip frozen half way.
 ///
-/// The switch itself is a cross-fade, not a slide: the outgoing title fades out
-/// while the incoming one fades in on the same spot, and the artwork fades with
-/// them. Sliding a whole page across and then snapping back was both heavy — the
-/// earlier version animated three complete glass cards at once — and the source
-/// of the little rebound at the end.
+/// The bar itself never moves and never scales. Only the pager's content offset
+/// changes while a finger is down, which is a plain layer transform.
 struct MiniPlayerView: View {
     @Environment(AudioPlayerService.self) private var player
     let openPlayer: () -> Void
@@ -20,29 +19,21 @@ struct MiniPlayerView: View {
     /// Supplied by `RootView` from the real tab bar, so the two bars line up.
     var barHeight: CGFloat = LayoutMetrics.miniPlayerHeight
 
-    /// Horizontal travel of the information track. Positive drags to the right.
-    @State private var dragX: CGFloat = 0
-    @State private var dragAxis: DragAxis?
-
-    /// How lifted the bar is, 0...1. Kept separately from `dragX` on purpose:
-    /// the commit shifts `dragX` by a whole page to hand the track over to the
-    /// next song, and anything derived from it jumped at that instant — the bar
-    /// visibly popped bigger for one frame, then eased back. This value only
-    /// follows the finger.
-    @State private var lift: CGFloat = 0
+    /// The page sitting under the track. Written by the pager; read back to work
+    /// out which song to play once the swipe settles.
+    @State private var visibleID: Song.ID?
+    /// Cancelled and replaced on every change, so only the page the swipe
+    /// actually stopped on is committed.
+    @State private var commitTask: Task<Void, Never>?
 
     private var artworkSide: CGFloat { max(26, barHeight - 14) }
     private var artworkRadius: CGFloat { artworkSide * 0.24 }
     private var barCornerRadius: CGFloat { barHeight / 2 }
 
-    /// A modest inset, not the corner radius: aligning the cover with the end of
-    /// the curve left a visible void between the capsule's edge and the artwork.
-    /// The reference sits the cover close to the edge with the corner curving
-    /// around it.
-    private var leadingPadding: CGFloat { 16 }
+    private let leadingPadding: CGFloat = 16
     private let trailingPadding: CGFloat = 16
     private let rowSpacing: CGFloat = 10
-    /// Gap between one song's information and the next one's.
+    /// Empty space at the end of a page, i.e. the gap to the next song's line.
     private let stripGap: CGFloat = 24
     private let buttonSide: CGFloat = 28
     private let buttonSpacing: CGFloat = 12
@@ -60,6 +51,15 @@ struct MiniPlayerView: View {
         RoundedRectangle(cornerRadius: barCornerRadius, style: .continuous)
     }
 
+    /// Falls back to the playing song, so the pager opens on the right page
+    /// without a first-frame jump to the head of the queue.
+    private var pagerPosition: Binding<Song.ID?> {
+        Binding(
+            get: { visibleID ?? player.currentSong?.id },
+            set: { visibleID = $0 }
+        )
+    }
+
     var body: some View {
         if let song = player.currentSong {
             GeometryReader { geometry in
@@ -68,51 +68,35 @@ struct MiniPlayerView: View {
                     geometry.size.width - leadingPadding - trailingPadding
                         - artworkSide - controlsWidth - rowSpacing * 2
                 )
-                let pitch = stripWidth + stripGap
 
-                ZStack(alignment: .trailing) {
-                    // The drag lives on a layer that is never scaled and never
-                    // re-shaped: scaling the view that owns a gesture changes
-                    // its coordinate space mid-gesture, and the drag used to be
-                    // cancelled half way — the strip froze with the finger still
-                    // moving, then a new gesture pulled it back to zero.
-                    Color.clear
-                        .contentShape(panelShape)
-                        .highPriorityGesture(dragGesture(pitch: pitch, stripWidth: stripWidth))
-                        .onTapGesture { openPlayer() }
-
-                    // Everything drawn is inert, so the touch always reaches the
-                    // layer above; the buttons get their own live copy on top.
-                    HStack(spacing: rowSpacing) {
-                        cover(for: song)
-                        track(for: song, width: stripWidth, pitch: pitch)
-                        Color.clear.frame(width: controlsWidth, height: 1)
-                    }
-                    .padding(.leading, leadingPadding)
-                    .padding(.trailing, trailingPadding)
-                    .frame(width: geometry.size.width, height: barHeight)
-                    .clipShape(panelShape)
-                    .glassPanel(cornerRadius: barCornerRadius)
-                    // Subtle: a wide shadow visually widens the capsule past
-                    // the tab bar's edges, which is exactly what it must not do.
-                    .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
-                    .scaleEffect(1 + 0.03 * lift)
-                    .allowsHitTesting(false)
-
-                    controls(pitch: pitch)
-                        .padding(.trailing, trailingPadding)
-                        .scaleEffect(1 + 0.03 * lift)
+                HStack(spacing: rowSpacing) {
+                    cover(for: song)
+                    pager(width: stripWidth)
+                    controls
                 }
+                .padding(.leading, leadingPadding)
+                .padding(.trailing, trailingPadding)
                 .frame(width: geometry.size.width, height: barHeight)
+                .clipShape(panelShape)
+                .glassPanel(cornerRadius: barCornerRadius)
+                // Subtle: a wide shadow visually widens the capsule past the
+                // tab bar's edges, which is exactly what it must not do.
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
             }
             .frame(height: barHeight)
-            .onDisappear { resetDragState() }
+            .onChange(of: visibleID) { _, newValue in
+                scheduleCommit(for: newValue)
+            }
+            .onChange(of: player.currentSong?.id) { _, newValue in
+                followPlaying(newValue)
+            }
+            .onDisappear { commitTask?.cancel() }
         }
     }
 
     // MARK: - Pieces
 
-    /// Fixed on purpose: the cover is the left edge of the track, so it holds
+    /// Fixed on purpose: the cover is the left edge of the pager, so it holds
     /// still while the information slides, and cross-fades when the song does.
     private func cover(for song: Song) -> some View {
         ZStack {
@@ -122,45 +106,29 @@ struct MiniPlayerView: View {
                 .clipShape(RoundedRectangle(cornerRadius: artworkRadius, style: .continuous))
         }
         .frame(width: artworkSide, height: artworkSide)
+        .animation(Self.crossfade, value: song.id)
         .accessibilityHidden(true)
     }
 
-    /// The clipped window between the cover and the controls. Only what is
-    /// inside it is drawn; the neighbouring songs are parked one full width
-    /// outside and slide in with the drag, fading slightly as they travel.
-    ///
-    /// The fade is derived from where a line sits, never from which role it
-    /// plays, so the instant the songs swap at the same x nothing changes
-    /// appearance — that is what keeps the hand-off invisible.
-    private func track(for song: Song, width: CGFloat, pitch: CGFloat) -> some View {
-        ZStack(alignment: .leading) {
-            if let previous = player.previousQueueSong {
-                line(previous, width: width, isCurrent: false)
-                    .offset(x: dragX - (width + stripGap))
-                    .opacity(fade(at: dragX - (width + stripGap), pitch: pitch))
+    private func pager(width: CGFloat) -> some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                ForEach(player.queue) { item in
+                    page(item, width: width, isCurrent: item.id == player.currentSong?.id)
+                        .id(item.id)
+                }
             }
-
-            if let next = player.nextQueueSong {
-                line(next, width: width, isCurrent: false)
-                    .offset(x: dragX + (width + stripGap))
-                    .opacity(fade(at: dragX + (width + stripGap), pitch: pitch))
-            }
-
-            line(song, width: width, isCurrent: true)
-                .offset(x: dragX)
-                .opacity(fade(at: dragX, pitch: pitch))
+            .scrollTargetLayout()
         }
-        .frame(width: width, alignment: .leading)
-        .clipped()
-        .allowsHitTesting(false)
+        // One song per page, snapped by the container width — no manual
+        // threshold, no predicted-translation guessing.
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: pagerPosition)
+        .scrollIndicators(.hidden)
+        .frame(width: width, height: barHeight)
     }
 
-    private func fade(at x: CGFloat, pitch: CGFloat) -> Double {
-        let progress: Double = Double(min(1, abs(x) / max(1, pitch)))
-        return 1 - 0.45 * progress
-    }
-
-    private func line(_ song: Song, width: CGFloat, isCurrent: Bool) -> some View {
+    private func page(_ song: Song, width: CGFloat, isCurrent: Bool) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(leadingLine(for: song, isCurrent: isCurrent))
                 .font(Ty.caption.weight(.medium))
@@ -171,13 +139,16 @@ struct MiniPlayerView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .frame(width: width, alignment: .leading)
-        // The neighbouring songs are parked off the track, but they are still
-        // built: without this VoiceOver would read a song that is not playing.
+        .frame(width: max(0, width - stripGap), height: barHeight, alignment: .leading)
+        .frame(width: width, height: barHeight, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture { openPlayer() }
+        // Every page is built, so VoiceOver would otherwise read the whole
+        // queue from the bar. Only the playing one is exposed.
         .accessibilityHidden(!isCurrent)
     }
 
-    private func controls(pitch: CGFloat) -> some View {
+    private var controls: some View {
         HStack(spacing: buttonSpacing) {
             controlButton(
                 icon: player.isPlaying ? "pause.fill" : "play.fill",
@@ -187,10 +158,9 @@ struct MiniPlayerView: View {
             }
 
             controlButton(icon: "forward.fill", label: "下一首") {
-                // Same path as a swipe, so both ways of skipping feel like one
-                // gesture: the next line slides in from the right, the cover
-                // cross-fades with it.
-                commit(forward: true, pitch: pitch)
+                // The pager follows the player, not the other way round, so this
+                // animates the page across as well.
+                player.next()
             }
         }
         .frame(width: controlsWidth)
@@ -213,133 +183,45 @@ struct MiniPlayerView: View {
         .accessibilityLabel(label)
     }
 
-    // MARK: - Gesture
+    // MARK: - Committing
 
-    /// The artwork's cross-fade. It is the only thing that changes at the moment
-    /// of the switch, and it changes without moving.
-    private static let crossfade = Animation.easeInOut(duration: 0.24)
+    /// Cover cross-fade, and how long a pager has to sit still before the swipe
+    /// counts as a choice.
+    private static let crossfade = Animation.easeInOut(duration: 0.22)
+    private static let commitDelay: UInt64 = 160_000_000
 
-    /// The track's follow-through after release. Eased out, so it decelerates
-    /// into place instead of stopping dead or bouncing.
-    private static let settle = Animation.easeOut(duration: 0.28)
-
-    /// Share of the track a drag has to cover to commit, and how far it may be
-    /// pulled. The drag is allowed to travel the whole track — the swipe follows
-    /// the finger all the way, as in the reference — while the switch itself is
-    /// still a cross-fade.
-    private static let snapRatio: CGFloat = 0.25
-    private static let dragLimitRatio: CGFloat = 1.0
-    private static let predictedRatio: CGFloat = 0.40
-
-    /// Direction of the current drag, decided once on the first move so a
-    /// vertical scribble hands the gesture back to the page instead of locking
-    /// the track.
-    private enum DragAxis {
-        case horizontal
-        case vertical
-    }
-
-    private func dragGesture(pitch: CGFloat, stripWidth: CGFloat) -> some Gesture {
-        let threshold = stripWidth * Self.snapRatio
-        let limit = stripWidth * Self.dragLimitRatio
-        let predictedLimit = stripWidth * Self.predictedRatio
-
-        return DragGesture(minimumDistance: 6)
-            .onChanged { value in
-                if dragAxis == nil {
-                    // A cancelled gesture never settles, so a fresh one must not
-                    // start from whatever offset was left behind.
-                    if dragX != 0, value.translation == .zero {
-                        dragX = 0
-                    }
-                    dragAxis = abs(value.translation.width) > abs(value.translation.height)
-                        ? .horizontal
-                        : .vertical
-                }
-                guard dragAxis == .horizontal else { return }
-                dragX = clamped(value.translation.width, limit: limit)
-                lift = min(1, abs(dragX) / max(1, limit))
-            }
-            .onEnded { value in
-                defer { dragAxis = nil }
-                guard dragAxis == .horizontal else { return }
-                let horizontal = value.translation.width
-                let predicted = value.predictedEndTranslation.width
-                if horizontal < -threshold || predicted < -predictedLimit {
-                    commit(forward: true, pitch: pitch)
-                } else if horizontal > threshold || predicted > predictedLimit {
-                    commit(forward: false, pitch: pitch)
-                } else {
-                    withAnimation(Self.settle) {
-                        dragX = 0
-                        lift = 0
-                    }
-                }
-            }
-    }
-
-    private func resetDragState() {
-        dragAxis = nil
-        dragX = 0
-        lift = 0
-    }
-
-    /// Handles the commit without ever moving the track twice.
+    /// Plays whatever page the pager settled on.
     ///
-    /// The song switches first, inside the same transaction that shifts the
-    /// track by exactly one page. The incoming song's line therefore starts at
-    /// the very spot it is already drawn at — the compensated frame is
-    /// indistinguishable from the frame before it — and one short curve carries
-    /// everything to rest. The cover, which does not slide, cross-fades instead.
-    private func commit(forward: Bool, pitch: CGFloat) {
-        let hasNeighbour = forward
-            ? player.nextQueueSong != nil
-            : player.previousQueueSong != nil
-        guard hasNeighbour else {
-            withAnimation(Self.settle) {
-                dragX = 0
-                lift = 0
-            }
-            return
-        }
+    /// Debounced on purpose: during a flick the scroll position can pass through
+    /// several songs, and playing each one would stutter the audio. The task is
+    /// replaced on every change, so only the final page commits.
+    private func scheduleCommit(for id: Song.ID?) {
+        commitTask?.cancel()
+        guard let id, id != player.currentSong?.id else { return }
 
-        let start = dragX
-        // The switch itself is animated so the artwork can cross-fade…
-        withAnimation(Self.crossfade) {
-            if forward {
+        commitTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: Self.commitDelay)
+            guard !Task.isCancelled, id != player.currentSong?.id else { return }
+
+            // One step either way keeps the queue's own rules — random mode
+            // decides the next song, and `next()` must be the one that asks it.
+            if id == player.nextQueueSong?.id {
                 player.next()
-            } else {
+            } else if id == player.previousQueueSong?.id {
                 player.previous(restartCurrent: false)
-            }
-        }
-        // …while the compensation lands in the same run loop pass, unanimated,
-        // so the track never flies to the wrong side.
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            dragX = forward ? start + pitch : start - pitch
-        }
-
-        // One pass later the compensation is on screen, and the settle starts
-        // from there. Setting both in the same turn would animate from the
-        // pre-swap offset instead.
-        DispatchQueue.main.async {
-            withAnimation(Self.settle) {
-                dragX = 0
-                lift = 0
+            } else if let index = player.queue.firstIndex(where: { $0.id == id }) {
+                player.playQueueIndex(index)
             }
         }
     }
 
-    private func clamped(_ translation: CGFloat, limit: CGFloat) -> CGFloat {
-        var value = min(limit, max(-limit, translation))
-        if player.nextQueueSong == nil {
-            value = max(0, value)
+    /// Keeps the pager on the playing song when the change came from somewhere
+    /// else — the next button, the lock screen, or a track ending.
+    private func followPlaying(_ id: Song.ID?) {
+        guard let id, visibleID != id else { return }
+        withAnimation(Self.crossfade) {
+            visibleID = id
         }
-        if player.previousQueueSong == nil {
-            value = min(0, value)
-        }
-        return value
     }
 
     // MARK: - Content
