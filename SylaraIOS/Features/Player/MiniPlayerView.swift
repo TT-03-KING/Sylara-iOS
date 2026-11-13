@@ -21,7 +21,7 @@ struct MiniPlayerView: View {
 
     /// The page sitting under the track. Written by the pager; read back to work
     /// out which song to play once the swipe settles.
-    @State private var visibleID: Song.ID?
+    @State private var visibleID: UUID?
     /// Cancelled and replaced on every change, so only the page the swipe
     /// actually stopped on is committed.
     @State private var commitTask: Task<Void, Never>?
@@ -31,7 +31,9 @@ struct MiniPlayerView: View {
     private var barCornerRadius: CGFloat { barHeight / 2 }
 
     private let leadingPadding: CGFloat = 16
-    private let trailingPadding: CGFloat = 16
+    /// Wider than the leading side: the two control glyphs need room before the
+    /// capsule starts curving back in.
+    private let trailingPadding: CGFloat = 22
     private let rowSpacing: CGFloat = 10
     /// Empty space at the end of a page, i.e. the gap to the next song's line.
     private let stripGap: CGFloat = 24
@@ -53,7 +55,7 @@ struct MiniPlayerView: View {
 
     /// Falls back to the playing song, so the pager opens on the right page
     /// without a first-frame jump to the head of the queue.
-    private var pagerPosition: Binding<Song.ID?> {
+    private var pagerPosition: Binding<UUID?> {
         Binding(
             get: { visibleID ?? player.currentSong?.id },
             set: { visibleID = $0 }
@@ -195,7 +197,7 @@ struct MiniPlayerView: View {
     /// Debounced on purpose: during a flick the scroll position can pass through
     /// several songs, and playing each one would stutter the audio. The task is
     /// replaced on every change, so only the final page commits.
-    private func scheduleCommit(for id: Song.ID?) {
+    private func scheduleCommit(for id: UUID?) {
         commitTask?.cancel()
         guard let id, id != player.currentSong?.id else { return }
 
@@ -217,7 +219,7 @@ struct MiniPlayerView: View {
 
     /// Keeps the pager on the playing song when the change came from somewhere
     /// else — the next button, the lock screen, or a track ending.
-    private func followPlaying(_ id: Song.ID?) {
+    private func followPlaying(_ id: UUID?) {
         guard let id, visibleID != id else { return }
         withAnimation(Self.crossfade) {
             visibleID = id
