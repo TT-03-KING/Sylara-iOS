@@ -562,33 +562,18 @@ final class OnlineMusicService {
         )
     }
 
-    /// 收藏一个推荐歌单（长按推荐卡片触发）。
+    /// 收藏一个推荐歌单（长按菜单里的"收藏歌单"触发）。
     ///
-    /// Three things happen in order: the playlist is collected on the account,
-    /// the card's slot in the 推荐歌单 shelf is refilled in place with a fresh
-    /// recommendation fetched from the network — never a playlist the shelf is
-    /// already showing — and 我的歌单 is reloaded, where the server lists the
-    /// collected playlist right after 我的喜欢 and the account's own playlists,
-    /// which is the newest position the home shows.
+    /// Two steps, deliberately without any local animation state: the
+    /// playlist is collected on the account, then 我的歌单 is reloaded so the
+    /// collected playlist appears at the newest position — after 我的喜欢 and
+    /// the account's own playlists, which is where the server lists collected
+    /// ones. The 推荐歌单 shelf is left untouched: the collected card stays and
+    /// no replacement is fetched — the refill animation was pure jank on this
+    /// screen and bought nothing.
     func subscribeRecommendedPlaylist(_ playlist: NeteasePlaylist) async throws {
         guard let netease else { throw OnlineMusicError.notConfigured }
         try await netease.subscribePlaylist(id: playlist.id, subscribe: true)
-
-        // Refill the freed slot in place. The personalized route answers
-        // anonymously and repeats its pool, so a wider fetch is filtered down
-        // to the first playlist this shelf is not already showing.
-        if let index = recommendedPlaylists.firstIndex(where: { $0.id == playlist.id }) {
-            var shelf = recommendedPlaylists
-            shelf.remove(at: index)
-            let candidates = (try? await netease.recommendedPlaylists(limit: 30)) ?? []
-            let shown = Set(shelf.map(\.id))
-            if let fresh = candidates.first(where: {
-                !shown.contains($0.id) && $0.id != playlist.id
-            }) {
-                shelf.insert(fresh, at: min(index, shelf.count))
-            }
-            recommendedPlaylists = shelf
-        }
 
         // The subscribed playlist is listed by the server right after the
         // account's own playlists, so a plain reload puts it in the newest
@@ -602,8 +587,7 @@ final class OnlineMusicService {
     ///
     /// Only meaningful for collected playlists: the account's own playlists
     /// (including 我的喜欢) cannot be un-collected, and the view only offers
-    /// this entry when `isOwned` is false. The card fades out through the
-    /// grid's own opacity transition once the reloaded list lands.
+    /// this entry when `isOwned` is false.
     func unsubscribePlaylist(_ playlist: NeteasePlaylist) async throws {
         guard let netease else { throw OnlineMusicError.notConfigured }
         try await netease.subscribePlaylist(id: playlist.id, subscribe: false)

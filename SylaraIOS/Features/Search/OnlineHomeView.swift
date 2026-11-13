@@ -247,11 +247,8 @@ struct OnlineHomeView: View {
                             }
                         }
                     }
-                    // 收藏后旧卡片原地淡出、新推荐原地淡入——不滑入，不移位。
-                    .transition(.opacity)
                 }
             }
-            .animation(.easeInOut(duration: 0.45), value: online.recommendedPlaylists.map(\.id))
             .padding(.horizontal, Sp.gutter)
         }
     }
@@ -273,8 +270,9 @@ struct OnlineHomeView: View {
                     }
                     .buttonStyle(.plain)
                     // A freshly collected playlist lands at the newest position
-                    // (after 我的喜欢 and the account's own playlists) and fades
-                    // in here, in place. Long-pressing a collected one offers
+                    // (after 我的喜欢 and the account's own playlists), shown
+                    // plainly — no fade, no reflow animation; the user asked for
+                    // the cheap path. Long-pressing a collected one offers
                     // un-collect; the account's own playlists offer nothing —
                     // they cannot be un-collected on the server.
                     .contextMenu {
@@ -286,7 +284,6 @@ struct OnlineHomeView: View {
                             }
                         }
                     }
-                    .transition(.opacity)
                 }
                 if !online.recentTracks.isEmpty {
                     NavigationLink {
@@ -300,7 +297,6 @@ struct OnlineHomeView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .animation(.easeInOut(duration: 0.45), value: online.myPlaylists.map(\.id))
             .padding(.horizontal, Sp.gutter)
         }
     }

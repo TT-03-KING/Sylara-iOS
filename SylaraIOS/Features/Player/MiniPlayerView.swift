@@ -185,10 +185,12 @@ private struct MiniPlayerPager: View {
     @State private var pagerGeneration = UUID()
 
     /// How long a page must stay under the finger-free pager before the swipe
-    /// counts as a choice. Short on purpose: the audio and the cover follow
-    /// this commit, and every millisecond here is heard as the song lagging
-    /// behind the page the user is already looking at.
-    private static let commitDelay: UInt64 = 100_000_000
+    /// counts as a choice. Tuned against the paging settle (~0.3s): commit
+    /// earlier and the playback prep — audio load, artwork prefetch — lands
+    /// *inside* the settle animation, which is the hitch a swipe shows and the
+    /// next button never does. 250ms puts the heavy work just after the page
+    /// has visually landed, at a latency the ear barely notices.
+    private static let commitDelay: UInt64 = 250_000_000
 
     var body: some View {
         // The ZStack is deliberate: during a long-distance jump the outgoing
