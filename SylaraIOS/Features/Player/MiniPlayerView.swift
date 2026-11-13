@@ -24,19 +24,21 @@ struct MiniPlayerView: View {
     @State private var dragX: CGFloat = 0
     @State private var dragAxis: DragAxis?
 
-    private var artworkSide: CGFloat { max(26, barHeight - 16) }
+    private var artworkSide: CGFloat { max(26, barHeight - 14) }
     private var artworkRadius: CGFloat { artworkSide * 0.24 }
     private var barCornerRadius: CGFloat { barHeight / 2 }
 
-    /// The artwork starts where the capsule's left end stops curving, so its
-    /// edge agrees with the shape instead of sitting inside the curve.
-    private var leadingPadding: CGFloat { barCornerRadius }
-    private let trailingPadding: CGFloat = 10
+    /// A modest inset, not the corner radius: aligning the cover with the end of
+    /// the curve left a visible void between the capsule's edge and the artwork.
+    /// The reference sits the cover close to the edge with the corner curving
+    /// around it.
+    private var leadingPadding: CGFloat { 16 }
+    private let trailingPadding: CGFloat = 16
     private let rowSpacing: CGFloat = 10
     /// Gap between one song's information and the next one's.
     private let stripGap: CGFloat = 24
     private let buttonSide: CGFloat = 28
-    private let buttonSpacing: CGFloat = 2
+    private let buttonSpacing: CGFloat = 12
 
     private var controlsWidth: CGFloat { buttonSide * 2 + buttonSpacing }
 
@@ -64,8 +66,8 @@ struct MiniPlayerView: View {
 
                 HStack(spacing: rowSpacing) {
                     cover(for: song)
-                    track(for: song, width: stripWidth)
-                    controls
+                    track(for: song, width: stripWidth, pitch: pitch)
+                    controls(pitch: pitch)
                 }
                 .padding(.leading, leadingPadding)
                 .padding(.trailing, trailingPadding)
@@ -102,32 +104,40 @@ struct MiniPlayerView: View {
 
     /// The clipped window between the cover and the controls. Only what is
     /// inside it is drawn; the neighbouring songs are parked one full width
-    /// outside and slide in with the drag.
-    private func track(for song: Song, width: CGFloat) -> some View {
+    /// outside and slide in with the drag, fading slightly as they travel.
+    ///
+    /// The fade is derived from where a line sits, never from which role it
+    /// plays, so the instant the songs swap at the same x nothing changes
+    /// appearance — that is what keeps the hand-off invisible.
+    private func track(for song: Song, width: CGFloat, pitch: CGFloat) -> some View {
         ZStack(alignment: .leading) {
             if let previous = player.previousQueueSong {
-                info(previous, width: width, isCurrent: false)
+                line(previous, width: width, isCurrent: false)
                     .offset(x: dragX - (width + stripGap))
+                    .opacity(fade(at: dragX - (width + stripGap), pitch: pitch))
             }
 
             if let next = player.nextQueueSong {
-                info(next, width: width, isCurrent: false)
+                line(next, width: width, isCurrent: false)
                     .offset(x: dragX + (width + stripGap))
+                    .opacity(fade(at: dragX + (width + stripGap), pitch: pitch))
             }
 
-            info(song, width: width, isCurrent: true)
+            line(song, width: width, isCurrent: true)
                 .offset(x: dragX)
-                // A new song replaces this block instead of editing it, which
-                // is what gives the cross-fade.
-                .id(song.id)
-                .transition(.opacity)
+                .opacity(fade(at: dragX, pitch: pitch))
         }
         .frame(width: width, alignment: .leading)
         .clipped()
         .allowsHitTesting(false)
     }
 
-    private func info(_ song: Song, width: CGFloat, isCurrent: Bool) -> some View {
+    private func fade(at x: CGFloat, pitch: CGFloat) -> Double {
+        let progress: Double = Double(min(1, abs(x) / max(1, pitch)))
+        return 1 - 0.45 * progress
+    }
+
+    private func line(_ song: Song, width: CGFloat, isCurrent: Bool) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(leadingLine(for: song, isCurrent: isCurrent))
                 .font(Ty.caption.weight(.medium))
@@ -144,7 +154,7 @@ struct MiniPlayerView: View {
         .accessibilityHidden(!isCurrent)
     }
 
-    private var controls: some View {
+    private func controls(pitch: CGFloat) -> some View {
         HStack(spacing: buttonSpacing) {
             controlButton(
                 icon: player.isPlaying ? "pause.fill" : "play.fill",
@@ -154,11 +164,10 @@ struct MiniPlayerView: View {
             }
 
             controlButton(icon: "forward.fill", label: "下一首") {
-                // Same cross-fade as a swipe, so the two ways of skipping feel
-                // like one gesture.
-                withAnimation(Self.crossfade) {
-                    player.next()
-                }
+                // Same path as a swipe, so both ways of skipping feel like one
+                // gesture: the next line slides in from the right, the cover
+                // cross-fades with it.
+                commit(forward: true, pitch: pitch)
             }
         }
         .frame(width: controlsWidth)
@@ -183,14 +192,20 @@ struct MiniPlayerView: View {
 
     // MARK: - Gesture
 
-    /// The switch: a cross-fade, no travel. Short and eased so the bar never
-    /// looks like it is catching up with the finger after release.
+    /// The artwork's cross-fade. It is the only thing that changes at the moment
+    /// of the switch, and it changes without moving.
     private static let crossfade = Animation.easeInOut(duration: 0.24)
 
+    /// The track's follow-through after release. Eased out, so it decelerates
+    /// into place instead of stopping dead or bouncing.
+    private static let settle = Animation.easeOut(duration: 0.28)
+
     /// Share of the track a drag has to cover to commit, and how far it may be
-    /// pulled before that.
-    private static let snapRatio: CGFloat = 0.22
-    private static let dragLimitRatio: CGFloat = 0.45
+    /// pulled. The drag is allowed to travel the whole track — the swipe follows
+    /// the finger all the way, as in the reference — while the switch itself is
+    /// still a cross-fade.
+    private static let snapRatio: CGFloat = 0.25
+    private static let dragLimitRatio: CGFloat = 1.0
     private static let predictedRatio: CGFloat = 0.40
 
     /// Direction of the current drag, decided once on the first move so a
@@ -227,11 +242,11 @@ struct MiniPlayerView: View {
                 let horizontal = value.translation.width
                 let predicted = value.predictedEndTranslation.width
                 if horizontal < -threshold || predicted < -predictedLimit {
-                    commit(forward: true)
+                    commit(forward: true, pitch: pitch)
                 } else if horizontal > threshold || predicted > predictedLimit {
-                    commit(forward: false)
+                    commit(forward: false, pitch: pitch)
                 } else {
-                    withAnimation(Self.crossfade) {
+                    withAnimation(Self.settle) {
                         dragX = 0
                     }
                 }
@@ -243,27 +258,47 @@ struct MiniPlayerView: View {
         dragX = 0
     }
 
-    /// One transaction for the whole switch: the track returns to centre and the
-    /// song changes at the same time, so the outgoing title fades out on its way
-    /// in while the incoming one fades in. Nothing is written state-twice, so
-    /// there is no second frame to jolt.
-    private func commit(forward: Bool) {
+    /// Handles the commit without ever moving the track twice.
+    ///
+    /// The song switches first, inside the same transaction that shifts the
+    /// track by exactly one page. The incoming song's line therefore starts at
+    /// the very spot it is already drawn at — the compensated frame is
+    /// indistinguishable from the frame before it — and one short curve carries
+    /// everything to rest. The cover, which does not slide, cross-fades instead.
+    private func commit(forward: Bool, pitch: CGFloat) {
         let hasNeighbour = forward
             ? player.nextQueueSong != nil
             : player.previousQueueSong != nil
         guard hasNeighbour else {
-            withAnimation(Self.crossfade) {
+            withAnimation(Self.settle) {
                 dragX = 0
             }
             return
         }
 
+        let start = dragX
+        // The switch itself is animated so the artwork can cross-fade…
         withAnimation(Self.crossfade) {
-            dragX = 0
             if forward {
                 player.next()
             } else {
                 player.previous(restartCurrent: false)
+            }
+        }
+        // …while the compensation lands in the same run loop pass, unanimated,
+        // so the track never flies to the wrong side.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            dragX = forward ? start + pitch : start - pitch
+        }
+
+        // One pass later the compensation is on screen, and the settle starts
+        // from there. Setting both in the same turn would animate from the
+        // pre-swap offset instead.
+        DispatchQueue.main.async {
+            withAnimation(Self.settle) {
+                dragX = 0
             }
         }
     }

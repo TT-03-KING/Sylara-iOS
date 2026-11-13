@@ -21,11 +21,12 @@ struct RootView: View {
     /// itself — a hard-coded inset drifts on iPad and on systems where the bar
     /// is edge to edge.
     private var miniPlayerInset: CGFloat {
-        // Exactly the tab bar's own inset: the two capsules share the same left
-        // and right edges, the player is only shorter. No extra allowance — an
-        // added margin made the player narrower than the bar it sits above.
+        // The bar's frame includes a few points of padding around its visible
+        // glass — comparing the two capsules on screen showed the player
+        // overhanging the tab bar by roughly that much on each side. The
+        // allowance keeps the two left and right edges flush.
         guard let metrics = tabBarMetrics else { return Sp.gutter }
-        return min(28, max(16, metrics.inset))
+        return min(28, max(16, metrics.inset + 4))
     }
 
     private var miniPlayerHeight: CGFloat {
