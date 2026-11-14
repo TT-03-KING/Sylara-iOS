@@ -663,12 +663,12 @@ extension NeteaseMusicProvider {
      * 收藏 / 取消收藏歌单。
      *
      * 两个方向是**两个不同的接口**，不是一个接口换参数：
-     *   收藏     /api/playlist/subscribe     body: { id, checkToken } + 头 X-antiCheatToken
+     *   收藏     /api/playlist/subscribe     body: { id, checkToken }，且 eapi 的
+     *                                          header 块里要有 X-antiCheatToken
      *   取消收藏 /api/playlist/unsubscribe   body: { id }
      *
-     * 以前统一打 `subscribe` 并带 `t: 2`，取消收藏必然被拒——这就是「音源拒绝了
-     * 这次请求」的来源。`checkToken` 是客户端固定令牌（开源实现同样内置它），
-     * 它要同时出现在 body 和 eapi 头里，缺一头服务器都不认。
+     * `checkToken` 是客户端固定令牌（开源实现同样内置它），它要同时出现在 body
+     * 和校验用的 header 块里，缺一头服务器都不认。
      */
     func subscribePlaylist(id: String, subscribe: Bool) async throws {
         if subscribe {
@@ -676,7 +676,7 @@ extension NeteaseMusicProvider {
             _ = try await eapiData(
                 "/api/playlist/subscribe",
                 body: ["id": id, "checkToken": token],
-                extraHeaders: ["X-antiCheatToken": token]
+                extraHeaderFields: ["X-antiCheatToken": token]
             )
         } else {
             _ = try await eapiData("/api/playlist/unsubscribe", body: ["id": id])
@@ -760,16 +760,23 @@ extension NeteaseMusicProvider {
             : baseURL.absoluteString
     }
 
+    /**
+     * 发一个 eapi 请求。
+     *
+     * - Parameter extraHeaderFields: 追加进平台校验用 `header` 块的字段。这个块
+     *   同时进入签名 payload 和 Cookie 头——它不是普通 HTTP 头。收藏歌单要求的
+     *   `X-antiCheatToken` 就必须出现在这里，放在 HTTP 头里服务器看不到。
+     */
     private func eapiData(
         _ uri: String,
         body: [String: Any],
-        extraHeaders: [String: String] = [:]
+        extraHeaderFields: [String: String] = [:]
     ) async throws -> Data {
         // The signature covers the `/api/...` path; the request itself goes to
         // `/eapi/...` on the host above.
         // The same header block goes into the signed payload and into the Cookie
         // header; the platform cross-checks them, so it is built once.
-        let header: [String: String] = [
+        var header: [String: String] = [
             "osver": "17.0",
             "deviceId": Self.deviceID,
             "os": "ios",
@@ -783,6 +790,9 @@ extension NeteaseMusicProvider {
             "requestId": "\(Int(Date().timeIntervalSince1970 * 1000))_"
                 + String(format: "%04d", Int.random(in: 0..<1000))
         ]
+        for (field, value) in extraHeaderFields {
+            header[field] = value
+        }
 
         var object = body
         object["header"] = header
@@ -819,7 +829,6 @@ extension NeteaseMusicProvider {
                 "Cookie": cookieHeader,
                 "User-Agent": "NeteaseMusic/8.10.90.2401291540 (iPhone; iOS 17.0; Scale/3.00)"
             ]
-            .merging(extraHeaders) { current, _ in current }
         )
         try checkCode(in: data, path: uri)
         return data
