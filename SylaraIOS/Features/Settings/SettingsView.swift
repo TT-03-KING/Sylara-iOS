@@ -191,16 +191,10 @@ struct SettingsView: View {
             .pageRow()
 
             // The bar is on screen constantly, so its finish is a taste rather
-            // than a detail: the two options look genuinely different over a
-            // bright cover. Hidden as a choice on systems that cannot draw
-            // Liquid Glass, but still shown so the stored preference is not a
-            // mystery when a backup moves to a newer phone.
-            SettingsRow(
-                title: "播放条质感",
-                detail: PlayerPanelMaterial.supportsLiquidGlass
-                    ? settings.miniPlayerMaterial.detail
-                    : "当前系统不支持液态玻璃，会保持磨砂"
-            ) {
+            // than a detail. Deliberately no description line: any sentence long
+            // enough to explain "液态玻璃" squeezed the picker until the value
+            // wrapped onto a second line, which looked like a layout bug.
+            SettingsRow(title: "播放条质感") {
                 Picker("播放条质感", selection: $settings.miniPlayerMaterial) {
                     ForEach(PlayerPanelMaterial.allCases) { material in
                         Text(material.title).tag(material)

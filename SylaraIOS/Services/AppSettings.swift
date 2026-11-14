@@ -406,13 +406,6 @@ enum PlayerPanelMaterial: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    var detail: String {
-        switch self {
-        case .frosted: return "系统的薄材质，任何 iOS 版本都可用"
-        case .liquidGlass: return "iOS 26 的液态玻璃，会折射并放大底下的内容"
-        }
-    }
-
     /// Whether this system can draw Liquid Glass at all.
     ///
     /// The preference is still stored on older systems — it is user state, and

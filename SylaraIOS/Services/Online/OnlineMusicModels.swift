@@ -141,6 +141,18 @@ enum NeteaseVipLevel: String, Sendable, Codable {
     /// Whether the tier is a paid one at all. Expiry is checked separately —
     /// this only answers "is this a membership tier", not "is it still valid".
     var isPaid: Bool { self != .none }
+
+    /// Ordering, for "which signed-in account has the best membership".
+    ///
+    /// `rawValue` would sort alphabetically (`none` < `svip` < `vip`), which is
+    /// exactly backwards for the one place this is used.
+    var rank: Int {
+        switch self {
+        case .none: return 0
+        case .vip: return 1
+        case .svip: return 2
+        }
+    }
 }
 
 /// The signed-in account, as the provider describes it.

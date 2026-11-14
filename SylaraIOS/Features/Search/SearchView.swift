@@ -73,7 +73,10 @@ struct SearchView: View {
     /// Greeting plus account, sized for the navigation bar.
     private var greetingTitle: some View {
         let copy = OnlineHomeView.greeting(for: Date())
-        let sentence = copy.headline + (copy.subtitle.map { " " + $0 } ?? "")
+        // The exclamation is added here rather than inside `greeting`: that
+        // function answers "what time of day is it", the punctuation is how the
+        // navigation bar chooses to say it.
+        let sentence = copy.headline + "！" + (copy.subtitle.map { " " + $0 } ?? "")
 
         return VStack(spacing: 0) {
             Text(sentence)
@@ -84,15 +87,27 @@ struct SearchView: View {
 
             if online.session.isLoggedIn {
                 HStack(spacing: Sp.xxs) {
-                    Text(online.account?.displayName ?? "网易云用户")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    // A grey marker for an ordinary account, gold only when
-                    // the membership is active.
-                    if online.account != nil {
-                        VipBadge(level: online.account?.vipLevel ?? .none)
-                    }
+                    // The session record is available before the home load
+                    // returns, so the name does not briefly read as a stranger.
+                    Text(
+                        online.account?.displayName
+                            ?? online.session.contentAccount?.displayName
+                            ?? "网易云用户"
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    // The best membership that is signed in, not the content
+                    // account's. The badge answers "can this app play a
+                    // members-only song right now", and that is decided by the
+                    // streaming account — the content account's tier showed
+                    // "非会员" next to a bar that plays everything in full.
+                    //
+                    // Always shown, including the grey "VIP" for a setup with no
+                    // membership: the chip is a place-marker as much as a state,
+                    // and its absence read as "this build has no badge" rather
+                    // than "you are not a member".
+                    VipBadge(level: online.session.bestEntitlement)
                 }
             }
         }

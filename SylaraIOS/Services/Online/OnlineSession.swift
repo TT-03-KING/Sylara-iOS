@@ -87,6 +87,21 @@ final class OnlineSession {
         return playback != content && (playbackAccount?.isMemberEntitled ?? false)
     }
 
+    /// The most capable membership among the signed-in accounts.
+    ///
+    /// Separate from `contentAccount.vipLevel` on purpose: the badge answers
+    /// "can this app play a members-only song right now", and that is decided by
+    /// whichever account streams — with a free account supplying the shelves,
+    /// the content account's tier would read "非会员" while every song played in
+    /// full. Expired memberships are excluded, so a lapsed SVIP does not keep a
+    /// gold badge alive.
+    var bestEntitlement: NeteaseVipLevel {
+        accounts
+            .filter(\.isMemberEntitled)
+            .map(\.vipLevel)
+            .max { $0.rank < $1.rank } ?? .none
+    }
+
     func account(slot: UUID) -> OnlineAccount? {
         accounts.first { $0.slot == slot }
     }
