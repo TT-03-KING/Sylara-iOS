@@ -377,9 +377,20 @@ extension NeteaseMusicProvider {
 
     /// Playlists the account created plus the ones it collected.
     func userPlaylists(userID: Int64) async throws -> [NeteasePlaylist] {
+        // NetEase caches this route server-side for a few minutes after a
+        // subscribe or unsubscribe — the freshly collected playlist then only
+        // shows up on the next pull minutes later. A timestamp in the body is
+        // the accepted cache-buster: the handler ignores it, but the cached copy
+        // no longer matches.
         let data = try await weapiData(
             "user/playlist",
-            body: ["uid": userID, "limit": 1000, "offset": 0, "includeVideo": true]
+            body: [
+                "uid": userID,
+                "limit": 1000,
+                "offset": 0,
+                "includeVideo": true,
+                "timestamp": Int(Date().timeIntervalSince1970 * 1000),
+            ]
         )
         let response = try decode(PlaylistsResponse.self, from: data)
         return (response.playlist ?? []).compactMap { item in
@@ -663,21 +674,18 @@ extension NeteaseMusicProvider {
      * 收藏 / 取消收藏歌单。
      *
      * 两个方向是**两个不同的接口**，不是一个接口换参数：
-     *   收藏     /api/playlist/subscribe     body: { id, checkToken }，且 eapi 的
-     *                                          header 块里要有 X-antiCheatToken
-     *   取消收藏 /api/playlist/unsubscribe   body: { id }
+     *   收藏     /api/playlist/subscribe
+     *   取消收藏 /api/playlist/unsubscribe
      *
-     * `checkToken` 是客户端固定令牌（开源实现同样内置它），它要同时出现在 body
-     * 和校验用的 header 块里，缺一头服务器都不认。
+     * body 都只要 `{ id }`。曾经流行的做法是再带一个从官网抄来的静态
+     * `checkToken`（body + `X-antiCheatToken` 头），但网易云从 2025 年起把这个
+     * 固定值列入风控：同样的请求带上它就从成功变成 405（hana-music-api 在
+     * 2026-10-09 用真实账号实测过，随后直接从库里删掉了它）。这里因此不带任何
+     * 令牌，eapi 的 iPhone 身份 + 本会话 cookie 就是全部凭证。
      */
     func subscribePlaylist(id: String, subscribe: Bool) async throws {
         if subscribe {
-            let token = Self.antiCheatToken
-            _ = try await eapiData(
-                "/api/playlist/subscribe",
-                body: ["id": id, "checkToken": token],
-                extraHeaderFields: ["X-antiCheatToken": token]
-            )
+            _ = try await eapiData("/api/playlist/subscribe", body: ["id": id])
         } else {
             _ = try await eapiData("/api/playlist/unsubscribe", body: ["id": id])
         }
@@ -738,12 +746,6 @@ extension NeteaseMusicProvider {
         return value
     }
 
-    /// 客户端防作弊令牌，收藏歌单的写接口要求它同时出现在 body 和
-    /// `X-antiCheatToken` 头里。所有官方客户端携带的都是同一个固定值，这里与
-    /// 开源实现（NeteaseCloudMusicApi 的 APP_CONF.checkToken）保持一致。
-    private static let antiCheatToken =
-        "9ca17ae2e6ffcda170e2e6ee8af14fbabdb988f225b3868eb2c15a879b9a83d274a790ac8ff54a97b889d5d42af0feaec3b92af58cff99c470a7eafd88f75e839a9ea7c14e909da883e83fb692a3abdb6b92adee9e"
-
     private var csrfToken: String {
         guard let range = cookie.range(of: "__csrf=") else { return "" }
         return String(cookie[range.upperBound...].prefix { $0 != ";" })
@@ -763,15 +765,11 @@ extension NeteaseMusicProvider {
     /**
      * 发一个 eapi 请求。
      *
-     * - Parameter extraHeaderFields: 追加进平台校验用 `header` 块的字段。这个块
-     *   同时进入签名 payload 和 Cookie 头——它不是普通 HTTP 头。收藏歌单要求的
-     *   `X-antiCheatToken` 就必须出现在这里，放在 HTTP 头里服务器看不到。
+     * 内部构造的 `header` 块同时进入签名 payload（`data.header`）和 Cookie 头，
+     * 平台会交叉核对这两份——所以任何"要求出现在校验块里"的字段都得改这里，
+     * 而不是加一个普通 HTTP 头。
      */
-    private func eapiData(
-        _ uri: String,
-        body: [String: Any],
-        extraHeaderFields: [String: String] = [:]
-    ) async throws -> Data {
+    private func eapiData(_ uri: String, body: [String: Any]) async throws -> Data {
         // The signature covers the `/api/...` path; the request itself goes to
         // `/eapi/...` on the host above.
         // The same header block goes into the signed payload and into the Cookie
@@ -790,9 +788,6 @@ extension NeteaseMusicProvider {
             "requestId": "\(Int(Date().timeIntervalSince1970 * 1000))_"
                 + String(format: "%04d", Int.random(in: 0..<1000))
         ]
-        for (field, value) in extraHeaderFields {
-            header[field] = value
-        }
 
         var object = body
         object["header"] = header
