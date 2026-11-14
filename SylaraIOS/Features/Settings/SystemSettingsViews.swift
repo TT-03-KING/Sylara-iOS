@@ -238,7 +238,12 @@ struct DataBackupView: View {
             transferDocument = TransferDocument(
                 data: try library.exportSettings(
                     settings,
-                    onlineCookie: online.session.cookie
+                    // Only the content account travels: it is the one the other
+                    // device would use to see the same shelves. Exporting the
+                    // entitlement account as well would put a second bearer
+                    // credential in a file whose whole point is being shareable,
+                    // and the receiving device can log it in separately.
+                    onlineCookie: online.session.contentCookie
                 )
             )
             exportFilename = "Sylara-Settings"
@@ -307,15 +312,11 @@ struct DataBackupView: View {
 
         do {
             library.importSettings(from: try Data(contentsOf: url), settings: settings) { cookie in
-                online.session.adopt(cookie: cookie)
-                // Results cached under the previous account are dropped so the
-                // first screen after an import is already the new one.
-                online.clear()
-                // The settings screen stays on screen after an import, so the
-                // home would otherwise keep the state it had before the cookie
-                // was replaced.
+                // Asynchronous now: the cookie has to be resolved to a profile
+                // before it can become an account, and an exported file from
+                // another device may carry one that has already expired.
                 Task { @MainActor in
-                    await online.loadHome(force: true)
+                    await online.adoptImportedCookie(cookie)
                 }
             }
             player.playbackMode = settings.defaultPlaybackMode

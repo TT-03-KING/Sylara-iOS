@@ -35,6 +35,13 @@ final class AudioPlayerService {
     /// lyric load (or any path that swapped songs without a full lyric reset)
     /// let the previous song's line keep showing under the new song's cover.
     private(set) var lyricsSongID: UUID?
+    /// The song whose lyrics are being fetched right now, if any.
+    ///
+    /// `lyricsSongID` only changes when a load *finishes*, so it cannot answer
+    /// "is one already running?". Without this the per-tick ownership check
+    /// below would start a fresh fetch every 0.2 s for the whole duration of the
+    /// first one.
+    @ObservationIgnored private var lyricsLoadSongID: UUID?
     private(set) var lyricsOffset: TimeInterval = 0
     /// Advances every time the position the audio is *actually* at changes on its
     /// own: a seek the player performed, not one the user is dragging towards.
@@ -140,6 +147,14 @@ final class AudioPlayerService {
     /// sound. Kept apart from `isPlaying` so the interface can say "缓冲中"
     /// rather than claiming a paused song is playing.
     private(set) var isBuffering = false
+    /// True when the current online song is playing a trial clip rather than the
+    /// whole track.
+    ///
+    /// Separate from `isBuffering` and from every error path because it is not a
+    /// failure: something *is* playing, just not all of it. The interface needs
+    /// to be able to say so, and the next attempt — after the user fixes the
+    /// entitlement account — must be able to clear it.
+    private(set) var isPreviewOnly = false
     /// Playback speed the user picked. 1 is normal.
     private(set) var rate: Double = 1.0
     /// Sleep timer, when one is armed.
@@ -837,9 +852,7 @@ final class AudioPlayerService {
 
     func refreshCurrentSong() {
         guard let song = currentSong else { return }
-        Task {
-            await loadLyrics(for: song)
-        }
+        ensureLyricsLoaded(for: song, force: true)
     }
 
     func refreshNowPlaying() {
@@ -861,8 +874,6 @@ final class AudioPlayerService {
             // the real position is re-read once the app is active again.
             if let seconds = avPlayer?.currentTime().seconds, seconds.isFinite {
                 currentTime = max(0, seconds)
-                updateLyricIndex()
-                positionRevision += 1
             }
         case .systemPlayer:
             isPlaying = systemPlayer.playbackState == .playing
@@ -870,6 +881,11 @@ final class AudioPlayerService {
         case .none:
             break
         }
+        // Always, for every backend: the queue can have moved on while the app
+        // was away, and the lyric document then belongs to a song that is no
+        // longer playing. This is what puts the bar back on the right line (and
+        // re-reads a sidecar `.lrc` the user may have added meanwhile).
+        resyncLyricsForCurrentSong(reload: true)
         if isPlaying {
             syncPlaybackAnchor()
         } else {
@@ -1038,6 +1054,9 @@ final class AudioPlayerService {
         // The line context of the new song is new even when its index happens to
         // be the same number as the old one's.
         positionRevision += 1
+        // Only an online resolution can set this; clearing it here keeps the
+        // state from leaking onto the next song, which may be a local file.
+        isPreviewOnly = false
 
         if song.source == .imported, let url = song.localURL {
             // A sandbox file is a real file URL, and seeking in one is reliable.
@@ -1086,9 +1105,7 @@ final class AudioPlayerService {
         updateLyricIndex()
         updateNowPlaying()
 
-        Task {
-            await loadLyrics(for: song)
-        }
+        ensureLyricsLoaded(for: song)
     }
 
     private func prepareAVPlayer(
@@ -1212,7 +1229,7 @@ final class AudioPlayerService {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let url = try await self.onlineService.streamURL(for: song)
+                let resolution = try await self.onlineService.resolveStream(for: song)
                 // The user may have skipped on while the provider was answering.
                 // Starting this stream now would play the wrong song under the
                 // right song's name — the exact failure the seek work removed
@@ -1221,37 +1238,70 @@ final class AudioPlayerService {
                     AppLog.log("Online stream resolved but superseded; discarding")
                     return
                 }
-                AppLog.log("Online stream resolved: \(url.absoluteString)")
+                AppLog.log(
+                    "Online stream resolved as \(resolution.source.label)"
+                        + (resolution.isPreview ? " (preview)" : "")
+                        + ": \(resolution.url.absoluteString)"
+                )
+                self.isPreviewOnly = resolution.isPreview
                 self.prepareAVPlayer(
-                    url: url,
+                    url: resolution.url,
                     song: song,
                     startAt: self.currentTime,
                     autoplay: autoplay,
                     preciseTiming: false
                 )
+                // Said once per song start, not as a dialog: the song is
+                // playing, the user just needs to know it will stop early and
+                // why. When the entitlement account had to be bypassed, that
+                // reason is already in the note and is more useful than
+                // "试听".
+                if resolution.isPreview {
+                    let seconds = resolution.previewSeconds ?? 30
+                    self.library.notify(
+                        resolution.note ?? "《\(song.title)》当前只能试听 \(seconds) 秒：会员权益没有覆盖到这首。"
+                    )
+                } else if let note = resolution.note {
+                    self.library.notify(note)
+                }
             } catch {
                 guard token == self.onlineResolveToken, self.currentSong?.id == songID else {
                     return
                 }
                 self.isBuffering = false
                 self.isPlaying = false
+                self.isPreviewOnly = false
                 AppLog.log("Online stream resolve failed: \(error.localizedDescription)")
-                // `noStream` is also how a members-only song answers a request
-                // without an active membership. Saying only "无法播放" left the
-                // user thinking the app was broken; name the actual reason.
-                let membershipOnly: Bool
-                if let musicError = error as? OnlineMusicError {
-                    if case .noStream = musicError { membershipOnly = true }
-                    else { membershipOnly = false }
-                } else {
-                    membershipOnly = false
+                // `noStream` used to be the only answer for "not playable", and
+                // it hid two very different causes. Name the one that applies:
+                // a membership the user can fix, an album they would have to
+                // buy, or a track that is simply gone.
+                let presentation: AppErrorPresentation
+                switch (error as? OnlineMusicError) {
+                case .some(.membershipRequired):
+                    presentation = AppErrorPresentation(
+                        title: "仅限会员播放",
+                        message: "这首歌需要会员才能播放。如果已经指定了权益账号，"
+                            + "检查一下它的登录状态是否还有效。"
+                    )
+                case .some(.purchaseRequired):
+                    presentation = AppErrorPresentation(
+                        title: "需要购买数字专辑",
+                        message: "这首歌属于付费数字专辑，会员权益不包含它，"
+                            + "需要在网易云里单独购买后才能播放。"
+                    )
+                case .some(.noStream):
+                    presentation = AppErrorPresentation(
+                        title: "无法播放在线歌曲",
+                        message: "这首歌暂时没有可用音源，可能已下架或受版权限制。"
+                    )
+                default:
+                    presentation = AppErrorPresentation(
+                        title: "无法播放在线歌曲",
+                        message: error.localizedDescription
+                    )
                 }
-                self.library.errorPresentation = AppErrorPresentation(
-                    title: membershipOnly ? "仅限会员播放" : "无法播放在线歌曲",
-                    message: membershipOnly
-                        ? "这首歌需要网易云会员才能播放。如果已是会员，可能是歌曲下架或版权限制。"
-                        : error.localizedDescription
-                )
+                self.library.errorPresentation = presentation
             }
         }
     }
@@ -1666,6 +1716,10 @@ final class AudioPlayerService {
             duration = itemDuration
         }
         if !isPreviewingSeek {
+            // Self-heals a queue that moved on while nothing was rendering —
+            // background playback advances songs without touching the lyric
+            // document, and this is one of the few things still running then.
+            ensureLyricsMatchCurrentSong()
             updateLyricIndex()
         }
         updateNowPlayingElapsed()
@@ -1754,6 +1808,10 @@ final class AudioPlayerService {
             syncSystemNowPlayingItem(item)
         }
         if !isPreviewingSeek {
+            // Self-heals a queue that moved on while nothing was rendering —
+            // background playback advances songs without touching the lyric
+            // document, and this is one of the few things still running then.
+            ensureLyricsMatchCurrentSong()
             updateLyricIndex()
         }
         updateNowPlayingElapsed()
@@ -2064,9 +2122,69 @@ final class AudioPlayerService {
         lyricsSongID = nil
         lyricsService.invalidate(songID: songID)
         onlineService.clearLyricsCache(for: song)
-        Task { @MainActor in
-            await loadLyrics(for: song)
+        ensureLyricsLoaded(for: song, force: true)
+    }
+
+    /// Starts the lyric load for a song unless the same song is already being
+    /// loaded.
+    ///
+    /// One entry point for every trigger — a song change, a manual reload, the
+    /// per-tick ownership check, the foreground resync — so none of them can
+    /// spawn a second fetch for a track whose first answer is still on its way.
+    /// A duplicate fetch is not merely wasteful: for an online song it is a
+    /// second network round trip fired at the exact moment the stream is also
+    /// being resolved.
+    private func ensureLyricsLoaded(for song: Song, force: Bool = false) {
+        let songID = song.id
+        guard force || (lyricsSongID != songID && lyricsLoadSongID != songID) else { return }
+        // Stamped before the task starts: the task body runs a runloop turn
+        // later, and a tick landing in between would otherwise not see it.
+        lyricsLoadSongID = songID
+        Task { @MainActor [weak self] in
+            await self?.loadLyrics(for: song)
         }
+    }
+
+    /// Puts the lyric state back on the song that is actually playing.
+    ///
+    /// This is the fix for the bar showing the previous track's line after a
+    /// queue that advanced in the background: the highlight is moved by the
+    /// 0.2 s observer and by nothing else, so whatever was on screen when the
+    /// app went away stayed there. Ownership is checked here, the stale document
+    /// is dropped rather than displayed, and the load is requested if it never
+    /// finished.
+    private func resyncLyricsForCurrentSong(reload: Bool) {
+        guard let song = currentSong else { return }
+        let songID = song.id
+        let stale = lyricsSongID != songID
+        if stale {
+            lyricsDocument = .empty
+            currentLyricIndex = nil
+            lyricsState = .loading
+            lyricsOffset = storedLyricsOffset(for: songID)
+        }
+        updateLyricIndex()
+        positionRevision += 1
+        if stale || reload {
+            ensureLyricsLoaded(for: song, force: true)
+        }
+    }
+
+    /// Cheap per-tick version of the check above, without the reload.
+    ///
+    /// Runs on every position update while the app is awake — including during
+    /// background playback, where nothing is rendering but the queue keeps
+    /// moving. Keeping it here means the bar is already correct on the first
+    /// frame after the app returns, instead of catching up a second later.
+    private func ensureLyricsMatchCurrentSong() {
+        guard let song = currentSong else { return }
+        guard lyricsSongID != song.id else { return }
+        guard lyricsLoadSongID != song.id else { return }
+        lyricsDocument = .empty
+        currentLyricIndex = nil
+        lyricsState = .loading
+        lyricsOffset = storedLyricsOffset(for: song.id)
+        ensureLyricsLoaded(for: song)
     }
 
     private func loadLyrics(for song: Song) async {
@@ -2076,6 +2194,13 @@ final class AudioPlayerService {
         // would fault on the next property access.
         let songID = song.id
         let songDuration = song.duration
+        // Marked here too, not only by the caller: `loadLyrics` is also entered
+        // from paths that predate `ensureLyricsLoaded`, and an unmarked load
+        // would let the per-tick check start a second one.
+        lyricsLoadSongID = songID
+        defer {
+            if lyricsLoadSongID == songID { lyricsLoadSongID = nil }
+        }
         var document = await lyricsService.lyrics(for: song)
         // An online song has no file, so every local source is empty by
         // definition. Asking the provider (and then lrclib) is the only source

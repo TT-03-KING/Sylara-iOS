@@ -165,12 +165,16 @@ struct RootView: View {
             if phase != .active {
                 player.persistCurrentState()
             } else {
+                // Re-anchors the position and re-syncs the lyric state to the
+                // song that is actually playing — the queue keeps moving while
+                // the app is away, so both can belong to a previous track by the
+                // time the first frame is drawn.
                 player.refreshPlaybackState()
                 // Coming back to the foreground is the moment a sidecar `.lrc`
                 // the user just added, or an iCloud download that finished, can
                 // change the answer for a song that previously had no lyrics.
+                // The reload itself is part of the resync above.
                 lyricsService.invalidateNegativeResults()
-                player.refreshCurrentSong()
             }
         }
     }

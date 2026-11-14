@@ -94,8 +94,15 @@ struct ToastView: View {
     }
 }
 
+/// Which finish a floating panel uses.
+enum GlassPanelStyle: Equatable {
+    case frosted
+    case liquidGlass
+}
+
 struct GlassPanel: ViewModifier {
     var cornerRadius: CGFloat = Rd.panel
+    var style: GlassPanelStyle = .frosted
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -109,24 +116,38 @@ struct GlassPanel: ViewModifier {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     }
 
-    /// The built-in look: one clean layer of the system's thinnest material.
+    /// The default look: one clean layer of the system's thinnest material.
     /// No tint, no second grade, no extra `.blur()` — those only ever covered
     /// up the frosted glass or smeared a flat colour. This is the effect the
     /// two sliders landed on at 0% / 0%, so it is now the only effect.
+    ///
+    /// Liquid Glass is a different *kind* of thing, not a stronger material: it
+    /// is drawn by the system with its own specular rim and refraction, so the
+    /// hairline stroke is deliberately not added on top — two edges in the same
+    /// place read as a blurry outline.
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .background {
-                panelShape.fill(.ultraThinMaterial)
-            }
-            .overlay {
-                panelShape.stroke(strokeColor, lineWidth: 0.5)
-            }
+        if style == .liquidGlass, #available(iOS 26.0, *) {
+            content
+                .glassEffect(.regular, in: panelShape)
+        } else {
+            content
+                .background {
+                    panelShape.fill(.ultraThinMaterial)
+                }
+                .overlay {
+                    panelShape.stroke(strokeColor, lineWidth: 0.5)
+                }
+        }
     }
 }
 
 extension View {
-    func glassPanel(cornerRadius: CGFloat = Rd.panel) -> some View {
-        modifier(GlassPanel(cornerRadius: cornerRadius))
+    func glassPanel(
+        cornerRadius: CGFloat = Rd.panel,
+        style: GlassPanelStyle = .frosted
+    ) -> some View {
+        modifier(GlassPanel(cornerRadius: cornerRadius, style: style))
     }
 
     /// Hides the keyboard when the user taps outside the search field or

@@ -169,22 +169,29 @@ struct NeteaseMusicProvider: OnlineMusicProvider {
     // MARK: - 播放地址
 
     func streamURL(for track: OnlineTrack) async throws -> URL {
-        // The outer endpoint is a redirect to a signed CDN link that expires, so
-        // nothing here is cached by the app: `AVPlayer` follows the 302 itself
-        // and a failure surfaces as an unplayable item, which the player
-        // already reports in words the user can act on.
-        //
-        // The id is validated before it becomes part of a path: a value with a
-        // slash or a query separator would silently address a different URL.
+        // One resolution path for everyone: going through the entitlement-aware
+        // walk here means a caller that only wants "a URL" cannot accidentally
+        // get a trial clip while believing it got the whole track. The player
+        // uses `resolveStream` directly so it can *report* the difference.
+        let attempt = try await resolveStream(for: track)
+        if let url = attempt.resolution?.url { return url }
+        if let restriction = attempt.restriction {
+            switch restriction {
+            case .membershipRequired: throw OnlineMusicError.membershipRequired
+            case .purchaseRequired: throw OnlineMusicError.purchaseRequired
+            case .unavailable: throw OnlineMusicError.noStream
+            }
+        }
+        throw OnlineMusicError.noStream
+    }
+
+    /// The unauthenticated route: a 302 to a CDN file, no entitlement of its own.
+    ///
+    /// Kept separate because the resolution chain needs to fall back to it
+    /// *after* trying the entitled route, without re-deriving the id checks.
+    func publicStreamURL(for track: OnlineTrack) async throws -> URL {
         guard track.externalID.allSatisfy({ $0.isNumber }), !track.externalID.isEmpty else {
             throw OnlineMusicError.noStream
-        }
-        // A signed-in account is usually entitled to well above the anonymous
-        // 128K, so the documented URL route is tried first. Any failure here is
-        // not fatal: the public route below still produces sound, just at a
-        // lower bitrate, which is better than refusing to play.
-        if !cookie.isEmpty, let high = try? await highQualityStreamURL(for: track) {
-            return high
         }
         guard let url = URL(
             string: "\(baseURL.absoluteString)/song/media/outer/url?id=\(track.externalID).mp3"
@@ -286,20 +293,35 @@ private extension String {
 extension NeteaseMusicProvider {
     /// The signed-in account, or `nil` when the cookie is missing or expired.
     func account() async throws -> NeteaseAccount? {
+        try await accountProfile()?.account
+    }
+
+    /// The account plus the one fact the role assignment needs: when its paid
+    /// membership runs out.
+    ///
+    /// `account()` alone is not enough to decide whether an account may act as
+    /// the streaming account. `vipType` stays non-zero after a membership lapses
+    /// and is a *growth* signal on some generations of the endpoint, so the
+    /// expiry timestamp is the only value that can be trusted locally without
+    /// asking again on every song.
+    func accountProfile() async throws -> NeteaseAccountProfile? {
         let data = try await weapiData("w/nuser/account/get", body: [:])
         let response = try decode(AccountResponse.self, from: data)
         guard let userID = response.profile?.userId ?? response.account?.id, userID > 0 else {
             return nil
         }
-        let tier = await vipLevel(
+        let entitlement = await vipEntitlement(
             userID: userID,
             profileType: response.profile?.vipType
         )
-        return NeteaseAccount(
-            userID: userID,
-            nickname: response.profile?.nickname ?? "",
-            avatarURL: response.profile?.avatarUrl.flatMap { URL(string: $0)?.upgradedToHTTPS },
-            vipLevel: tier
+        return NeteaseAccountProfile(
+            account: NeteaseAccount(
+                userID: userID,
+                nickname: response.profile?.nickname ?? "",
+                avatarURL: response.profile?.avatarUrl.flatMap { URL(string: $0)?.upgradedToHTTPS },
+                vipLevel: entitlement.level
+            ),
+            expiresAt: entitlement.expiresAt
         )
     }
 
@@ -312,12 +334,15 @@ extension NeteaseMusicProvider {
     /// a millisecond timestamp: only a future one means an active membership.
     /// A past one is definitive proof the membership lapsed, even though the
     /// type fields still read non-zero.
-    private func vipLevel(userID: Int64, profileType: Int?) async -> NeteaseVipLevel {
+    private func vipEntitlement(
+        userID: Int64,
+        profileType: Int?
+    ) async -> (level: NeteaseVipLevel, expiresAt: Date?) {
         guard let data = try? await weapiData(
             "music-vip-membership/client/vip/info",
             body: ["userId": userID]
         ), let response = try? decode(VipResponse.self, from: data) else {
-            return .none
+            return (.none, nil)
         }
         let info = response.data
         let now = Date().timeIntervalSince1970
@@ -332,19 +357,22 @@ extension NeteaseMusicProvider {
             info?.associator?.expireTime,
             info?.expireTime
         ].compactMap(seconds)
+        // The latest of the three is the entitlement that outlives the others:
+        // 音乐包 and 黑胶 are sold separately and usually end on different days.
+        let latest = expiries.max().map { Date(timeIntervalSince1970: $0) }
 
         if !expiries.isEmpty {
-            guard expiries.contains(where: { $0 > now }) else { return .none }
+            guard expiries.contains(where: { $0 > now }) else { return (.none, latest) }
         } else {
             // No expiry field at all: fall back to the account endpoint's own
             // type flag. Never to `redVipLevel`.
-            guard (profileType ?? 0) > 0 else { return .none }
+            guard (profileType ?? 0) > 0 else { return (.none, nil) }
         }
 
         if (info?.svipType ?? 0) > 0 || (profileType ?? 0) >= 11 {
-            return .svip
+            return (.svip, latest)
         }
-        return .vip
+        return (.vip, latest)
     }
 
     /// Playlists the account created plus the ones it collected.
@@ -465,30 +493,129 @@ extension NeteaseMusicProvider {
         )
     }
 
-    /// The best bitrate the account may stream, or `nil` to fall back.
+    // MARK: - 取流与权益
+
+    /// Resolves a stream and reports *what it grants*, not only where it is.
     ///
-    /// `exhigh` is 320K. The platform decides what the account qualifies for and
-    /// answers with whatever it will serve, so asking for the top tier is safe:
-    /// a free account simply gets a lower one back.
-    func highQualityStreamURL(for track: OnlineTrack) async throws -> URL? {
-        guard !cookie.isEmpty,
-              !track.externalID.isEmpty,
-              track.externalID.allSatisfy(\.isNumber) else {
-            return nil
+    /// The single-cookie app called `highQualityStreamURL` and treated "got a
+    /// URL" as success. A free account gets a URL for a members-only track too —
+    /// a thirty-second one — so that test reported success and the player
+    /// started a trial the user did not ask for. `freeTrialInfo` (and, on older
+    /// payloads, a reported length that is a fraction of the track) is the
+    /// actual signal, and it is what makes "did the member account actually
+    /// help?" answerable.
+    ///
+    /// `.notLoggedIn` is re-thrown rather than swallowed: the caller has to know
+    /// the cookie is dead so it can stop using that account for the rest of the
+    /// queue instead of retrying it song by song.
+    func resolveStream(for track: OnlineTrack) async throws -> StreamAttempt {
+        guard track.externalID.allSatisfy({ $0.isNumber }), !track.externalID.isEmpty else {
+            throw OnlineMusicError.noStream
         }
-        let data = try await weapiData(
-            "song/enhance/player/url/v1",
-            body: [
-                "ids": "[\(track.externalID)]",
-                "level": "exhigh",
-                // The reference sends `flac` here regardless of level; the level
-                // is what actually selects the bitrate.
-                "encodeType": "flac"
-            ]
+
+        if !cookie.isEmpty {
+            do {
+                let data = try await weapiData(
+                    "song/enhance/player/url/v1",
+                    body: [
+                        "ids": "[\(track.externalID)]",
+                        "level": "exhigh",
+                        "encodeType": "flac"
+                    ]
+                )
+                let attempt = parseStream(data, track: track)
+                if attempt.resolution != nil || attempt.restriction != nil {
+                    return attempt
+                }
+            } catch let error as OnlineMusicError {
+                guard case .notLoggedIn = error else {
+                    // A signature or route problem is not an entitlement
+                    // answer. Falling through to the public route keeps the
+                    // song audible at 128K, which is what this app did before
+                    // entitlements were a concept here.
+                    AppLog.log("Entitled stream route failed: \(error.localizedDescription)")
+                    return try await publicStreamFallback(for: track)
+                }
+                throw error
+            }
+        }
+
+        return try await publicStreamFallback(for: track)
+    }
+
+    private func publicStreamFallback(for track: OnlineTrack) async throws -> StreamAttempt {
+        let url = try await publicStreamURL(for: track)
+        return StreamAttempt(
+            resolution: StreamResolution(
+                url: url,
+                isPreview: false,
+                previewSeconds: nil,
+                quality: cookie.isEmpty ? "standard" : "outer"
+            ),
+            restriction: nil
         )
-        let response = try decode(StreamResponse.self, from: data)
-        guard let raw = response.data?.first?.url, !raw.isEmpty else { return nil }
-        return URL(string: raw)?.upgradedToHTTPS
+    }
+
+    /// Classifies one `song/enhance/player/url/v1` answer.
+    private func parseStream(_ data: Data, track: OnlineTrack) -> StreamAttempt {
+        guard let response = try? decode(StreamResponse.self, from: data),
+              let item = response.data?.first else {
+            return StreamAttempt(resolution: nil, restriction: nil)
+        }
+
+        if let raw = item.url, !raw.isEmpty, let url = URL(string: raw)?.upgradedToHTTPS {
+            let servedSeconds = item.time.map { $0 / 1000 }
+            // `freeTrialInfo` has been served in both seconds and milliseconds.
+            // The magnitudes are far apart, so the unit is unambiguous — reading
+            // seconds as milliseconds produced a "试听 0 秒" message.
+            //
+            // A zero-width window is *not* a trial: the field is sometimes
+            // present with `start == end` on a perfectly ordinary track, and
+            // treating that as a clip would label half the library as preview.
+            let trialSeconds: Double? = {
+                guard let trial = item.freeTrialInfo,
+                      let start = trial.start, let end = trial.end, end > start else {
+                    return nil
+                }
+                let span = end - start
+                return span > 1000 ? span / 1000 : span
+            }()
+            // Older payload shapes omit `freeTrialInfo` and still return a clip;
+            // the reported length gives it away. The margin is wide on purpose —
+            // a rounded duration must never be mistaken for a trial.
+            let shortByDuration = servedSeconds.map { value in
+                track.duration > 45 && value < track.duration * 0.6
+            } ?? false
+            let isPreview = trialSeconds != nil || shortByDuration
+            let previewSeconds = trialSeconds.map { max(1, Int($0.rounded())) }
+                ?? (isPreview ? Int((servedSeconds ?? 30).rounded()) : nil)
+            return StreamAttempt(
+                resolution: StreamResolution(
+                    url: url,
+                    isPreview: isPreview,
+                    previewSeconds: previewSeconds,
+                    quality: item.level ?? "standard"
+                ),
+                restriction: nil
+            )
+        }
+
+        // No URL. Only two answers are definitive verdicts about entitlement;
+        // everything else means "unknown, ask the next identity". A stale cookie
+        // and a changed response shape look identical here, and neither is a
+        // reason to stop trying the account that can still play.
+        if item.code == 404 {
+            return StreamAttempt(resolution: nil, restriction: .unavailable)
+        }
+        // `fee`: 0 free, 1 members-only, 4 paid album, 8 free at low quality.
+        // Only 4 is beyond what a membership covers.
+        if item.fee == 4, (item.payed ?? 0) == 0 {
+            return StreamAttempt(resolution: nil, restriction: .purchaseRequired)
+        }
+        if item.fee == 1 {
+            return StreamAttempt(resolution: nil, restriction: .membershipRequired)
+        }
+        return StreamAttempt(resolution: nil, restriction: nil)
     }
 
     /// Likes or unlikes one song, which is what "我喜欢的音乐" actually is.
@@ -732,6 +859,18 @@ extension NeteaseMusicProvider {
 
 // MARK: - 响应模型
 
+/// A resolved account plus the entitlement facts the role assignment needs.
+///
+/// Same data as `NeteaseAccount` with the membership expiry attached. Kept apart
+/// rather than folded into `NeteaseAccount` because that type is also used for
+/// display, where a date is noise.
+struct NeteaseAccountProfile: Sendable {
+    var account: NeteaseAccount
+    /// `nil` when the endpoint returned no expiry at all — some SVIP shapes omit
+    /// it. Never treat `nil` as "expired": it means unknown.
+    var expiresAt: Date?
+}
+
 private struct AccountResponse: Decodable {
     struct Profile: Decodable {
         let userId: Int64?
@@ -807,10 +946,29 @@ private struct CreatePlaylistResponse: Decodable {
 }
 
 private struct StreamResponse: Decodable {
+    /// The clip window the platform attached to a members-only answer.
+    ///
+    /// Present means "here is the song, but only this much of it". Its absence
+    /// on a payload that *did* carry a URL is what a full-length playback looks
+    /// like, which is the whole difference between borrowing a membership and
+    /// not.
+    struct Trial: Decodable {
+        let start: Double?
+        let end: Double?
+    }
+
     struct Item: Decodable {
         let url: String?
         let br: Int?
         let level: String?
+        let code: Int?
+        /// 0 free, 1 members-only, 4 paid album, 8 free at low quality.
+        let fee: Int?
+        /// 1 once the album has been bought.
+        let payed: Int?
+        /// Length of what was served, in milliseconds.
+        let time: Double?
+        let freeTrialInfo: Trial?
     }
 
     let data: [Item]?

@@ -18,6 +18,7 @@ private let miniPlayerCrossfade = Animation.easeInOut(duration: 0.3)
 /// changes while a finger is down, which is a plain layer transform.
 struct MiniPlayerView: View {
     @Environment(AudioPlayerService.self) private var player
+    @Environment(AppSettings.self) private var settings
     let openPlayer: () -> Void
 
     /// Supplied by `RootView` from the real tab bar, so the two bars line up.
@@ -50,6 +51,19 @@ struct MiniPlayerView: View {
         RoundedRectangle(cornerRadius: barCornerRadius, style: .continuous)
     }
 
+    /// The chosen finish, resolved against what this system can actually draw.
+    ///
+    /// The preference is stored even on iOS 17–25 (it travels in the settings
+    /// file), so an unsupported system has to degrade instead of drawing
+    /// nothing: it keeps the frosted panel.
+    private var panelStyle: GlassPanelStyle {
+        guard settings.miniPlayerMaterial == .liquidGlass,
+              PlayerPanelMaterial.supportsLiquidGlass else {
+            return .frosted
+        }
+        return .liquidGlass
+    }
+
     var body: some View {
         if let song = player.currentSong {
             GeometryReader { geometry in
@@ -76,10 +90,16 @@ struct MiniPlayerView: View {
                 .padding(.trailing, trailingPadding)
                 .frame(width: geometry.size.width, height: barHeight)
                 .clipShape(panelShape)
-                .glassPanel(cornerRadius: barCornerRadius)
+                .glassPanel(cornerRadius: barCornerRadius, style: panelStyle)
                 // Subtle: a wide shadow visually widens the capsule past the
-                // tab bar's edges, which is exactly what it must not do.
-                .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
+                // tab bar's edges, which is exactly what it must not do. Liquid
+                // Glass casts its own soft lift, so the manual shadow is dialled
+                // back rather than doubled.
+                .shadow(
+                    color: .black.opacity(panelStyle == .liquidGlass ? 0.08 : 0.14),
+                    radius: panelStyle == .liquidGlass ? 12 : 10,
+                    y: panelStyle == .liquidGlass ? 6 : 5
+                )
             }
             .frame(height: barHeight)
         }
@@ -384,7 +404,12 @@ private struct PageHeadline: View {
         // The loaded document must belong to *this* song. Lyric loads are
         // asynchronous; without the ownership check, a song whose lyrics load
         // slowly could show the previous song's line under its own cover.
-        guard player.lyricsSongID == song.id,
+        //
+        // The state check covers the moment a resync drops a stale document:
+        // ownership and index are cleared together, and this keeps a half-
+        // updated pair from painting one frame of the wrong song's words.
+        guard player.lyricsState == .available,
+              player.lyricsSongID == song.id,
               let index = player.currentLyricIndex,
               player.lyricsDocument.lines.indices.contains(index) else {
             return nil

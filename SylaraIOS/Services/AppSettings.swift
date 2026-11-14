@@ -18,6 +18,14 @@ final class AppSettings {
     var defaultPlaybackMode: PlaybackMode {
         didSet { defaults.set(defaultPlaybackMode.rawValue, forKey: SettingKey.playbackMode.rawValue) }
     }
+    /// Finish of the floating mini player.
+    ///
+    /// Stored as a preference rather than picked automatically: Liquid Glass is
+    /// a taste, not an upgrade — over a busy cover it can read as busier than
+    /// the flat frosted panel, and the panel is on screen constantly.
+    var miniPlayerMaterial: PlayerPanelMaterial {
+        didSet { defaults.set(miniPlayerMaterial.rawValue, forKey: SettingKey.miniPlayerMaterial.rawValue) }
+    }
     var lyricsFontSize: Double {
         didSet { defaults.set(lyricsFontSize, forKey: SettingKey.lyricsFontSize.rawValue) }
     }
@@ -165,6 +173,9 @@ final class AppSettings {
         defaultPlaybackMode = PlaybackMode(
             rawValue: defaults.string(forKey: SettingKey.playbackMode.rawValue) ?? ""
         ) ?? .stableRandom
+        miniPlayerMaterial = PlayerPanelMaterial(
+            rawValue: defaults.string(forKey: SettingKey.miniPlayerMaterial.rawValue) ?? ""
+        ) ?? .frosted
         lyricsFontSize = defaults.object(forKey: SettingKey.lyricsFontSize.rawValue) as? Double ?? 22
         lyricsFontWeight = defaults.object(forKey: SettingKey.lyricsFontWeight.rawValue) as? Int ?? 800
         translationFontSize = defaults.object(forKey: SettingKey.translationFontSize.rawValue) as? Double ?? 16
@@ -201,6 +212,7 @@ final class AppSettings {
             launchAnimationDuration: launchAnimationDuration,
             showLaunchProgress: showLaunchProgress,
             defaultPlaybackMode: defaultPlaybackMode.rawValue,
+            miniPlayerMaterial: miniPlayerMaterial.rawValue,
             lyricsFontSize: lyricsFontSize,
             lyricsFontWeight: lyricsFontWeight,
             translationFontSize: translationFontSize,
@@ -233,6 +245,8 @@ final class AppSettings {
         launchAnimationDuration = min(4, max(0.5, snapshot.launchAnimationDuration))
         showLaunchProgress = snapshot.showLaunchProgress
         defaultPlaybackMode = PlaybackMode(rawValue: snapshot.defaultPlaybackMode) ?? defaultPlaybackMode
+        miniPlayerMaterial = snapshot.miniPlayerMaterial
+            .flatMap(PlayerPanelMaterial.init(rawValue:)) ?? miniPlayerMaterial
         lyricsFontSize = min(48, max(18, snapshot.lyricsFontSize))
         lyricsFontWeight = min(1000, max(300, snapshot.lyricsFontWeight))
         translationFontSize = min(30, max(12, snapshot.translationFontSize))
@@ -281,6 +295,7 @@ final class AppSettings {
         launchAnimationDuration: 0.7,
         showLaunchProgress: false,
         defaultPlaybackMode: PlaybackMode.stableRandom.rawValue,
+        miniPlayerMaterial: PlayerPanelMaterial.frosted.rawValue,
         lyricsFontSize: 22,
         lyricsFontWeight: 800,
         translationFontSize: 16,
@@ -370,6 +385,42 @@ enum PageBackgroundStyle: String, Codable, CaseIterable, Identifiable {
         case .image: return "自定义图片"
         case .artwork: return "跟随封面"
         }
+    }
+}
+
+/// How the floating mini player panel is finished.
+///
+/// Two looks, one of which only exists from iOS 26 on. The frosted material is
+/// the finish this app has always had and stays the default: Liquid Glass is a
+/// taste, and it is the kind of taste that depends on the cover behind it.
+enum PlayerPanelMaterial: String, Codable, CaseIterable, Identifiable {
+    case frosted
+    case liquidGlass
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .frosted: return "磨砂玻璃"
+        case .liquidGlass: return "液态玻璃"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .frosted: return "系统的薄材质，任何 iOS 版本都可用"
+        case .liquidGlass: return "iOS 26 的液态玻璃，会折射并放大底下的内容"
+        }
+    }
+
+    /// Whether this system can draw Liquid Glass at all.
+    ///
+    /// The preference is still stored on older systems — it is user state, and
+    /// dropping it on a device that cannot show it would lose the choice when
+    /// the same iCloud backup lands on a newer phone.
+    static var supportsLiquidGlass: Bool {
+        if #available(iOS 26.0, *) { return true }
+        return false
     }
 }
 

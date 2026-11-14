@@ -48,6 +48,9 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var launchAnimationDuration: Double
     var showLaunchProgress: Bool
     var defaultPlaybackMode: String
+    /// Optional so a settings file written before the setting existed still
+    /// decodes; a missing value leaves the current finish alone.
+    var miniPlayerMaterial: String?
     var lyricsFontSize: Double
     var lyricsFontWeight: Int
     var translationFontSize: Double
@@ -87,6 +90,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         launchAnimationDuration: Double,
         showLaunchProgress: Bool,
         defaultPlaybackMode: String,
+        miniPlayerMaterial: String? = nil,
         lyricsFontSize: Double,
         lyricsFontWeight: Int,
         translationFontSize: Double,
@@ -117,6 +121,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         self.launchAnimationDuration = launchAnimationDuration
         self.showLaunchProgress = showLaunchProgress
         self.defaultPlaybackMode = defaultPlaybackMode
+        self.miniPlayerMaterial = miniPlayerMaterial
         self.lyricsFontSize = lyricsFontSize
         self.lyricsFontWeight = lyricsFontWeight
         self.translationFontSize = translationFontSize

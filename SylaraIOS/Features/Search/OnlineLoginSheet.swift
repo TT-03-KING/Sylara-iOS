@@ -7,34 +7,37 @@ import WebKit
 /// request signing: the page does its own authentication, and the session cookie
 /// is what every later API call needs. It is also the route the desktop build
 /// takes ("网页登录窗口"), for the same reason.
+///
+/// It adds **one** account per presentation, into the role it was opened for.
+/// The sheet deliberately logs the site out first: the shared web data store
+/// keeps the previous account signed in, so opening the sheet again used to
+/// return the same cookie immediately and made "add the member account" look
+/// broken — it silently re-added the account that was already there.
 struct OnlineLoginSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(OnlineMusicService.self) private var online
 
+    /// Which role the account being added should take.
+    ///
+    /// The login itself is identical for both; the role only decides where the
+    /// resulting record is pointed. Defaulting to `.content` keeps every
+    /// existing call site ("sign in") meaning what it did before.
+    var role: OnlineAccountRole = .content
+
     /// Guards against the poll firing twice while the sheet animates away.
     @State private var captured = false
+    @State private var isFinishing = false
+    @State private var errorText: String?
 
     var body: some View {
         NavigationStack {
             LoginWebView { cookie in
                 guard !captured else { return }
                 captured = true
-                online.session.adopt(cookie: cookie)
-                // The next search has to see the cookie, so the cached results
-                // of the anonymous session are dropped — and the home sections
-                // are reloaded, because the sheet is about to close and the
-                // screen underneath will not reappear.
-                online.clear()
-                Task { @MainActor in
-                    // The previous account's shelves must not be on screen for
-                    // the moment the new session takes to load.
-                    online.clearHome()
-                    await online.loadHome(force: true)
-                }
-                dismiss()
+                adopt(cookie)
             }
             .ignoresSafeArea(edges: .bottom)
-            .navigationTitle("登录网易云音乐")
+            .navigationTitle(role == .content ? "登录内容账号" : "登录会员账号")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -42,17 +45,65 @@ struct OnlineLoginSheet: View {
                 }
             }
             .overlay(alignment: .top) {
-                Text("登录成功后会回到设置页，账号只保存在本机钥匙串。")
-                    .font(Ty.caption2)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, Sp.l)
-                    .padding(.vertical, Sp.s)
-                    .frame(maxWidth: .infinity)
-                    .background(.ultraThinMaterial)
-                    // A hint, not a control: it must not swallow a tap meant for
-                    // the page underneath.
-                    .allowsHitTesting(false)
+                VStack(spacing: Sp.xs) {
+                    Text(
+                        role == .content
+                            ? "登录后，歌单、推荐和收藏都来自这个账号。"
+                            : "登录后，播放时借用这个账号的会员权限，不读取它的推荐。"
+                    )
+                    Text("账号只保存在本机钥匙串。")
+                        .foregroundStyle(.secondary)
+                }
+                .font(Ty.caption2)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, Sp.l)
+                .padding(.vertical, Sp.s)
+                .frame(maxWidth: .infinity)
+                .background(.ultraThinMaterial)
+                // A hint, not a control: it must not swallow a tap meant for
+                // the page underneath.
+                .allowsHitTesting(false)
+            }
+            .overlay {
+                if isFinishing {
+                    ZStack {
+                        Color.black.opacity(0.12).ignoresSafeArea()
+                        ProgressView("正在读取账号…")
+                            .padding(Sp.l)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Rd.panel))
+                    }
+                }
+            }
+            .alert(
+                "登录没有完成",
+                isPresented: Binding(
+                    get: { errorText != nil },
+                    set: { if !$0 { errorText = nil } }
+                )
+            ) {
+                Button("知道了", role: .cancel) {
+                    // Let the user try again in the same sheet instead of having
+                    // to reopen it and type the password a second time.
+                    captured = false
+                }
+            } message: {
+                Text(errorText ?? "")
+            }
+        }
+    }
+
+    /// Resolves the profile before storing anything, so a cookie the site issued
+    /// but the API rejects never becomes a nameless entry in the account list.
+    private func adopt(_ cookie: String) {
+        isFinishing = true
+        Task { @MainActor in
+            do {
+                _ = try await online.addAccount(cookie: cookie, role: role)
+                isFinishing = false
+                dismiss()
+            } catch {
+                isFinishing = false
+                errorText = error.localizedDescription
             }
         }
     }
@@ -75,8 +126,13 @@ private struct LoginWebView: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         webView.customUserAgent = Self.userAgent
-        webView.load(URLRequest(url: URL(string: "https://music.163.com/#/login")!))
         context.coordinator.startWatching(webView)
+        // Start from a clean site state, then load. Without the wipe, a previous
+        // account's cookie is still in the shared store and the page logs itself
+        // back in — which made adding a *second* account impossible.
+        Self.clearSiteData(in: configuration.websiteDataStore) {
+            webView.load(URLRequest(url: URL(string: "https://music.163.com/#/login")!))
+        }
         return webView
     }
 
@@ -88,6 +144,18 @@ private struct LoginWebView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onCookie: onCookie)
+    }
+
+    /// Wipes cookies and site storage for the provider.
+    ///
+    /// The whole store is cleared rather than just the 163 cookies: this store
+    /// exists for the login page alone, and leaving `localStorage` behind kept
+    /// a stale session visible to the page even after the cookies were gone.
+    private static func clearSiteData(in store: WKWebsiteDataStore, completion: @escaping () -> Void) {
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        store.removeData(ofTypes: types, modifiedSince: .distantPast) {
+            DispatchQueue.main.async(execute: completion)
+        }
     }
 
     /// The site serves a different, less capable page to an obviously embedded

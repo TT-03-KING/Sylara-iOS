@@ -45,6 +45,24 @@ struct OnlineHomeView: View {
                         .padding(.horizontal, Sp.gutter)
                 }
 
+                // Two states worth surfacing here rather than only in Settings:
+                // playback is borrowing another account's membership (good), or
+                // it was supposed to and cannot (actionable). The shelf itself
+                // belongs to the content account either way, so the note sits
+                // above it instead of inside a section.
+                if online.session.isLoggedIn, let note = entitlementNote {
+                    HStack(spacing: Sp.xs) {
+                        Image(systemName: note.isWarning
+                            ? "exclamationmark.triangle.fill"
+                            : "crown.fill")
+                            .foregroundStyle(note.isWarning ? Color.orange : Color.accentColor)
+                        Text(note.text)
+                            .font(Ty.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, Sp.gutter)
+                }
+
                 if !online.recommendedPlaylists.isEmpty || !online.dailyTracks.isEmpty {
                     recommendedSection
                 }
@@ -171,6 +189,30 @@ struct OnlineHomeView: View {
     static func dailyPhrase(for date: Date) -> String {
         let day = Calendar.current.ordinality(of: .day, in: .year, for: date) ?? 1
         return OnlineGreetingPhrases.daily[day % OnlineGreetingPhrases.daily.count]
+    }
+
+    // MARK: - 权益状态
+
+    /// What the playback identity amounts to right now, in one line.
+    ///
+    /// `nil` when there is nothing to say — one account that is not a member
+    /// behaves exactly as this app always did, and a badge explaining that would
+    /// be noise on the browse screen.
+    private var entitlementNote: (text: String, isWarning: Bool)? {
+        guard let playback = online.session.playbackAccount,
+              let content = online.session.contentAccount,
+              playback.slot != content.slot else {
+            return nil
+        }
+        if playback.isMemberEntitled {
+            return (text: "播放使用 \(playback.displayName) 的会员权益", isWarning: false)
+        }
+        return (
+            text: playback.credential == .expired
+                ? "会员账号登录已失效，播放会回退到当前账号的权限"
+                : "会员账号已过期，播放会回退到当前账号的权限",
+            isWarning: true
+        )
     }
 
     // MARK: - 未登录

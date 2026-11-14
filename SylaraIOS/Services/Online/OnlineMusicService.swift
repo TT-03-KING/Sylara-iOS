@@ -56,16 +56,40 @@ final class OnlineMusicService {
     @ObservationIgnored private var lyricsMisses: Set<String> = []
     @ObservationIgnored private var artworkCache: [String: Data] = [:]
 
+    /// Tracks the provider said cannot be played, with the reason.
+    ///
+    /// Session-only, and cleared when the identity layout changes: the answer
+    /// belongs to a specific entitlement, so a re-login or a purchase should not
+    /// need an app restart to be believed. Without it, an unplayable song in a
+    /// queue cost one round trip per retry, and skipping back and forth through
+    /// a playlist multiplied that.
+    @ObservationIgnored private var unplayableTracks: [String: StreamRestriction] = [:]
+
+    /// The session's identity layout at the time the caches above were filled.
+    @ObservationIgnored private var observedIdentityEpoch = 0
+
+    /// Last reason playback had to fall back to a lesser account, for the
+    /// player's one-line explanation.
+    private(set) var entitlementWarning: String?
+
     init(settings: AppSettings) {
         self.settings = settings
         self.session = OnlineSession()
+        self.observedIdentityEpoch = session.identityEpoch
     }
 
     var isEnabled: Bool { settings.onlineSearchEnabled }
 
     var providerName: String { provider?.displayName ?? "在线音源" }
 
-    private var netease: NeteaseMusicProvider? {
+    // MARK: - 身份路由
+
+    /// The validated source address, or `nil` when it cannot be used.
+    ///
+    /// One place owns the three checks (off, not a URL, not https); every
+    /// identity below reuses it, so a mirror address behaves identically for
+    /// browsing and for streaming.
+    private var configuredBaseURL: URL? {
         guard settings.onlineSearchEnabled else { return nil }
         let raw = settings.onlineAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty, let url = URL(string: raw), let scheme = url.scheme else {
@@ -74,7 +98,35 @@ final class OnlineMusicService {
         // Plain http would be blocked by App Transport Security on the device,
         // and a silent block reads as "the server is down".
         guard scheme.lowercased() == "https" else { return nil }
-        return NeteaseMusicProvider(baseURL: url, cookie: session.cookie)
+        return url
+    }
+
+    /// A provider bound to exactly one account's cookie.
+    ///
+    /// One cookie per instance is the entire safety property: two `MUSIC_U`
+    /// values in one `Cookie` header is ambiguous, and the server picks one —
+    /// which produced "the like landed on the wrong account" style bugs in the
+    /// desktop build before identities were explicit.
+    private func makeProvider(cookie: String) -> NeteaseMusicProvider? {
+        guard let baseURL = configuredBaseURL else { return nil }
+        return NeteaseMusicProvider(baseURL: baseURL, cookie: cookie)
+    }
+
+    /// Reads and writes: playlists, daily picks, likes, recent plays.
+    private var contentAPI: NeteaseMusicProvider? {
+        makeProvider(cookie: session.contentCookie)
+    }
+
+    /// Streaming only. Falls back to the content cookie when no separate
+    /// entitlement account is designated — that is the single-account behaviour
+    /// the app had before, without a special case at the call sites.
+    private var playbackAPI: NeteaseMusicProvider? {
+        let cookie = session.playbackCookie
+        return makeProvider(cookie: cookie.isEmpty ? session.contentCookie : cookie)
+    }
+
+    private var anonymousAPI: NeteaseMusicProvider? {
+        makeProvider(cookie: "")
     }
 
     /// Why the configured source cannot be used, in words the user can act on.
@@ -94,7 +146,7 @@ final class OnlineMusicService {
         return nil
     }
 
-    private var provider: OnlineMusicProvider? { netease }
+    private var provider: OnlineMusicProvider? { contentAPI }
 
     // MARK: - 搜索
 
@@ -242,12 +294,158 @@ final class OnlineMusicService {
         )
     }
 
-    /// Resolves a playable URL. Called every time playback starts — never cached
-    /// across launches, see the type comment.
-    func streamURL(for song: Song) async throws -> URL {
-        guard let provider else { throw OnlineMusicError.notConfigured }
+    /// Resolves what this song plays as, under the current identity layout.
+    ///
+    /// This is the heart of entitlement sharing, and it is expressed as an
+    /// ordered walk over accounts rather than a "current account" lookup,
+    /// because the right answer depends on the song:
+    ///
+    /// 1. **The designated playback account**, when it is an active member and
+    ///    its cookie is not known to be dead. A full-length answer here ends the
+    ///    walk — this is the case the whole feature exists for.
+    /// 2. **The content account.** Reached when there is no member account, when
+    ///    the member account is expired or was just rejected, or when the member
+    ///    account answered with a clip anyway (a paid album is not covered by a
+    ///    membership, and asking a *less* entitled account cannot improve it).
+    /// 3. **Anonymous**, as a last resort: it still yields the public 128K route
+    ///    for tracks that need no login at all.
+    ///
+    /// A URL is not treated as success. The provider returns a thirty-second
+    /// clip for a members-only track under a free account, so the walk keeps the
+    /// first preview it finds and only stops early on a full-length answer — the
+    /// caller then knows playback is a trial instead of believing it worked.
+    func resolveStream(for song: Song) async throws -> PlaybackResolution {
+        guard configuredBaseURL != nil else { throw OnlineMusicError.notConfigured }
         guard let track = track(for: song) else { throw OnlineMusicError.noStream }
-        return try await provider.streamURL(for: track)
+        if let known = unplayableTracks[track.id] { throw error(for: known) }
+
+        var candidates: [(provider: NeteaseMusicProvider, identity: OnlineRequestIdentity, label: String)] = []
+        var triedCookies: Set<String> = []
+
+        // 1. The entitlement account. Skipped when it is the content account
+        // itself (one account serving both roles is just the ordinary case and
+        // should not be reported as "borrowing"), when it is a non-member (it
+        // would only repeat what the content account can do), when its
+        // membership has lapsed, or when its cookie was rejected recently.
+        if let member = session.playbackAccount,
+           member.slot != session.contentAccountSlot,
+           member.isMemberEntitled,
+           session.isUsableForPlayback(member.slot),
+           let provider = makeProvider(cookie: session.playbackCookie) {
+            candidates.append((provider, .playback, member.displayName))
+            triedCookies.insert(session.playbackCookie)
+        }
+
+        // 2. The content account, with all of its own (lack of) entitlement.
+        if let content = session.contentAccount, !session.contentCookie.isEmpty,
+           !triedCookies.contains(session.contentCookie),
+           let provider = contentAPI {
+            candidates.append((provider, .content, content.displayName))
+            triedCookies.insert(session.contentCookie)
+        }
+
+        // 3. Anonymous.
+        if !triedCookies.contains(""), let provider = anonymousAPI {
+            candidates.append((provider, .anonymous, "未登录"))
+        }
+
+        var bestPreview: PlaybackResolution?
+        // Why the privileged account is not in the walk, when it was supposed to
+        // be. Set before the loop so a preview from the content account carries
+        // the reason instead of a bare "试听 30 秒".
+        var degradedNote: String? = {
+            guard let member = session.playbackAccount,
+                  member.slot != session.contentAccountSlot,
+                  !member.isMemberEntitled else { return nil }
+            return member.credential == .expired
+                ? "会员账号登录已失效，正在用内容账号的权限播放。"
+                : "会员账号已过期，正在用内容账号的权限播放。"
+        }()
+        if let note = degradedNote { entitlementWarning = note }
+
+        for candidate in candidates {
+            if Task.isCancelled { throw CancellationError() }
+            do {
+                let attempt = try await candidate.provider.resolveStream(for: track)
+
+                if let stream = attempt.resolution {
+                    let resolution = PlaybackResolution(
+                        url: stream.url,
+                        isPreview: stream.isPreview,
+                        previewSeconds: stream.previewSeconds,
+                        source: source(for: candidate.identity, label: candidate.label),
+                        note: candidate.identity == .playback ? nil : degradedNote
+                    )
+                    if !stream.isPreview {
+                        // The warning is about the *layout*, not this song, so a
+                        // full-length answer from the content account must not
+                        // clear a membership that is still gone.
+                        entitlementWarning = candidate.identity == .playback ? nil : degradedNote
+                        return resolution
+                    }
+                    // A clip is the best this account can do, and the accounts
+                    // after it are strictly less entitled — stop here rather
+                    // than spending another round trip to learn the same thing.
+                    bestPreview = resolution
+                    break
+                }
+
+                if let restriction = attempt.restriction {
+                    // A verdict about the track, not about the account: no
+                    // fallback can fix it, and retrying it every play is waste.
+                    unplayableTracks[track.id] = restriction
+                    throw error(for: restriction)
+                }
+                // Neither: no usable answer from this identity. Try the next.
+                AppLog.log(
+                    "Stream unresolved as \(candidate.identity); trying next identity"
+                )
+            } catch let error as OnlineMusicError {
+                guard case .notLoggedIn = error else { throw error }
+                // The cookie itself is dead. Record it so the rest of the queue
+                // skips this account, then continue with the next identity —
+                // losing the member account must not stop playback.
+                switch candidate.identity {
+                case .playback:
+                    if let slot = session.playbackAccountSlot {
+                        session.markExpired(slot)
+                    }
+                    degradedNote = "权益账号登录已失效，正在用内容账号的权限播放。"
+                    AppLog.log("Playback account rejected; falling back to the content account")
+                case .content:
+                    if let slot = session.contentAccountSlot {
+                        session.markExpired(slot)
+                    }
+                    degradedNote = "内容账号登录已失效，正在用未登录状态播放。"
+                case .anonymous:
+                    break
+                }
+                entitlementWarning = degradedNote
+                continue
+            }
+        }
+
+        if let bestPreview {
+            entitlementWarning = bestPreview.note
+            return bestPreview
+        }
+        throw OnlineMusicError.noStream
+    }
+
+    private func source(for identity: OnlineRequestIdentity, label: String) -> PlaybackSource {
+        switch identity {
+        case .playback: return .memberAccount(label)
+        case .content: return .contentAccount(label)
+        case .anonymous: return .anonymous
+        }
+    }
+
+    private func error(for restriction: StreamRestriction) -> OnlineMusicError {
+        switch restriction {
+        case .membershipRequired: return .membershipRequired
+        case .purchaseRequired: return .purchaseRequired
+        case .unavailable: return .noStream
+        }
     }
 
     // MARK: - 歌词
@@ -311,24 +509,75 @@ final class OnlineMusicService {
 
     // MARK: - 首页
 
-    /// Re-fetches just the account (nickname, VIP tier) without rebuilding the
-    /// whole shelf.
+    /// Re-fetches just the account (nickname, VIP tier, membership expiry)
+    /// without rebuilding the whole shelf.
     ///
     /// VIP state changes outside the app — a subscription lapsing, a pass
     /// expiring — and the home is cached for the session, so the badge kept
     /// showing a tier the account no longer had until the app was restarted.
+    /// With two roles there is a second reason: whether the playback account may
+    /// still serve full-length audio is decided from this answer, so a lapsed
+    /// membership has to become visible without restarting.
     func refreshAccount() async {
-        guard let netease, session.isLoggedIn else { return }
+        guard let contentAPI, session.isLoggedIn else { return }
         if isRefreshingAccount { return }
         isRefreshingAccount = true
         defer { isRefreshingAccount = false }
+
+        if let slot = session.contentAccountSlot {
+            do {
+                if let profile = try await contentAPI.accountProfile() {
+                    account = profile.account
+                    session.updateProfile(slot: slot, profile: profile)
+                }
+            } catch {
+                // A failed refresh keeps the cached account; nothing on screen
+                // depends on this call succeeding.
+                AppLog.log("Account refresh failed: \(error.localizedDescription)")
+            }
+        }
+        await verifyPlaybackAccount()
+    }
+
+    /// Re-verifies the entitlement account, at most once every few minutes.
+    ///
+    /// Throttled because this runs on every home appearance and pulls two
+    /// endpoints; a lapsed membership does not need to be discovered twice a
+    /// minute. `force` is for the account screen, where the user is looking
+    /// straight at the answer.
+    func verifyPlaybackAccount(force: Bool = false) async {
+        guard let member = session.playbackAccount, member.slot != session.contentAccountSlot else {
+            return
+        }
+        if !force, let last = member.lastVerifiedAt,
+           Date().timeIntervalSince(last) < 300 {
+            return
+        }
+        guard let provider = makeProvider(cookie: session.playbackCookie) else { return }
         do {
-            guard let resolved = try await netease.account() else { return }
-            account = resolved
+            guard let profile = try await provider.accountProfile() else {
+                session.markExpired(member.slot)
+                entitlementWarning = "权益账号登录已失效，已回退到内容账号的权限。"
+                return
+            }
+            let wasEntitled = member.isMemberEntitled
+            session.updateProfile(slot: member.slot, profile: profile)
+            if wasEntitled, !profile.account.vipLevel.isPaid {
+                entitlementWarning = "权益账号的会员已到期，播放会回退到内容账号的权限。"
+                AppLog.log("Playback account membership lapsed: \(profile.account.nickname)")
+            } else if wasEntitled == false, profile.account.vipLevel.isPaid {
+                entitlementWarning = nil
+            }
+        } catch let error as OnlineMusicError {
+            if case .notLoggedIn = error {
+                session.markExpired(member.slot)
+                entitlementWarning = "权益账号登录已失效，已回退到内容账号的权限。"
+            } else {
+                // A transport failure says nothing about the credential.
+                AppLog.log("Playback account verification failed: \(error.localizedDescription)")
+            }
         } catch {
-            // A failed refresh keeps the cached account; nothing on screen
-            // depends on this call succeeding.
-            AppLog.log("Account refresh failed: \(error.localizedDescription)")
+            AppLog.log("Playback account verification failed: \(error.localizedDescription)")
         }
     }
 
@@ -350,10 +599,13 @@ final class OnlineMusicService {
     /// running, and returning early there would spin the indicator for nothing
     /// and leave the shelf stale.
     func loadHome(force: Bool = false) async {
-        guard let netease else {
+        guard let contentAPI else {
             homeError = configurationIssue ?? OnlineMusicError.notConfigured.localizedDescription
             return
         }
+        // Before the cache short-circuit: switching accounts has to invalidate
+        // the shelf, not be short-circuited by it.
+        syncIdentityIfNeeded()
         if !force, hasLoadedHome { return }
         if isLoadingHome, !force { return }
 
@@ -375,7 +627,7 @@ final class OnlineMusicService {
         }
 
         do {
-            let playlists = try await netease.recommendedPlaylists()
+            let playlists = try await contentAPI.recommendedPlaylists()
             guard generation == homeGeneration else { return }
             recommendedPlaylists = playlists
         } catch is CancellationError {
@@ -387,7 +639,7 @@ final class OnlineMusicService {
         }
 
         do {
-            let resolved = try await netease.account()
+            let resolved = try await contentAPI.accountProfile()
             guard generation == homeGeneration else { return }
             guard let resolved else {
                 // A rejected cookie answers 301 rather than throw here, so this
@@ -396,16 +648,22 @@ final class OnlineMusicService {
                 myPlaylists = []
                 dailyTracks = []
                 recentTracks = []
+                if let slot = session.contentAccountSlot {
+                    session.markExpired(slot)
+                }
                 hasLoadedHome = true
                 return
             }
-            account = resolved
+            account = resolved.account
+            if let slot = session.contentAccountSlot {
+                session.updateProfile(slot: slot, profile: resolved)
+            }
 
             // Sequential rather than concurrent: each failure needs to be told
             // apart, and one of them blanking another's result is exactly the
             // confusing outcome this is meant to avoid.
             do {
-                let playlists = try await netease.userPlaylists(userID: resolved.userID)
+                let playlists = try await contentAPI.userPlaylists(userID: resolved.account.userID)
                 guard generation == homeGeneration else { return }
                 myPlaylists = playlists
             } catch is CancellationError {
@@ -417,7 +675,7 @@ final class OnlineMusicService {
                 AppLog.log("Online playlists failed: \(error.localizedDescription)")
             }
             do {
-                let daily = try await netease.dailyRecommendations()
+                let daily = try await contentAPI.dailyRecommendations()
                 guard generation == homeGeneration else { return }
                 dailyTracks = daily
             } catch is CancellationError {
@@ -431,7 +689,7 @@ final class OnlineMusicService {
                 AppLog.log("Online daily failed: \(error.localizedDescription)")
             }
             do {
-                let recent = try await netease.recentSongs()
+                let recent = try await contentAPI.recentSongs()
                 guard generation == homeGeneration else { return }
                 recentTracks = recent
             } catch is CancellationError {
@@ -458,6 +716,28 @@ final class OnlineMusicService {
             homeError = error.localizedDescription
             AppLog.log("Online home failed: \(error.localizedDescription)")
         }
+
+        // Deliberately last: the shelf must not wait on a second account's
+        // verification, and a lapsed membership only matters at the next song.
+        await verifyPlaybackAccount()
+    }
+
+    /// Drops everything that was computed under a previous identity layout.
+    ///
+    /// Called from `loadHome`, which is the one entry point every screen goes
+    /// through, so switching the content account cannot leave another account's
+    /// playlists behind — the caches are keyed by ids that are not unique across
+    /// accounts.
+    private func syncIdentityIfNeeded() {
+        guard observedIdentityEpoch != session.identityEpoch else { return }
+        observedIdentityEpoch = session.identityEpoch
+        hasLoadedHome = false
+        playlistTrackCache.removeAll()
+        unplayableTracks.removeAll()
+        // Search results and lyrics are not account-scoped, but the resolved
+        // entitlement is; a stale warning about the old account would be wrong.
+        entitlementWarning = nil
+        AppLog.log("Online identity changed; caches dropped")
     }
 
     func clearHome() {
@@ -492,8 +772,8 @@ final class OnlineMusicService {
         if let cached = playlistTrackCache[playlist.id] {
             return cached
         }
-        guard let netease else { throw OnlineMusicError.notConfigured }
-        let tracks = try await netease.playlistTracks(playlistID: playlist.id)
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        let tracks = try await contentAPI.playlistTracks(playlistID: playlist.id)
         playlistTrackCache[playlist.id] = tracks
         return tracks
     }
@@ -504,15 +784,15 @@ final class OnlineMusicService {
     /// counts shown on the cards — a stale "18 首" next to a playlist the user
     /// just edited reads as though the edit failed.
     func addToPlaylist(_ playlist: NeteasePlaylist, tracks: [OnlineTrack]) async throws {
-        guard let netease else { throw OnlineMusicError.notConfigured }
-        try await netease.addTracks(tracks.map(\.externalID), to: playlist.id)
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        try await contentAPI.addTracks(tracks.map(\.externalID), to: playlist.id)
         playlistTrackCache[playlist.id] = nil
         await loadHome(force: true)
     }
 
     func removeFromPlaylist(_ playlist: NeteasePlaylist, track: OnlineTrack) async throws {
-        guard let netease else { throw OnlineMusicError.notConfigured }
-        try await netease.removeTracks([track.externalID], from: playlist.id)
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        try await contentAPI.removeTracks([track.externalID], from: playlist.id)
         playlistTrackCache[playlist.id] = nil
         await loadHome(force: true)
     }
@@ -529,8 +809,8 @@ final class OnlineMusicService {
     /// the only one that works, and it is also what the official client calls,
     /// so the change shows up there immediately.
     func setLiked(_ liked: Bool, track: OnlineTrack) async throws {
-        guard let netease else { throw OnlineMusicError.notConfigured }
-        try await netease.setLiked(liked, externalID: track.externalID)
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        try await contentAPI.setLiked(liked, externalID: track.externalID)
         // The liked list is read through the ordinary playlist route, so the
         // rows cached for it are now out of date.
         if let likedPlaylist {
@@ -542,10 +822,10 @@ final class OnlineMusicService {
     /// Creates an empty playlist on the account and returns it.
     @discardableResult
     func createPlaylist(named rawName: String) async throws -> NeteasePlaylist {
-        guard let netease else { throw OnlineMusicError.notConfigured }
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw OnlineMusicError.emptyPlaylistName }
-        let id = try await netease.createPlaylist(name: String(name.prefix(40)))
+        let id = try await contentAPI.createPlaylist(name: String(name.prefix(40)))
         // The card grid is the only confirmation the user gets, so the shelf is
         // reloaded before the new playlist is reported back.
         await loadHome(force: true)
@@ -572,14 +852,14 @@ final class OnlineMusicService {
     /// no replacement is fetched — the refill animation was pure jank on this
     /// screen and bought nothing.
     func subscribeRecommendedPlaylist(_ playlist: NeteasePlaylist) async throws {
-        guard let netease else { throw OnlineMusicError.notConfigured }
-        try await netease.subscribePlaylist(id: playlist.id, subscribe: true)
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        try await contentAPI.subscribePlaylist(id: playlist.id, subscribe: true)
 
         // The subscribed playlist is listed by the server right after the
         // account's own playlists, so a plain reload puts it in the newest
         // position without any local sorting.
         if let userID = account?.userID {
-            myPlaylists = (try? await netease.userPlaylists(userID: userID)) ?? myPlaylists
+            myPlaylists = (try? await contentAPI.userPlaylists(userID: userID)) ?? myPlaylists
         }
     }
 
@@ -589,11 +869,106 @@ final class OnlineMusicService {
     /// (including 我的喜欢) cannot be un-collected, and the view only offers
     /// this entry when `isOwned` is false.
     func unsubscribePlaylist(_ playlist: NeteasePlaylist) async throws {
-        guard let netease else { throw OnlineMusicError.notConfigured }
-        try await netease.subscribePlaylist(id: playlist.id, subscribe: false)
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        try await contentAPI.subscribePlaylist(id: playlist.id, subscribe: false)
         if let userID = account?.userID {
-            myPlaylists = (try? await netease.userPlaylists(userID: userID)) ?? myPlaylists
+            myPlaylists = (try? await contentAPI.userPlaylists(userID: userID)) ?? myPlaylists
         }
+    }
+
+    // MARK: - 账号管理
+
+    /// Adds (or re-authenticates) an account from a login cookie.
+    ///
+    /// The profile is resolved *before* the record is stored, so a cookie that
+    /// does not work cannot enter the list as a nameless entry the user then has
+    /// to hunt down. Deduplication by provider uid happens in the session, which
+    /// is what makes re-logging into an existing account update it in place
+    /// instead of adding a second copy — and what preserves its role.
+    @discardableResult
+    func addAccount(cookie: String, role: OnlineAccountRole) async throws -> OnlineAccount {
+        guard let baseURL = configuredBaseURL else { throw OnlineMusicError.notConfigured }
+        let trimmed = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw OnlineMusicError.notLoggedIn }
+
+        // A record migrated from the single-account era starts with no uid, and
+        // deduplication is by uid. Filling it in first is what stops "log in
+        // again after upgrading" from producing two records for one account.
+        for placeholder in session.accounts where placeholder.userID == 0 {
+            let stored = session.cookie(for: placeholder.slot)
+            guard !stored.isEmpty, let provider = makeProvider(cookie: stored),
+                  let profile = try? await provider.accountProfile() else {
+                continue
+            }
+            session.updateProfile(slot: placeholder.slot, profile: profile)
+        }
+
+        let probe = NeteaseMusicProvider(baseURL: baseURL, cookie: trimmed)
+        guard let profile = try await probe.accountProfile() else {
+            throw OnlineMusicError.notLoggedIn
+        }
+        guard let record = session.register(cookie: trimmed, profile: profile, role: role) else {
+            throw OnlineMusicError.notLoggedIn
+        }
+        invalidateIdentityCaches()
+        AppLog.log(
+            "Online account ready as \(role.rawValue): \(record.displayName) "
+                + "(member=\(record.isMemberEntitled))"
+        )
+        // The sheet is about to close onto a screen that is already on screen,
+        // so its `.task` will not run again. Reloading here is what makes the
+        // shelf underneath belong to the account that was just added.
+        Task { @MainActor in await loadHome(force: true) }
+        return record
+    }
+
+    /// Adopts a cookie that arrived inside a settings file.
+    ///
+    /// Same path as a login, including the profile check: an exported file from
+    /// another device may carry a cookie that has since expired, and silently
+    /// restoring it would leave the user signed in to nothing.
+    func adoptImportedCookie(_ cookie: String) async {
+        do {
+            _ = try await addAccount(cookie: cookie, role: .content)
+            await loadHome(force: true)
+        } catch {
+            AppLog.log("Imported online cookie rejected: \(error.localizedDescription)")
+        }
+    }
+
+    func removeAccount(_ target: OnlineAccount) {
+        session.remove(target.slot)
+        invalidateIdentityCaches()
+        Task { @MainActor in await loadHome(force: true) }
+    }
+
+    /// Points one of the two roles at an account, or clears it with `nil`.
+    ///
+    /// Changing the layout invalidates the home rather than patching it: the
+    /// content account's shelves and the streaming account's entitlement are
+    /// both different now, and a partial refresh would show one account's
+    /// playlists next to another account's permission.
+    func setAccount(_ target: OnlineAccount?, for role: OnlineAccountRole) {
+        switch role {
+        case .content: session.setContentAccount(target?.slot)
+        case .playback: session.setPlaybackAccount(target?.slot)
+        }
+        invalidateIdentityCaches()
+        Task { @MainActor in await loadHome(force: true) }
+    }
+
+    func signOutAllAccounts() async {
+        await session.signOutAll()
+        invalidateIdentityCaches()
+        account = nil
+        homeError = nil
+    }
+
+    private func invalidateIdentityCaches() {
+        clear()
+        clearHome()
+        unplayableTracks.removeAll()
+        entitlementWarning = nil
     }
 
     // MARK: - 自检
@@ -615,21 +990,39 @@ final class OnlineMusicService {
         lines.append("音源：\(provider.displayName)")
         lines.append("地址：\(settings.onlineAPIBaseURL)")
         lines.append("账号：\(session.isLoggedIn ? "已登录" : "未登录")")
+        let contentAccount = session.contentAccount
+        let playbackAccount = session.playbackAccount
+        lines.append(
+            "内容账号：\(contentAccount?.displayName ?? "未登录")"
+                + (contentAccount.map { " · \($0.membershipSummary)" } ?? "")
+        )
+        if let playbackAccount, playbackAccount.slot != contentAccount?.slot {
+            lines.append(
+                "权益账号：\(playbackAccount.displayName) · \(playbackAccount.membershipSummary)"
+                    + (playbackAccount.isMemberEntitled ? " · 可用于取流" : " · 当前不可用于取流")
+            )
+        } else {
+            lines.append("权益账号：与内容账号相同（未启用权益共享）")
+        }
 
         // The signed routes are checked first: they are the ones that fail with
         // a bare code, and a code is only actionable when labelled.
-        if session.isLoggedIn, let netease {
+        if session.isLoggedIn, let contentAPI {
             do {
-                if let resolved = try await netease.account() {
-                    lines.append("账号信息：\(resolved.displayName)（uid \(resolved.userID)）")
+                if let resolved = try await contentAPI.accountProfile() {
+                    lines.append(
+                        "账号信息：\(resolved.account.displayName)（uid \(resolved.account.userID)）"
+                    )
                     do {
-                        let playlists = try await netease.userPlaylists(userID: resolved.userID)
+                        let playlists = try await contentAPI.userPlaylists(
+                            userID: resolved.account.userID
+                        )
                         lines.append("我的歌单：正常，\(playlists.count) 个")
                     } catch {
                         lines.append("我的歌单：失败 · \(error.localizedDescription)")
                     }
                     do {
-                        let daily = try await netease.dailyRecommendations()
+                        let daily = try await contentAPI.dailyRecommendations()
                         lines.append("每日推荐：正常，\(daily.count) 首")
                     } catch {
                         lines.append("每日推荐：失败 · \(error.localizedDescription)")
@@ -654,10 +1047,30 @@ final class OnlineMusicService {
             lines.append("示例：\(first.title) — \(first.displayArtist)")
 
             do {
-                let url = try await provider.streamURL(for: first)
-                lines.append("直链：\(url.scheme ?? "?")://\(url.host ?? "?")")
+                // Reported through the same walk playback uses, so the check
+                // answers the question that actually matters: "will this song
+                // play in full, and with whose account?"
+                if let playbackAPI {
+                    let attempt = try await playbackAPI.resolveStream(for: first)
+                    if let stream = attempt.resolution {
+                        lines.append(
+                            "取流：\(stream.quality)"
+                                + (stream.isPreview
+                                    ? " · 仅试听 \(stream.previewSeconds ?? 30) 秒"
+                                    : " · 完整")
+                        )
+                    } else if let restriction = attempt.restriction {
+                        lines.append(
+                            "取流：受限 · \(error(for: restriction).localizedDescription)"
+                        )
+                    } else {
+                        lines.append("取流：没有得到可用地址")
+                    }
+                } else {
+                    lines.append("取流：音源未配置")
+                }
             } catch {
-                lines.append("直链：失败 · \(error.localizedDescription)")
+                lines.append("取流：失败 · \(error.localizedDescription)")
             }
 
             do {

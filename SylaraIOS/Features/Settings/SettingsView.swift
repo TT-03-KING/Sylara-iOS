@@ -24,7 +24,6 @@ struct SettingsView: View {
     /// The picker has no notion of "how long is left", so it reads as "关闭" when
     /// no timer is armed and remembers the last choice otherwise.
     @State private var lastSleepTimerMinutes = 30
-    @State private var showsOnlineLogin = false
     @State private var isRunningSelfCheck = false
     @State private var selfCheckReport: String?
 
@@ -55,9 +54,6 @@ struct SettingsView: View {
             Color.clear
                 .frame(height: LayoutMetrics.miniPlayerTotalHeight)
                 .allowsHitTesting(false)
-        }
-        .sheet(isPresented: $showsOnlineLogin) {
-            OnlineLoginSheet()
         }
         // A different source, or turning the feature off, invalidates everything
         // fetched for the previous one — otherwise the shelf keeps showing
@@ -194,6 +190,27 @@ struct SettingsView: View {
             .pickerStyle(.inline)
             .pageRow()
 
+            // The bar is on screen constantly, so its finish is a taste rather
+            // than a detail: the two options look genuinely different over a
+            // bright cover. Hidden as a choice on systems that cannot draw
+            // Liquid Glass, but still shown so the stored preference is not a
+            // mystery when a backup moves to a newer phone.
+            SettingsRow(
+                title: "播放条质感",
+                detail: PlayerPanelMaterial.supportsLiquidGlass
+                    ? settings.miniPlayerMaterial.detail
+                    : "当前系统不支持液态玻璃，会保持磨砂"
+            ) {
+                Picker("播放条质感", selection: $settings.miniPlayerMaterial) {
+                    ForEach(PlayerPanelMaterial.allCases) { material in
+                        Text(material.title).tag(material)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .disabled(!PlayerPanelMaterial.supportsLiquidGlass)
+            }
+
             if settings.supportsLockScreenFullScreenEffect {
                 SettingsRow(
                     title: "锁屏全屏特效",
@@ -291,6 +308,27 @@ struct SettingsView: View {
 
     // MARK: - 在线音乐
 
+    /// One line that answers "which account, and whose membership".
+    ///
+    /// The row used to show the signed-in name only, which said nothing about
+    /// the case this app now supports: browsing as one account while streaming
+    /// with another. Saying both makes the state visible without opening the
+    /// account screen.
+    private var accountSummary: String {
+        guard let content = online.session.contentAccount else {
+            return "未登录，会员歌曲只能试听"
+        }
+        if let playback = online.session.playbackAccount,
+           playback.slot != content.slot,
+           playback.isMemberEntitled {
+            return "\(content.displayName) · 播放用 \(playback.displayName) 的会员"
+        }
+        if let label = content.vipLevel.label {
+            return "\(content.displayName) · \(label)"
+        }
+        return content.displayName
+    }
+
     /// Off by default, and the address stays editable.
     ///
     /// The endpoints behind an online source are not something this app
@@ -308,33 +346,15 @@ struct SettingsView: View {
                     .labelsHidden()
             }
 
-            SettingsRow(
-                title: "账号",
-                detail: online.session.isLoggedIn
-                    ? (online.account?.displayName ?? "已登录")
-                    : "未登录，部分歌曲无法播放"
-            ) {
-                HStack(spacing: Sp.s) {
-                    if online.session.isLoggedIn, online.account != nil {
-                        VipBadge(level: online.account?.vipLevel ?? .none)
-                    }
-                    Button(online.session.isLoggedIn ? "退出" : "登录") {
-                        if online.session.isLoggedIn {
-                            Task { @MainActor in
-                                await online.session.signOut()
-                                // Cached results belong to the account that
-                                // produced them; keeping them after a logout
-                                // would show rows the new session cannot play.
-                                online.clear()
-                                online.clearHome()
-                            }
-                        } else {
-                            showsOnlineLogin = true
-                        }
-                    }
-                    .buttonStyle(.borderless)
-                }
+            NavigationLink {
+                OnlineAccountsView()
+            } label: {
+                SettingsLinkRow(
+                    title: "账号与权益",
+                    summary: accountSummary
+                )
             }
+            .pageRow()
             .disabled(!settings.onlineSearchEnabled)
 
             SettingsRow(title: "音源地址") {

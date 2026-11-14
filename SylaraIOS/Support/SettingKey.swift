@@ -37,6 +37,8 @@ enum SettingKey: String {
     case playbackMode = "sylara.ios.playbackMode"
     case repeatMode = "sylara.ios.repeatMode"
     case playbackRate = "sylara.ios.playbackRate"
+    /// Finish of the floating mini player: frosted material or Liquid Glass.
+    case miniPlayerMaterial = "sylara.ios.miniPlayerMaterial"
     case lastSongID = "sylara.ios.lastSongID"
     case lastQueueIDs = "sylara.ios.lastQueueIDs"
     case lastSourceQueueIDs = "sylara.ios.lastSourceQueueIDs"
@@ -49,6 +51,9 @@ enum SettingKey: String {
     // Online source
     case onlineSearchEnabled = "sylara.ios.onlineSearchEnabled"
     case onlineAPIBaseURL = "sylara.ios.onlineAPIBaseURL"
+    /// Account metadata and the two role pointers. Non-secret by design: the
+    /// cookies live in the keychain, keyed by the slot ids stored here.
+    case onlineAccounts = "sylara.ios.online.session.v1"
 
     // Page background
     case pageBackgroundStyle = "sylara.ios.pageBackgroundStyle"

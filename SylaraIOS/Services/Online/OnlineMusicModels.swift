@@ -71,6 +71,14 @@ enum OnlineMusicError: LocalizedError {
     case malformedResponse
     /// The provider answered 301: the cookie is missing or expired.
     case notLoggedIn
+    /// The track needs an active membership and no signed-in account had one.
+    ///
+    /// Distinguished from `noStream` because the user can act on it: it points
+    /// at the account settings, not at the song.
+    case membershipRequired
+    /// A paid album (`fee = 4`). No membership tier covers it, so telling the
+    /// user to check their membership would send them the wrong way.
+    case purchaseRequired
     /// The provider answered -460: the signed request was rejected.
     ///
     /// This is the one failure that looks identical to every other from the
@@ -99,6 +107,10 @@ enum OnlineMusicError: LocalizedError {
             return "在线音源的返回内容无法解析，接口格式可能已经变了。"
         case .notLoggedIn:
             return "登录状态已失效，请到「设置 › 在线音乐」重新登录。"
+        case .membershipRequired:
+            return "这首歌需要会员才能播放。如果已经指定了会员账号，可能是它的登录状态已失效。"
+        case .purchaseRequired:
+            return "这首歌属于付费数字专辑，需要单独购买后才能播放，会员也不包含。"
         case .encryptionRejected:
             return "音源拒绝了这次请求，可能需要重新登录，或这个地区用不了。"
         case .providerRejected:
@@ -110,7 +122,10 @@ enum OnlineMusicError: LocalizedError {
 }
 
 /// Paid membership tier on the provider.
-enum NeteaseVipLevel: String, Sendable {
+///
+/// `Codable` because an account record persists it alongside the membership
+/// expiry — a stored tier with no date could only ever be stale.
+enum NeteaseVipLevel: String, Sendable, Codable {
     case none
     case vip
     case svip
@@ -122,6 +137,10 @@ enum NeteaseVipLevel: String, Sendable {
         case .svip: return "SVIP"
         }
     }
+
+    /// Whether the tier is a paid one at all. Expiry is checked separately —
+    /// this only answers "is this a membership tier", not "is it still valid".
+    var isPaid: Bool { self != .none }
 }
 
 /// The signed-in account, as the provider describes it.
