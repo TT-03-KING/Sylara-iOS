@@ -170,9 +170,9 @@ final class AppSettings {
         appearance = AppAppearance(rawValue: defaults.string(forKey: SettingKey.appearance.rawValue) ?? "") ?? .system
         launchAnimationDuration = defaults.object(forKey: SettingKey.launchAnimationDuration.rawValue) as? Double ?? 0.7
         showLaunchProgress = defaults.object(forKey: SettingKey.showLaunchProgress.rawValue) as? Bool ?? false
-        defaultPlaybackMode = PlaybackMode(
-            rawValue: defaults.string(forKey: SettingKey.playbackMode.rawValue) ?? ""
-        ) ?? .stableRandom
+        defaultPlaybackMode = PlaybackMode.stored(
+            defaults.string(forKey: SettingKey.playbackMode.rawValue)
+        )
         miniPlayerMaterial = PlayerPanelMaterial(
             rawValue: defaults.string(forKey: SettingKey.miniPlayerMaterial.rawValue) ?? ""
         ) ?? .frosted
@@ -244,7 +244,9 @@ final class AppSettings {
         appearance = AppAppearance(rawValue: snapshot.appearance) ?? appearance
         launchAnimationDuration = min(4, max(0.5, snapshot.launchAnimationDuration))
         showLaunchProgress = snapshot.showLaunchProgress
-        defaultPlaybackMode = PlaybackMode(rawValue: snapshot.defaultPlaybackMode) ?? defaultPlaybackMode
+        // `stored` rather than `init(rawValue:)`: an exported file from an older
+        // build may say "trueRandom", a mode that no longer exists.
+        defaultPlaybackMode = PlaybackMode.stored(snapshot.defaultPlaybackMode)
         miniPlayerMaterial = snapshot.miniPlayerMaterial
             .flatMap(PlayerPanelMaterial.init(rawValue:)) ?? miniPlayerMaterial
         lyricsFontSize = min(48, max(18, snapshot.lyricsFontSize))
@@ -294,7 +296,7 @@ final class AppSettings {
         appearance: AppAppearance.system.rawValue,
         launchAnimationDuration: 0.7,
         showLaunchProgress: false,
-        defaultPlaybackMode: PlaybackMode.stableRandom.rawValue,
+        defaultPlaybackMode: PlaybackMode.random.rawValue,
         miniPlayerMaterial: PlayerPanelMaterial.frosted.rawValue,
         lyricsFontSize: 22,
         lyricsFontWeight: 800,

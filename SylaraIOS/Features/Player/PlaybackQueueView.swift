@@ -119,8 +119,7 @@ struct PlaybackQueueContent: View {
     private var playbackModeTitle: String {
         switch player.playbackMode {
         case .sequential: return "按顺序"
-        case .trueRandom: return "随机"
-        case .stableRandom: return "固定随机"
+        case .random: return "随机"
         }
     }
 
@@ -181,15 +180,17 @@ struct PlaybackQueueContent: View {
                     compact: true
                 )
             } else if upcoming.isEmpty {
-                // Nothing follows at all, which in list repeat means the queue
-                // holds a single song — a longer queue wraps back to its own
-                // first song and is listed below.
+                // Nothing follows. That is the truth in two different
+                // situations, and saying which one it is saves the reader from
+                // wondering whether the list failed to load.
                 EmptyStateView(
-                    icon: "checkmark.circle",
-                    title: "已是最后一首",
-                    message: player.queue.count <= 1
-                        ? "队列里只有这一首。"
-                        : "队列中后面没有其他歌曲了。",
+                    icon: player.repeatMode == .one ? "repeat.1" : "checkmark.circle",
+                    title: player.repeatMode == .one ? "单曲循环中" : "已是最后一首",
+                    message: player.repeatMode == .one
+                        ? "这首会一直重复，不会自动切下一首。"
+                        : (player.queue.count <= 1
+                            ? "队列里只有这一首。"
+                            : "队列中后面没有其他歌曲了。"),
                     compact: true
                 )
             } else {

@@ -207,7 +207,7 @@ struct PlaylistDetailView: View {
     private var playGlyph: String {
         switch player.playbackMode {
         case .sequential: return "play.fill"
-        case .trueRandom, .stableRandom: return "shuffle"
+        case .random: return "shuffle"
         }
     }
 
@@ -215,7 +215,7 @@ struct PlaylistDetailView: View {
     private var playButtonTitle: String {
         switch player.playbackMode {
         case .sequential: return "播放全部"
-        case .trueRandom, .stableRandom: return "随机播放全部"
+        case .random: return "随机播放全部"
         }
     }
 

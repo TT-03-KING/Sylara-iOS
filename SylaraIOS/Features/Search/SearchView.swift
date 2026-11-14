@@ -151,11 +151,23 @@ struct SearchView: View {
     }
 
     private var resultList: some View {
-        ScrollView {
+        // Resolved once for the whole page: the "already in library" set costs a
+        // full pass over the library to build, so rebuilding it per row made a
+        // long result page hitch while scrolling.
+        let addedIDs = addedExternalIDs
+        let currentExternalID = player.currentSong?.source == .online
+            ? player.currentSong?.externalID
+            : nil
+
+        return ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(online.tracks) { track in
-                    row(track)
-                        .onAppear { online.loadMoreIfNeeded(current: track) }
+                    row(
+                        track,
+                        isAdded: addedIDs.contains(track.externalID),
+                        isCurrent: currentExternalID == track.externalID
+                    )
+                    .onAppear { online.loadMoreIfNeeded(current: track) }
                     Divider()
                         .padding(.leading, LayoutMetrics.songRowSeparatorInset)
                 }
@@ -201,12 +213,11 @@ struct SearchView: View {
         }
     }
 
-    private func row(_ track: OnlineTrack) -> some View {
+    private func row(_ track: OnlineTrack, isAdded: Bool, isCurrent: Bool) -> some View {
         OnlineTrackRow(
             track: track,
-            isAdded: addedExternalIDs.contains(track.externalID),
-            isCurrent: player.currentSong?.source == .online
-                && player.currentSong?.externalID == track.externalID
+            isAdded: isAdded,
+            isCurrent: isCurrent
         )
         .contentShape(Rectangle())
         .onTapGesture { play(track) }

@@ -44,14 +44,21 @@ struct OnlineRecentView: View {
     }
 
     private var list: some View {
-        ScrollView {
+        // Resolved once for the whole list: rebuilding the "already in library"
+        // set per row costs one full pass over the library each time, which is
+        // invisible on a short list and a hitch on a long one.
+        let addedIDs = addedExternalIDs
+        let currentExternalID = player.currentSong?.source == .online
+            ? player.currentSong?.externalID
+            : nil
+
+        return ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(tracks) { track in
                     OnlineTrackRow(
                         track: track,
-                        isAdded: addedExternalIDs.contains(track.externalID),
-                        isCurrent: player.currentSong?.source == .online
-                            && player.currentSong?.externalID == track.externalID
+                        isAdded: addedIDs.contains(track.externalID),
+                        isCurrent: currentExternalID == track.externalID
                     )
                     .contentShape(Rectangle())
                     .onTapGesture { play(track) }

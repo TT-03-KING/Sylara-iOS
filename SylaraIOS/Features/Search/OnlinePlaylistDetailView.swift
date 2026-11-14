@@ -92,11 +92,30 @@ struct OnlinePlaylistDetailView: View {
     }
 
     private var list: some View {
-        ScrollView {
+        // Everything a row needs is resolved **once per body**, not once per row.
+        //
+        // `addedExternalIDs` rebuilds a set over the entire library, and
+        // `isCurrent` reads an observed player property. Doing that inside the
+        // row closure meant a 300-track playlist against a 1000-song library
+        // built 300 sets (300k comparisons, 300 allocations) and registered 300
+        // observations per layout pass — which is why the long playlist hitched
+        // during the bottom overscroll while the short 我喜欢的音乐 list, same
+        // view, did not.
+        let tracks = displayedTracks
+        let addedIDs = addedExternalIDs
+        let currentExternalID = player.currentSong?.source == .online
+            ? player.currentSong?.externalID
+            : nil
+
+        return ScrollView {
             LazyVStack(spacing: 0) {
                 header
-                ForEach(displayedTracks) { track in
-                    row(track)
+                ForEach(tracks) { track in
+                    row(
+                        track,
+                        isAdded: addedIDs.contains(track.externalID),
+                        isCurrent: currentExternalID == track.externalID
+                    )
                     Divider()
                         .padding(.leading, LayoutMetrics.songRowSeparatorInset)
                 }
@@ -123,12 +142,11 @@ struct OnlinePlaylistDetailView: View {
         .padding(.vertical, Sp.l)
     }
 
-    private func row(_ track: OnlineTrack) -> some View {
+    private func row(_ track: OnlineTrack, isAdded: Bool, isCurrent: Bool) -> some View {
         OnlineTrackRow(
             track: track,
-            isAdded: addedExternalIDs.contains(track.externalID),
-            isCurrent: player.currentSong?.source == .online
-                && player.currentSong?.externalID == track.externalID
+            isAdded: isAdded,
+            isCurrent: isCurrent
         )
         .contentShape(Rectangle())
         .onTapGesture { play(track) }

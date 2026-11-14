@@ -61,11 +61,9 @@ final class AudioPlayerService {
     /// queue panel cannot show it, and where, at the last song, the panel would
     /// claim "已是最后一首" while the next song is the first one.
     ///
-    /// True random has no fixed order — the next song is redrawn every time — so
-    /// it lists the queue as it stands and never wraps; the wrapped part would be
-    /// a guess dressed up as a queue. 固定随机 *does* have a real order: the
-    /// array was shuffled once and is then walked in sequence, so its remainder
-    /// is exactly what will play next.
+    /// The order is the queue's own, in every mode: 随机 shuffles once when the
+    /// queue is built and then walks that order, so both modes have a real
+    /// answer to "what plays next" and the cycle can be shown truthfully.
     var upcomingEntries: [QueueEntry] {
         guard let currentIndex, queue.indices.contains(currentIndex) else {
             return queue.enumerated().map { QueueEntry(index: $0.offset, song: $0.element) }
@@ -77,7 +75,7 @@ final class AudioPlayerService {
         let upcoming = ((currentIndex + 1)..<queue.count).map {
             QueueEntry(index: $0, song: queue[$0])
         }
-        guard repeatMode == .all, playbackMode != .trueRandom else { return upcoming }
+        guard repeatMode == .all else { return upcoming }
         let played = (0..<currentIndex).map { QueueEntry(index: $0, song: queue[$0]) }
         return upcoming + played
     }
@@ -252,9 +250,9 @@ final class AudioPlayerService {
         self.library = library
         self.lyricsService = lyricsService
         self.onlineService = onlineService
-        playbackMode = PlaybackMode(
-            rawValue: UserDefaults.standard.string(forKey: SettingKey.playbackMode.rawValue) ?? ""
-        ) ?? .stableRandom
+        playbackMode = PlaybackMode.stored(
+            UserDefaults.standard.string(forKey: SettingKey.playbackMode.rawValue)
+        )
         repeatMode = RepeatMode(
             rawValue: UserDefaults.standard.string(forKey: SettingKey.repeatMode.rawValue) ?? ""
         ) ?? .off
@@ -316,9 +314,10 @@ final class AudioPlayerService {
         case .sequential:
             // An ordered mode starts where the list does.
             return songs.first
-        case .trueRandom, .stableRandom:
-            // Both shuffled modes still place the given song first and shuffle the
-            // remainder, so the opening track has to be chosen here.
+        case .random:
+            // The queue keeps the given song first and shuffles the remainder,
+            // so the opening track has to be chosen here — otherwise "播放全部"
+            // in random mode always opened on track one.
             return songs.randomElement()
         }
     }
@@ -2012,21 +2011,21 @@ final class AudioPlayerService {
         return index
     }
 
+    /// The next index, in every mode that is left.
+    ///
+    /// Random is "shuffled once, then walked in order" — the shuffle lives in
+    /// `orderedQueue`, not here. That is why this is a single rule now: the old
+    /// 真随机 branch that redrew a random index on every call is gone, and with
+    /// it the only place a mode could disagree with the queue the panel shows.
     private func computeNextIndex() -> Int? {
         guard !queue.isEmpty, let currentIndex else { return nil }
         if queue.count == 1 {
             return repeatMode == .off ? nil : 0
         }
-
-        switch playbackMode {
-        case .trueRandom:
-            return randomIndex(excluding: currentIndex)
-        case .stableRandom, .sequential:
-            if currentIndex + 1 < queue.count {
-                return currentIndex + 1
-            }
-            return repeatMode == .off ? nil : 0
+        if currentIndex + 1 < queue.count {
+            return currentIndex + 1
         }
+        return repeatMode == .off ? nil : 0
     }
 
     private func computePreviousIndex() -> Int? {
@@ -2034,25 +2033,10 @@ final class AudioPlayerService {
         if queue.count == 1 {
             return repeatMode == .off ? nil : 0
         }
-
-        switch playbackMode {
-        case .trueRandom:
-            return randomIndex(excluding: currentIndex)
-        case .stableRandom, .sequential:
-            if currentIndex > 0 {
-                return currentIndex - 1
-            }
-            return repeatMode == .off ? nil : queue.count - 1
+        if currentIndex > 0 {
+            return currentIndex - 1
         }
-    }
-
-    private func randomIndex(excluding index: Int) -> Int {
-        guard queue.count > 1 else { return 0 }
-        var candidate = index
-        while candidate == index {
-            candidate = Int.random(in: queue.indices)
-        }
-        return candidate
+        return repeatMode == .off ? nil : queue.count - 1
     }
 
     private func orderedQueue(from songs: [Song], keepingFirst song: Song) -> [Song] {

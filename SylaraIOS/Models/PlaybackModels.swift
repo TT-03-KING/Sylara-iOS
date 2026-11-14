@@ -2,8 +2,14 @@ import Foundation
 
 enum PlaybackMode: String, Codable, CaseIterable, Identifiable {
     case sequential
-    case trueRandom
-    case stableRandom
+    /// The one random mode: the queue is shuffled once and then walked in that
+    /// order, so "what plays next" has a stable, showable answer.
+    ///
+    /// The raw value stays `stableRandom` on purpose — that is what every
+    /// install has on disk, and renaming it would silently reset the preference
+    /// of anyone who had picked 固定随机. The retired 真随机 ("trueRandom") has no
+    /// case any more; `stored(_:)` maps it onto this one.
+    case random = "stableRandom"
 
     var id: String { rawValue }
 
@@ -11,24 +17,8 @@ enum PlaybackMode: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .sequential:
             return "顺序播放"
-        case .trueRandom:
-            return "真随机"
-        case .stableRandom:
-            return "固定随机"
-        }
-    }
-
-    /// One line explaining what the mode actually does. "随机" and "固定随机"
-    /// were indistinguishable in the settings list, which is why they needed a
-    /// description rather than a shorter name.
-    var detail: String {
-        switch self {
-        case .sequential:
-            return "按队列顺序一首一首播放"
-        case .trueRandom:
-            return "每次切歌都重新随机整个队列"
-        case .stableRandom:
-            return "随机一次后队列固定，切歌不再改变顺序"
+        case .random:
+            return "随机播放"
         }
     }
 
@@ -36,11 +26,21 @@ enum PlaybackMode: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .sequential:
             return "arrow.right"
-        case .trueRandom:
+        case .random:
             return "shuffle"
-        case .stableRandom:
-            return "shuffle.circle"
         }
+    }
+
+    /// Resolves a value read from storage or from an exported settings file.
+    ///
+    /// Two older values exist in the wild: `"stableRandom"` (still this case's
+    /// raw value) and `"trueRandom"`, a mode that no longer exists. Mapping the
+    /// latter instead of dropping it keeps an upgrading user in a random mode
+    /// rather than quietly switching them to sequential.
+    static func stored(_ raw: String?) -> PlaybackMode {
+        guard let raw, !raw.isEmpty else { return .random }
+        if raw == "trueRandom" { return .random }
+        return PlaybackMode(rawValue: raw) ?? .random
     }
 }
 
