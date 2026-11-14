@@ -206,6 +206,13 @@ final class AppSettings {
         pageBackgroundBlur = defaults.object(forKey: SettingKey.pageBackgroundBlur.rawValue) as? Double ?? 12
     }
 
+    /// What a settings export carries.
+    ///
+    /// Deliberately **without** the page background: a wallpaper is a personal
+    /// picture of this device, it is the largest thing in the file, and the name
+    /// it is stored under means nothing on another phone. Leaving the five
+    /// fields out means an import keeps whatever background the receiving
+    /// device already had (`apply` treats a missing value as "leave it").
     func snapshot() -> AppSettingsSnapshot {
         AppSettingsSnapshot(
             appearance: appearance.rawValue,
@@ -232,11 +239,11 @@ final class AppSettings {
             lockScreenFullScreenEffect: lockScreenFullScreenEffect,
             onlineSearchEnabled: onlineSearchEnabled,
             onlineAPIBaseURL: onlineAPIBaseURL,
-            pageBackgroundStyle: pageBackgroundStyle.rawValue,
-            pageBackgroundImageName: pageBackgroundImageName,
-            pageBackgroundDim: pageBackgroundDim,
-            pageBackgroundLift: pageBackgroundLift,
-            pageBackgroundBlur: pageBackgroundBlur
+            pageBackgroundStyle: nil,
+            pageBackgroundImageName: nil,
+            pageBackgroundDim: nil,
+            pageBackgroundLift: nil,
+            pageBackgroundBlur: nil
         )
     }
 

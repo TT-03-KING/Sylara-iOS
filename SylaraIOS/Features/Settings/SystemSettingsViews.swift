@@ -83,11 +83,14 @@ struct DataBackupView: View {
                 } header: {
                     Text("设置备份")
                 } footer: {
+                    // Says exactly what travels: all accounts (not just the one
+                    // whose shelves are on screen), and no wallpaper — a picture
+                    // of this device is not a setting another device wants.
                     Text(
-                        online.session.isLoggedIn
-                            ? "包含外观、播放、歌词、在线音源和网易云登录状态。"
-                                + "登录状态等同于账号凭证，请不要把这份文件发给别人。"
-                            : "包含外观、播放、歌词和在线音源设置。"
+                        online.session.accounts.isEmpty
+                            ? "包含外观、播放、歌词和在线音源设置，不包含页面背景图片。"
+                            : "包含外观、播放、歌词、在线音源设置，以及全部 \(online.session.accounts.count) 个已登录账号（含会员账号）。"
+                                + "不包含页面背景图片。账号凭证等同于登录状态，请不要把这份文件发给别人。"
                     )
                     .font(Ty.caption)
                 }
@@ -238,12 +241,11 @@ struct DataBackupView: View {
             transferDocument = TransferDocument(
                 data: try library.exportSettings(
                     settings,
-                    // Only the content account travels: it is the one the other
-                    // device would use to see the same shelves. Exporting the
-                    // entitlement account as well would put a second bearer
-                    // credential in a file whose whole point is being shareable,
-                    // and the receiving device can log it in separately.
-                    onlineCookie: online.session.contentCookie
+                    // Every account travels: the backup is meant to restore the
+                    // whole setup, and "browse with this one, stream with that
+                    // one" is part of it. The screen above says the file will
+                    // carry the logins.
+                    accounts: online.session.portableAccounts()
                 )
             )
             exportFilename = "Sylara-Settings"
@@ -311,12 +313,13 @@ struct DataBackupView: View {
         }
 
         do {
-            library.importSettings(from: try Data(contentsOf: url), settings: settings) { cookie in
-                // Asynchronous now: the cookie has to be resolved to a profile
-                // before it can become an account, and an exported file from
-                // another device may carry one that has already expired.
+            library.importSettings(from: try Data(contentsOf: url), settings: settings) { accounts in
+                // Asynchronous: each cookie has to be resolved to a profile
+                // before it can become an account, and a file from another
+                // device may carry one that has already expired — a dead
+                // account is skipped instead of failing the whole import.
                 Task { @MainActor in
-                    await online.adoptImportedCookie(cookie)
+                    await online.adoptImportedAccounts(accounts)
                 }
             }
             player.playbackMode = settings.defaultPlaybackMode

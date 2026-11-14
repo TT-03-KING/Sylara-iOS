@@ -922,18 +922,37 @@ final class OnlineMusicService {
         return record
     }
 
-    /// Adopts a cookie that arrived inside a settings file.
+    /// Adopts the accounts carried by a settings file.
     ///
-    /// Same path as a login, including the profile check: an exported file from
-    /// another device may carry a cookie that has since expired, and silently
-    /// restoring it would leave the user signed in to nothing.
-    func adoptImportedCookie(_ cookie: String) async {
-        do {
-            _ = try await addAccount(cookie: cookie, role: .content)
-            await loadHome(force: true)
-        } catch {
-            AppLog.log("Imported online cookie rejected: \(error.localizedDescription)")
+    /// Best effort per account: a file exported months ago can hold a cookie
+    /// that has since expired, and one dead account must not stop the rest from
+    /// being restored. The roles recorded in the file are applied *after* the
+    /// registrations, because registering only claims a role that is currently
+    /// free — restoring "content = A, playback = B" in file order would
+    /// otherwise depend on which account happened to be first.
+    @discardableResult
+    func adoptImportedAccounts(_ portable: [PortableOnlineAccount]) async -> Int {
+        guard !portable.isEmpty else { return 0 }
+        var restored: [(account: OnlineAccount, item: PortableOnlineAccount)] = []
+        for item in portable {
+            let role: OnlineAccountRole = item.isContent ? .content : (item.isPlayback ? .playback : .content)
+            do {
+                let record = try await addAccount(cookie: item.cookie, role: role)
+                restored.append((record, item))
+            } catch {
+                AppLog.log("Imported online account rejected: \(error.localizedDescription)")
+            }
         }
+        guard !restored.isEmpty else { return 0 }
+        if let content = restored.first(where: { $0.item.isContent }) {
+            session.setContentAccount(content.account.slot)
+        }
+        if let playback = restored.first(where: { $0.item.isPlayback }) {
+            session.setPlaybackAccount(playback.account.slot)
+        }
+        invalidateIdentityCaches()
+        await loadHome(force: true)
+        return restored.count
     }
 
     func removeAccount(_ target: OnlineAccount) {

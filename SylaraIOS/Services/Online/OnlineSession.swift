@@ -102,6 +102,28 @@ final class OnlineSession {
             .max { $0.rank < $1.rank } ?? .none
     }
 
+    /// Every signed-in account, cookies included, for a settings export.
+    ///
+    /// All of them rather than just the content account: the point of a backup
+    /// is to get the *setup* back — "listen with this one, stream with that
+    /// one" is part of the setup, and restoring only half of it would leave the
+    /// user wondering why every member-only song previews again.
+    func portableAccounts() -> [PortableOnlineAccount] {
+        accounts.compactMap { account in
+            let value = cookie(for: account.slot)
+            guard !value.isEmpty else { return nil }
+            return PortableOnlineAccount(
+                cookie: value,
+                nickname: account.nickname,
+                userID: account.userID,
+                vipLevel: account.vipLevel.rawValue,
+                vipExpireTime: account.vipExpiresAt,
+                isContent: account.slot == contentAccountSlot,
+                isPlayback: account.slot == playbackAccountSlot
+            )
+        }
+    }
+
     func account(slot: UUID) -> OnlineAccount? {
         accounts.first { $0.slot == slot }
     }

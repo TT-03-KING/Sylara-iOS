@@ -1646,13 +1646,22 @@ final class LibraryStore {
         return importedPlaylistCount
     }
 
-    /// `onlineCookie` is passed in rather than read here: the store has no
-    /// business knowing about the online session, and the export screen is
-    /// where the user is told the file will carry their login.
-    func exportSettings(_ settings: AppSettings, onlineCookie: String? = nil) throws -> Data {
+    /// `accounts` are passed in rather than read here: the store has no business
+    /// knowing about the online session, and the export screen is where the user
+    /// is told the file will carry their logins.
+    func exportSettings(
+        _ settings: AppSettings,
+        accounts: [PortableOnlineAccount] = []
+    ) throws -> Data {
         var snapshot = settings.snapshot()
-        let trimmed = onlineCookie?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        snapshot.onlineSessionCookie = trimmed.isEmpty ? nil : trimmed
+        let usable = accounts.filter { !$0.cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        snapshot.onlineAccounts = usable.isEmpty ? nil : usable
+        // The old single-cookie field is filled with the content account as well,
+        // so a file exported here still signs an older build in. Both fields are
+        // read on import, and the newer one wins when both are present.
+        let content = usable.first { $0.isContent } ?? usable.first
+        let legacy = content?.cookie.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        snapshot.onlineSessionCookie = legacy.isEmpty ? nil : legacy
         let envelope = SettingsTransferEnvelope(
             formatVersion: 1,
             exportedAt: Date(),
@@ -1664,22 +1673,51 @@ final class LibraryStore {
     func importSettings(
         from data: Data,
         settings: AppSettings,
-        onOnlineCookie: ((String) -> Void)? = nil
+        onOnlineAccounts: (([PortableOnlineAccount]) -> Void)? = nil
     ) {
         do {
             let envelope = try TransferService.decode(SettingsTransferEnvelope.self, from: data)
             settings.apply(envelope.settings)
+            let accounts = Self.importedAccounts(from: envelope.settings)
             // Restoring a session is worth its own confirmation: whether the
             // file carried one changes what the user just got back.
-            if let cookie = envelope.settings.onlineSessionCookie, !cookie.isEmpty {
-                onOnlineCookie?(cookie)
-                notify("设置与账号已导入")
-            } else {
+            if accounts.isEmpty {
                 notify("设置已导入")
+            } else {
+                onOnlineAccounts?(accounts)
+                notify("设置与账号已导入")
             }
         } catch {
             present(error, title: "导入设置失败")
         }
+    }
+
+    /// Accounts carried by a file, whichever shape wrote them.
+    ///
+    /// `onlineAccounts` is the current shape; `onlineSessionCookie` is the single
+    /// account older files carry. They are never merged — an export writes both,
+    /// and merging would restore the same account twice.
+    private static func importedAccounts(
+        from snapshot: AppSettingsSnapshot
+    ) -> [PortableOnlineAccount] {
+        if let list = snapshot.onlineAccounts, !list.isEmpty {
+            return list.filter { !$0.cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
+        if let cookie = snapshot.onlineSessionCookie,
+           !cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return [
+                PortableOnlineAccount(
+                    cookie: cookie,
+                    nickname: "",
+                    userID: 0,
+                    vipLevel: NeteaseVipLevel.none.rawValue,
+                    vipExpireTime: nil,
+                    isContent: true,
+                    isPlayback: true
+                )
+            ]
+        }
+        return []
     }
 
     /// Shows a toast. The single entry point for every transient confirmation,

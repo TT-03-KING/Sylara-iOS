@@ -43,6 +43,27 @@ struct LibraryTransferEnvelope: Codable {
     var playlists: [PortablePlaylist]?
 }
 
+/// One signed-in account as it travels inside a settings file.
+///
+/// The cookie is a bearer credential, exactly like the single one this file used
+/// to carry: whoever holds the file can act as the account until it expires.
+/// The profile travels alongside it so an import can rebuild the list — and the
+/// two roles — without needing the network to answer "who is this?" first.
+struct PortableOnlineAccount: Codable, Equatable {
+    var cookie: String
+    var nickname: String
+    var userID: Int64
+    /// `none` / `vip` / `svip`, kept as text so an unknown future tier decodes
+    /// into "unrecognised" rather than failing the whole file.
+    var vipLevel: String
+    var vipExpireTime: Date?
+    /// Which role the account held on the exporting device. Import restores
+    /// them, because "browse with this one, stream with that one" is part of
+    /// what the user configured.
+    var isContent: Bool
+    var isPlayback: Bool
+}
+
 struct AppSettingsSnapshot: Codable, Equatable {
     var appearance: String
     var launchAnimationDuration: Double
@@ -79,6 +100,10 @@ struct AppSettingsSnapshot: Codable, Equatable {
     /// user explicitly asked for account information to be included, and the
     /// export screen warns about it.
     var onlineSessionCookie: String?
+    /// Every account the file carries. Absent in files written before the app
+    /// supported more than one, which is why `onlineSessionCookie` is still
+    /// decoded: it is the same field under its old shape.
+    var onlineAccounts: [PortableOnlineAccount]?
     var pageBackgroundStyle: String?
     var pageBackgroundImageName: String?
     var pageBackgroundDim: Double?
@@ -111,6 +136,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         onlineSearchEnabled: Bool? = nil,
         onlineAPIBaseURL: String? = nil,
         onlineSessionCookie: String? = nil,
+        onlineAccounts: [PortableOnlineAccount]? = nil,
         pageBackgroundStyle: String? = nil,
         pageBackgroundImageName: String? = nil,
         pageBackgroundDim: Double? = nil,
@@ -142,6 +168,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         self.onlineSearchEnabled = onlineSearchEnabled
         self.onlineAPIBaseURL = onlineAPIBaseURL
         self.onlineSessionCookie = onlineSessionCookie
+        self.onlineAccounts = onlineAccounts
         self.pageBackgroundStyle = pageBackgroundStyle
         self.pageBackgroundImageName = pageBackgroundImageName
         self.pageBackgroundDim = pageBackgroundDim
@@ -178,6 +205,12 @@ struct AppSettingsSnapshot: Codable, Equatable {
             String.self,
             forKey: .onlineSessionCookie
         )
+        // Lenient on purpose: a file whose account list is malformed should
+        // still restore the *settings* it carries, rather than fail whole.
+        onlineAccounts = (try? container.decodeIfPresent(
+            [PortableOnlineAccount].self,
+            forKey: .onlineAccounts
+        )) ?? nil
         pageBackgroundStyle = try container.decodeIfPresent(
             String.self,
             forKey: .pageBackgroundStyle
