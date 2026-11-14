@@ -52,16 +52,36 @@ final class AudioPlayerService {
     /// listens to the index would bring the list back to the playing line.
     private(set) var positionRevision = 0
 
-    /// The songs still to come, in play order, with the current song excluded.
+    /// The songs still to come, in play order, with the current song excluded,
+    /// each carrying its index inside `queue`.
     ///
-    /// `queue` is rotated so the current song is first, so the upcoming part is
-    /// everything after `currentIndex` and nothing before it.
-    var upcomingQueue: [Song] {
-        guard let currentIndex, queue.indices.contains(currentIndex) else { return queue }
-        let start = queue.index(after: currentIndex)
-        guard start < queue.endIndex else { return [] }
-        return Array(queue[start...])
+    /// In list repeat the queue is a cycle, so the part that already played
+    /// comes round again. It is therefore appended *after* the upcoming part
+    /// instead of being left where it is — before the current song, where the
+    /// queue panel cannot show it, and where, at the last song, the panel would
+    /// claim "已是最后一首" while the next song is the first one.
+    ///
+    /// True random has no fixed order — the next song is redrawn every time — so
+    /// it lists the queue as it stands and never wraps; the wrapped part would be
+    /// a guess dressed up as a queue. 固定随机 *does* have a real order: the
+    /// array was shuffled once and is then walked in sequence, so its remainder
+    /// is exactly what will play next.
+    var upcomingEntries: [QueueEntry] {
+        guard let currentIndex, queue.indices.contains(currentIndex) else {
+            return queue.enumerated().map { QueueEntry(index: $0.offset, song: $0.element) }
+        }
+        // 单曲循环: the queue is not advancing at all, so there is genuinely
+        // nothing next. Listing the following tracks there read as "these will
+        // play soon", which is the opposite of what the mode does.
+        if repeatMode == .one { return [] }
+        let upcoming = ((currentIndex + 1)..<queue.count).map {
+            QueueEntry(index: $0, song: queue[$0])
+        }
+        guard repeatMode == .all, playbackMode != .trueRandom else { return upcoming }
+        let played = (0..<currentIndex).map { QueueEntry(index: $0, song: queue[$0]) }
+        return upcoming + played
     }
+
     var playbackMode: PlaybackMode {
         didSet {
             UserDefaults.standard.set(playbackMode.rawValue, forKey: SettingKey.playbackMode.rawValue)

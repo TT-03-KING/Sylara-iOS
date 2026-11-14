@@ -162,9 +162,10 @@ struct PlaybackQueueContent: View {
 
     @ViewBuilder
     private var queueSection: some View {
-        // Resolved once per redraw rather than once per access: `upcoming` builds
-        // a new array, and reading it in several places rebuilt it repeatedly.
-        let upcoming = player.upcomingQueue
+        // Resolved once per redraw rather than once per access: the list is
+        // built on demand, and reading it in several places rebuilt it
+        // repeatedly.
+        let upcoming = player.upcomingEntries
 
         VStack(alignment: .leading, spacing: Sp.s + 2) {
             Text("接下来")
@@ -180,30 +181,28 @@ struct PlaybackQueueContent: View {
                     compact: true
                 )
             } else if upcoming.isEmpty {
-                // The queue is rotated so the current song is first; reaching its
-                // end means there is genuinely nothing left to play, not that the
-                // list failed to load.
+                // Nothing follows at all, which in list repeat means the queue
+                // holds a single song — a longer queue wraps back to its own
+                // first song and is listed below.
                 EmptyStateView(
                     icon: "checkmark.circle",
                     title: "已是最后一首",
-                    message: "队列中后面没有其他歌曲了。",
+                    message: player.queue.count <= 1
+                        ? "队列里只有这一首。"
+                        : "队列中后面没有其他歌曲了。",
                     compact: true
                 )
             } else {
                 LazyVStack(spacing: Sp.xs + 2) {
-                    ForEach(Array(upcoming.enumerated()), id: \.element.id) { offset, song in
-                        // The index has to address `player.queue`, not the slice,
-                        // so `playQueueIndex` lands on the row the user tapped.
-                        queueRow(song, index: queueOffset + offset)
+                    ForEach(upcoming) { entry in
+                        // The index comes from the entry, not from its position:
+                        // in list repeat the list wraps, so position and queue
+                        // index part ways after the last song.
+                        queueRow(entry.song, index: entry.index)
                     }
                 }
             }
         }
-    }
-
-    /// Offset of the first upcoming song inside `player.queue`.
-    private var queueOffset: Int {
-        (player.currentIndex ?? 0) + 1
     }
 
     /// A row in "接下来".

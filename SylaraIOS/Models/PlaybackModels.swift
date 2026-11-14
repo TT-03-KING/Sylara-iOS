@@ -74,6 +74,20 @@ enum RepeatMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// One row of the "接下来" list: the song and where it sits in `queue`.
+///
+/// The index is carried rather than inferred from the row's position, because
+/// in list repeat the upcoming list is a cycle — the already-played part is
+/// appended after the upcoming part — so a row's position no longer equals its
+/// index in the queue. Tapping a row hands this index straight to
+/// `playQueueIndex`.
+struct QueueEntry: Identifiable {
+    let index: Int
+    let song: Song
+
+    var id: UUID { song.id }
+}
+
 struct ImportProgress: Equatable {
     var title: String
     var completed: Int
