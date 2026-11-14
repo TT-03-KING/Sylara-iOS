@@ -659,11 +659,28 @@ extension NeteaseMusicProvider {
     /// only signal. The collected playlist shows up on `user/playlist` right
     /// after the account's own playlists, which is the ordering the home
     /// relies on.
+    /**
+     * 收藏 / 取消收藏歌单。
+     *
+     * 两个方向是**两个不同的接口**，不是一个接口换参数：
+     *   收藏     /api/playlist/subscribe     body: { id, checkToken } + 头 X-antiCheatToken
+     *   取消收藏 /api/playlist/unsubscribe   body: { id }
+     *
+     * 以前统一打 `subscribe` 并带 `t: 2`，取消收藏必然被拒——这就是「音源拒绝了
+     * 这次请求」的来源。`checkToken` 是客户端固定令牌（开源实现同样内置它），
+     * 它要同时出现在 body 和 eapi 头里，缺一头服务器都不认。
+     */
     func subscribePlaylist(id: String, subscribe: Bool) async throws {
-        _ = try await eapiData(
-            "/api/playlist/subscribe",
-            body: ["id": id, "t": subscribe ? 1 : 2]
-        )
+        if subscribe {
+            let token = Self.antiCheatToken
+            _ = try await eapiData(
+                "/api/playlist/subscribe",
+                body: ["id": id, "checkToken": token],
+                extraHeaders: ["X-antiCheatToken": token]
+            )
+        } else {
+            _ = try await eapiData("/api/playlist/unsubscribe", body: ["id": id])
+        }
     }
 
     /// Adds tracks to one of the account's own playlists.
@@ -721,6 +738,12 @@ extension NeteaseMusicProvider {
         return value
     }
 
+    /// 客户端防作弊令牌，收藏歌单的写接口要求它同时出现在 body 和
+    /// `X-antiCheatToken` 头里。所有官方客户端携带的都是同一个固定值，这里与
+    /// 开源实现（NeteaseCloudMusicApi 的 APP_CONF.checkToken）保持一致。
+    private static let antiCheatToken =
+        "9ca17ae2e6ffcda170e2e6ee8af14fbabdb988f225b3868eb2c15a879b9a83d274a790ac8ff54a97b889d5d42af0feaec3b92af58cff99c470a7eafd88f75e839a9ea7c14e909da883e83fb692a3abdb6b92adee9e"
+
     private var csrfToken: String {
         guard let range = cookie.range(of: "__csrf=") else { return "" }
         return String(cookie[range.upperBound...].prefix { $0 != ";" })
@@ -737,7 +760,11 @@ extension NeteaseMusicProvider {
             : baseURL.absoluteString
     }
 
-    private func eapiData(_ uri: String, body: [String: Any]) async throws -> Data {
+    private func eapiData(
+        _ uri: String,
+        body: [String: Any],
+        extraHeaders: [String: String] = [:]
+    ) async throws -> Data {
         // The signature covers the `/api/...` path; the request itself goes to
         // `/eapi/...` on the host above.
         // The same header block goes into the signed payload and into the Cookie
@@ -792,6 +819,7 @@ extension NeteaseMusicProvider {
                 "Cookie": cookieHeader,
                 "User-Agent": "NeteaseMusic/8.10.90.2401291540 (iPhone; iOS 17.0; Scale/3.00)"
             ]
+            .merging(extraHeaders) { current, _ in current }
         )
         try checkCode(in: data, path: uri)
         return data
