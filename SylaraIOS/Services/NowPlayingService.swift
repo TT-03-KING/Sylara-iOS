@@ -210,42 +210,67 @@ final class NowPlayingService {
             image
         }
         // The lock screen full-screen effect is gated by its own setting.
-        if Self.fullScreenEffectEnabled {
-            if #available(iOS 26.0, *) {
-                let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
-                if !loggedAnimatedArtworkSupport {
-                    loggedAnimatedArtworkSupport = true
-                    AppLog.log("Animated artwork supported keys: \(supportedKeys)")
-                }
-                if supportedKeys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork),
-                   let squareArtwork = animatedArtwork(
-                    for: song,
-                    image: image,
-                    aspect: .square
-                   ) {
-                    info[MPNowPlayingInfoProperty1x1AnimatedArtwork] = squareArtwork
-                }
-                if supportedKeys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork),
-                   let tallArtwork = animatedArtwork(
-                    for: song,
-                    image: image,
-                    aspect: .tall
-                   ) {
-                    info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = tallArtwork
-                }
-            }
+        guard Self.fullScreenEffectEnabled, #available(iOS 26.0, *) else { return }
+        let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+        if !loggedAnimatedArtworkSupport {
+            loggedAnimatedArtworkSupport = true
+            AppLog.log("Animated artwork supported keys: \(supportedKeys)")
+        }
+        attachAnimatedArtwork(
+            songID: song.id,
+            artworkKey: song.artworkCacheKey,
+            image: image,
+            to: &info
+        )
+    }
+
+    /// 把动画封面（锁屏全屏特效的载体）挂到 payload 上。
+    ///
+    /// 只依赖 songID 和 artworkKey 两个值，刻意不接收 `Song` 模型：调用方之一
+    /// `rebuildWithArtworkIfCurrent` 在 `await` 之后运行，那时模型可能已被
+    /// SwiftData 判废，再读属性就是一次死对象 fault。
+    @available(iOS 26.0, *)
+    private func attachAnimatedArtwork(
+        songID: UUID,
+        artworkKey: String,
+        image: UIImage,
+        to info: inout [String: Any]
+    ) {
+        let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+        if supportedKeys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork),
+           let squareArtwork = animatedArtwork(
+            songID: songID,
+            artworkKey: artworkKey,
+            image: image,
+            aspect: .square
+           ) {
+            info[MPNowPlayingInfoProperty1x1AnimatedArtwork] = squareArtwork
+        }
+        if supportedKeys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork),
+           let tallArtwork = animatedArtwork(
+            songID: songID,
+            artworkKey: artworkKey,
+            image: image,
+            aspect: .tall
+           ) {
+            info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = tallArtwork
         }
     }
 
-    /// Adds the artwork to the payload that is already published, provided the
-    /// song has not changed while it was being decoded.
+    /// Attaches the decoded cover — static artwork *and* the animated artwork
+    /// that carries the lock-screen full-screen effect — to the payload that is
+    /// already published, provided the same song is still playing.
     ///
-    /// Takes the song's identity rather than the `@Model` itself: this runs after
-    /// an `await`, where the model may already have been invalidated. The animated
-    /// artwork is deliberately not attached here — it needs the model to key its
-    /// cache, and the next full rebuild after a pause or the next track adds it
-    /// without risking a fault on a dead object.
-    /// Attaches artwork to the payload that is already published.
+    /// Takes the song's identity (its UUID and artwork key) rather than the
+    /// `@Model` itself: this runs after an `await`, where the model may already
+    /// have been invalidated. The animated artwork used to be skipped here for
+    /// exactly that stated reason, but the effect then vanished on every new
+    /// song: the artwork key moves once the cover file lands, lyrics arrive a
+    /// second later, and both force a rebuild that walks this path. The lock
+    /// screen went full-screen, dropped to compact about two seconds in, and
+    /// only returned on the next lyric line's full rebuild. Attaching it costs
+    /// nothing — the entries are cached per key, so the second aspect reuses the
+    /// first render.
     ///
     /// Internal rather than private so a caller that decoded the cover itself —
     /// the player warms it while a media-library song is being exported — can put
@@ -263,6 +288,14 @@ final class NowPlayingService {
         }
         info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
             image
+        }
+        if Self.fullScreenEffectEnabled, #available(iOS 26.0, *) {
+            attachAnimatedArtwork(
+                songID: songID,
+                artworkKey: artworkKey,
+                image: image,
+                to: &info
+            )
         }
         infoCenter.nowPlayingInfo = info
         AppLog.log("Now playing artwork filled for \(artworkKey.prefix(12))")
@@ -326,11 +359,12 @@ final class NowPlayingService {
 
     @available(iOS 26.0, *)
     private func animatedArtwork(
-        for song: Song,
+        songID: UUID,
+        artworkKey: String,
         image: UIImage,
         aspect: AnimatedArtworkAspect
     ) -> Any? {
-        let cacheKey = "\(song.id.uuidString)-\(aspect.rawValue)-\(song.artworkCacheKey)-\(AnimatedArtworkAspect.rendererVersion)"
+        let cacheKey = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion)"
         if let cached = animatedArtworkCache[cacheKey] {
             return cached
         }
@@ -347,8 +381,6 @@ final class NowPlayingService {
                 completion(previewImage)
             },
             videoAssetFileURLRequestHandler: { [weak self] _, completion in
-                let songID = song.id
-                let artworkKey = song.artworkCacheKey
                 Task { @MainActor [weak self] in
                     // The lock screen wanted this song's video: that is the moment
                     // the (expensive) encoder is worth running at all.
@@ -369,8 +401,8 @@ final class NowPlayingService {
             }
         )
         animatedArtworkCache[cacheKey] = artwork
-        currentAnimatedArtworkSongID = song.id
-        trimAnimatedArtworkCache(keeping: song.id)
+        currentAnimatedArtworkSongID = songID
+        trimAnimatedArtworkCache(keeping: songID)
         // The warmup used to start here, i.e. for every song the player touched,
         // whether or not the lock screen was ever opened. It now starts the first
         // time the system actually asks for the video.
