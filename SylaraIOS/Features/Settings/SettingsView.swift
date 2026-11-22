@@ -158,63 +158,80 @@ struct SettingsView: View {
 
     // MARK: - 外观
 
+    /// 主题与外观拆成两张卡，每一行都走 `pageRow()`。
+    ///
+    /// 之前主题用内联 Picker、其余行漏了 `pageRow()`，于是同一张卡里冒出四条
+    /// 发丝线——卡片本来是一个整体，线一多就散了。
     private var appearanceSection: some View {
         @Bindable var settings = settings
 
-        return Section("外观") {
-            Picker("主题", selection: $settings.appearance) {
+        return Group {
+            Section("主题") {
                 ForEach(AppAppearance.allCases) { appearance in
-                    Label(appearance.title, systemImage: appearance.icon).tag(appearance)
-                }
-            }
-            .pickerStyle(.inline)
-            .pageRow()
-
-            // The bar is on screen constantly, so its finish is a taste rather
-            // than a detail. Deliberately no description line: any sentence long
-            // enough to explain "液态玻璃" squeezed the picker until the value
-            // wrapped onto a second line, which looked like a layout bug.
-            SettingsRow(title: "播放条质感") {
-                Picker("播放条质感", selection: $settings.miniPlayerMaterial) {
-                    ForEach(PlayerPanelMaterial.allCases) { material in
-                        Text(material.title).tag(material)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .disabled(!PlayerPanelMaterial.supportsLiquidGlass)
-            }
-
-            if settings.supportsLockScreenFullScreenEffect {
-                SettingsRow(
-                    title: "锁屏全屏特效",
-                    detail: "用当前封面作为锁屏全屏背景"
-                ) {
-                    Toggle("锁屏全屏特效", isOn: $settings.lockScreenFullScreenEffect)
-                        .labelsHidden()
-                        .onChange(of: settings.lockScreenFullScreenEffect) { _, _ in
-                            player.refreshNowPlaying()
+                    Button {
+                        settings.appearance = appearance
+                    } label: {
+                        HStack(spacing: Sp.s) {
+                            Label(appearance.title, systemImage: appearance.icon)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 0)
+                            if settings.appearance == appearance {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.tint)
+                            }
                         }
+                    }
+                    .pageRow()
                 }
             }
 
-            SettingsRow(
-                title: "收藏同步到在线喜欢",
-                detail: "在线歌曲收藏时写入网易云「我喜欢的音乐」"
-            ) {
-                Toggle("收藏同步到在线喜欢", isOn: $settings.syncFavoritesToOnlineLiked)
+            Section("外观") {
+                SettingsRow(title: "播放条质感") {
+                    Picker("播放条质感", selection: $settings.miniPlayerMaterial) {
+                        ForEach(PlayerPanelMaterial.allCases) { material in
+                            Text(material.title).tag(material)
+                        }
+                    }
                     .labelsHidden()
-            }
+                    .pickerStyle(.menu)
+                    .disabled(!PlayerPanelMaterial.supportsLiquidGlass)
+                }
+                .pageRow()
 
-            NavigationLink {
-                PageBackgroundSettingsView()
-            } label: {
-                SettingsLinkRow(
-                    title: "页面背景",
-                    summary: settings.pageBackgroundStyle.title
-                )
+                if settings.supportsLockScreenFullScreenEffect {
+                    SettingsRow(
+                        title: "锁屏全屏特效",
+                        detail: "用当前封面作为锁屏全屏背景"
+                    ) {
+                        Toggle("锁屏全屏特效", isOn: $settings.lockScreenFullScreenEffect)
+                            .labelsHidden()
+                            .onChange(of: settings.lockScreenFullScreenEffect) { _, _ in
+                                player.refreshNowPlaying()
+                            }
+                    }
+                    .pageRow()
+                }
+
+                SettingsRow(
+                    title: "收藏同步到在线喜欢",
+                    detail: "在线歌曲收藏时写入网易云「我喜欢的音乐」"
+                ) {
+                    Toggle("收藏同步到在线喜欢", isOn: $settings.syncFavoritesToOnlineLiked)
+                        .labelsHidden()
+                }
+                .pageRow()
+
+                NavigationLink {
+                    PageBackgroundSettingsView()
+                } label: {
+                    SettingsLinkRow(
+                        title: "页面背景",
+                        summary: settings.pageBackgroundStyle.title
+                    )
+                }
+                .pageRow()
             }
-            .pageRow()
         }
     }
 

@@ -20,23 +20,34 @@ import UIKit
 @MainActor
 @Observable
 final class LocalSyncService {
+        /// 附近发现的设备。名字来自 Bonjour 广播，就是对方的手机名。
+    struct Peer: Identifiable {
+        let id: String
+        let name: String
+        let endpoint: NWEndpoint
+    }
+
     enum Phase: Equatable {
         case idle
-        case searching
-        case syncing
-        case finished(Int)
+        case browsing
+        case exchanging(String)
+        case finished
         case failed(String)
     }
 
     private(set) var phase: Phase = .idle
+    private(set) var peers: [Peer] = []
 
     /// Bonjour 服务类型。Info.plist 的 `NSBonjourServices` 里必须声明同一个值，
     /// 否则浏览会被系统静默拒绝。
     static let serviceType = "_sylara-sync._tcp"
-    /// 单次同步的总时限。找不到对方、对方不响应都在这之内结束，不留悬着的状态。
-    private static let timeout: Duration = .seconds(25)
+    /// 单次交换的时限。找不到对方不算错误——搜索是一个可以一直开着的状态。
+    private static let exchangeTimeout: Duration = .seconds(25)
 
     private let queue = DispatchQueue(label: "sylara.local-sync")
+    /// 每次搜索的随机标记，拼在广播名后面。Bonjour 会把本机也列进浏览结果，
+    /// 用这个名字尾巴把自己的广播排掉，比比较设备名可靠（两台同名手机很常见）。
+    private let sessionTag = String(UUID().uuidString.prefix(6))
     private var listener: NWListener?
     private var browser: NWBrowser?
     private var connections: [NWConnection] = []
@@ -46,49 +57,54 @@ final class LocalSyncService {
     private var mergeHandler: ((Data) -> Void)?
     private var snapshot: Data?
 
-    var isRunning: Bool {
-        switch phase {
-        case .searching, .syncing: return true
-        default: return false
-        }
-    }
+    var isBrowsing: Bool { phase == .browsing }
 
-    /// 开始一次同步。`snapshot` 是本次要发出去的快照（歌单与喜爱），
-    /// `merge` 收到对方快照时调用，交回主线程执行。
-    func start(snapshot: Data, merge: @escaping (Data) -> Void) {
-        guard !isRunning else { return }
+    /// 打开搜索：同时开始广播自己与浏览别人。两台设备都要处于这个状态，任何
+    /// 一台在列表里点对方即可发起交换。
+    func startBrowsing(snapshot: Data, merge: @escaping (Data) -> Void) {
+        switch phase {
+        case .browsing, .exchanging:
+            return
+        case .idle, .finished, .failed:
+            break
+        }
         self.snapshot = snapshot
         mergeHandler = merge
         didMerge = false
-        phase = .searching
-        AppLog.log("Local sync started, \(snapshot.count) bytes")
+        peers = []
+        phase = .browsing
+        AppLog.log("Local sync browsing, \(snapshot.count) bytes")
 
         startListening()
-        startBrowsing()
+        startBrowsingServices()
+    }
+
+    /// 用户点了列表里的某台设备。
+    func sync(with peer: Peer) {
+        guard phase == .browsing else { return }
+        phase = .exchanging(peer.name)
+        AppLog.log("Local sync connecting to \(peer.name)")
+        connect(to: peer.endpoint)
 
         timeoutTask?.cancel()
         timeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.timeout)
-            guard let self, self.isRunning else { return }
-            if self.didMerge {
-                self.finish(merged: true)
-            } else {
-                self.finish(merged: false, reason: "没找到另一台设备。确认两台手机连的是同一个 Wi-Fi，并同时点了同步。")
-            }
+            try? await Task.sleep(for: Self.exchangeTimeout)
+            guard let self, case .exchanging = self.phase, !self.didMerge else { return }
+            self.finish(merged: false, reason: "与「\(peer.name)」的连接超时。确认对方停留在同步页面，再试一次。")
         }
     }
 
-    func cancel() {
+    func stop() {
         finish(merged: didMerge)
     }
 
-    // MARK: - 监听
+    // MARK: - 监听与浏览
 
     private func startListening() {
         do {
             let listener = try NWListener(using: .tcp)
             listener.service = NWListener.Service(
-                name: Self.deviceName,
+                name: "\(Self.deviceName)~\(sessionTag)",
                 type: Self.serviceType
             )
             listener.newConnectionHandler = { [weak self] connection in
@@ -106,15 +122,27 @@ final class LocalSyncService {
         }
     }
 
-    private func startBrowsing() {
-        let parameters = NWParameters.tcp
+    private func startBrowsingServices() {
         let browser = NWBrowser(
             for: .bonjour(type: Self.serviceType, domain: nil),
-            using: parameters
+            using: .tcp
         )
         browser.browseResultsChangedHandler = { [weak self] results, _ in
-            guard let endpoint = results.first?.endpoint else { return }
-            Task { @MainActor in self?.connect(to: endpoint) }
+            let peers: [Peer] = results.compactMap { result in
+                var displayName = "附近设备"
+                if case let .service(serviceName, _, _, _) = result.endpoint {
+                    let parts = serviceName.split(separator: "~", maxSplits: 1)
+                    // 尾巴是本机的会话标记 → 这是自己，跳过。
+                    if parts.count == 2, String(parts[1]) == self?.sessionTag { return nil }
+                    displayName = parts.first.map(String.init) ?? serviceName
+                }
+                return Peer(
+                    id: String(describing: result.endpoint),
+                    name: displayName,
+                    endpoint: result.endpoint
+                )
+            }
+            Task { @MainActor in self?.peers = peers }
         }
         browser.stateUpdateHandler = { state in
             if case let .failed(error) = state {
@@ -128,12 +156,12 @@ final class LocalSyncService {
     // MARK: - 连接与交换
 
     private func connect(to endpoint: NWEndpoint) {
-        // 已经拿到过对方数据，或者已经在连了，就不重复发起。
         guard !didMerge, connections.count < 2 else { return }
         let connection = NWConnection(to: endpoint, using: .tcp)
         performExchange(on: connection)
     }
 
+    /// 对方主动连过来：直接交换。发起方在列表里点了这台设备，等于已经确认过。
     private func accept(_ connection: NWConnection) {
         guard !didMerge, connections.count < 2 else {
             connection.cancel()
@@ -152,7 +180,6 @@ final class LocalSyncService {
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
             case .ready:
-                Task { @MainActor in self?.phase = .syncing }
                 Self.sendFrame(snapshot, on: connection) { error in
                     if let error {
                         AppLog.log("Local sync send failed: \(error.localizedDescription)")
@@ -192,12 +219,15 @@ final class LocalSyncService {
         connections.removeAll()
         snapshot = nil
         mergeHandler = nil
+        peers = []
         if let reason {
             phase = .failed(reason)
             AppLog.log("Local sync failed: \(reason)")
+        } else if merged {
+            phase = .finished
+            AppLog.log("Local sync finished, merged")
         } else {
-            phase = .finished(merged ? 1 : 0)
-            AppLog.log("Local sync finished, merged=\(merged)")
+            phase = .idle
         }
     }
 

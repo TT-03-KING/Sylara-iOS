@@ -61,8 +61,9 @@ final class OnlineTrackSelection {
 
 /// 多选模式下的底部操作条。
 ///
-/// 三个目标对应三条路：本地我喜欢走「入库 + 收藏」，本地歌单走「入库 + 选择器」，
-/// 在线歌单直接批量写账号——都不需要在多选状态下再点一次行。
+/// 版式上刻意克制：一个半透明卡片，一行计数 + 一行三个同等权重的动作，取消放在
+/// 计数行右侧的小叉。之前是四个深红实心按钮平铺，颜色互相压、边框又打架，看起来
+/// 像个警告框而不是操作栏。
 struct OnlineSelectionBar: View {
     let selection: OnlineTrackSelection
     var isWorking = false
@@ -73,59 +74,68 @@ struct OnlineSelectionBar: View {
     let onCancel: () -> Void
 
     var body: some View {
-        VStack(spacing: Sp.xs) {
-            HStack {
+        VStack(spacing: Sp.s) {
+            HStack(spacing: Sp.s) {
                 Text("已选 \(selection.count) 首")
-                    .font(Ty.caption)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: Sp.s)
+                    .font(Ty.caption.weight(.semibold))
+                Spacer(minLength: 0)
                 Button("全选", action: onSelectAll)
                     .font(Ty.caption)
+                    .foregroundStyle(.tint)
+                    .disabled(selection.isEmpty && isWorking)
+
+                Button(action: onCancel) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .frame(width: 26, height: 26)
+                        .background(Color.primary.opacity(0.08), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .disabled(isWorking)
+                .accessibilityLabel("退出多选")
             }
+
             HStack(spacing: Sp.xs) {
-                actionButton("我喜欢", icon: "heart", action: onLiked)
-                actionButton("本地歌单", icon: "music.note.list", action: onLocalPlaylist)
-                actionButton("在线歌单", icon: "cloud", action: onOnlinePlaylist)
-                cancelButton
+                action("我喜欢", icon: "heart", action: onLiked)
+                action("本地歌单", icon: "music.note.list", action: onLocalPlaylist)
+                action("在线歌单", icon: "cloud", action: onOnlinePlaylist)
             }
         }
-        .padding(.horizontal, Sp.m)
-        .padding(.vertical, Sp.s)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Rd.card, style: .continuous))
+        .padding(Sp.m)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Rd.panel, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Rd.panel, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+        }
         .overlay {
             if isWorking {
                 ProgressView()
                     .controlSize(.large)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Rd.panel, style: .continuous))
             }
         }
+        .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
     }
 
-    private func actionButton(
-        _ title: String,
-        icon: String,
-        action: @escaping () -> Void
-    ) -> some View {
+    /// 三个动作同等权重：图标在上、文案在下，整块可点，底色只做一层极淡的区分。
+    private func action(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
+            VStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .medium))
                 Text(title)
                     .font(Ty.caption2)
             }
             .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.plain)
+        .foregroundStyle(selection.isEmpty ? Color.secondary : Color.primary)
         .disabled(selection.isEmpty || isWorking)
-    }
-
-    private var cancelButton: some View {
-        Button(role: .destructive, action: onCancel) {
-            Image(systemName: "xmark")
-                .font(.system(size: 15, weight: .semibold))
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.bordered)
-        .disabled(isWorking)
     }
 }
 

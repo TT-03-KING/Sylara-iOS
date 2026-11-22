@@ -47,36 +47,70 @@ struct DataBackupView: View {
     // 合理时间内完成类型检查，每个小节单独成属性，body 只做拼装。
     private var syncSection: some View {
         Section {
-            Button {
-                startLocalSync()
-            } label: {
-                if localSync.isRunning {
+            switch localSync.phase {
+            case .idle:
+                Button {
+                    beginSyncBrowsing()
+                } label: {
+                    Label("查找附近设备", systemImage: "antenna.radiowaves.left.and.right")
+                }
+
+            case .browsing:
+                if localSync.peers.isEmpty {
                     HStack(spacing: Sp.xs) {
                         ProgressView()
-                        Text("正在寻找附近设备…")
+                        Text("正在搜索附近的设备…")
+                            .foregroundStyle(.secondary)
                     }
                 } else {
-                    Label("与附近设备同步", systemImage: "arrow.triangle.2.circlepath")
+                    ForEach(localSync.peers) { peer in
+                        Button {
+                            localSync.sync(with: peer)
+                        } label: {
+                            HStack(spacing: Sp.s) {
+                                Label(peer.name, systemImage: "iphone")
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 0)
+                                Text("同步")
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                    }
                 }
-            }
-            .disabled(localSync.isRunning)
+                Button("停止搜索", role: .cancel) {
+                    localSync.stop()
+                }
 
-            switch localSync.phase {
+            case .exchanging(let name):
+                HStack(spacing: Sp.xs) {
+                    ProgressView()
+                    Text("正在与「\(name)」同步…")
+                        .foregroundStyle(.secondary)
+                }
+
             case .finished:
                 Label("已同步，歌单与喜爱已合并", systemImage: "checkmark.circle")
-                    .font(Ty.caption)
                     .foregroundStyle(.secondary)
+                Button {
+                    beginSyncBrowsing()
+                } label: {
+                    Label("再次查找", systemImage: "arrow.triangle.2.circlepath")
+                }
+
             case .failed(let reason):
                 Text(reason)
                     .font(Ty.caption)
                     .foregroundStyle(.secondary)
-            default:
-                EmptyView()
+                Button {
+                    beginSyncBrowsing()
+                } label: {
+                    Label("重新查找", systemImage: "arrow.triangle.2.circlepath")
+                }
             }
         } header: {
             Text("同步")
         } footer: {
-            Text("两台设备连同一个 Wi-Fi，都点一次。同步歌单与喜爱，不含音频文件。")
+            Text("两台设备打开这一页，在任意一台上点对方的设备名即可。同步歌单与喜爱，不含音频文件。")
         }
     }
 
@@ -320,13 +354,13 @@ struct DataBackupView: View {
         )
     }
 
-    /// 局域网同步：导出本机快照交给服务去交换，对方快照回来时走与「导入歌单与
-    /// 喜爱」相同的合并路径。
-    private func startLocalSync() {
-        guard !localSync.isRunning else { return }
+    /// 局域网同步：导出本机快照交给服务，进入「搜索附近设备」状态。选中某台设备
+    /// 后才开始交换；对方快照回来时走与「导入歌单与喜爱」相同的合并路径。
+    private func beginSyncBrowsing() {
+        guard !localSync.isBrowsing else { return }
         do {
             let snapshot = try library.exportLibraryCollections()
-            localSync.start(snapshot: snapshot) { incoming in
+            localSync.startBrowsing(snapshot: snapshot) { incoming in
                 library.importLibraryCollections(from: incoming)
                 library.notify("已与附近设备同步")
             }

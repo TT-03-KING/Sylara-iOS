@@ -179,6 +179,7 @@ struct MultiSelectionBar: View {
         .padding(.vertical, Sp.s)
         .glassPanel(cornerRadius: Rd.panel)
         .padding(.horizontal, Sp.m)
-        .padding(.bottom, Sp.s)
+        // 让开迷你播放条：它是浮在内容上的，不占安全区，条子不往上抬就会被它盖住。
+        .padding(.bottom, LayoutMetrics.miniPlayerTotalHeight + Sp.s)
     }
 }
