@@ -24,12 +24,12 @@ final class OnlineTrackSelection {
     }
 
     func toggle(_ track: OnlineTrack) {
-        let key = key(track)
-        if seen.contains(key) {
-            seen.remove(key)
-            tracks.removeAll { key($0) == key }
+        let trackKey = key(track)
+        if seen.contains(trackKey) {
+            seen.remove(trackKey)
+            tracks.removeAll { key($0) == trackKey }
         } else {
-            seen.insert(key)
+            seen.insert(trackKey)
             tracks.append(track)
         }
     }
@@ -153,6 +153,7 @@ enum OnlineBatchAdd {
     }
 
     /// 写在线喜欢。逐条提交，失败的跳过并计数。
+    @discardableResult
     static func liked(
         _ tracks: [OnlineTrack],
         online: OnlineMusicService,

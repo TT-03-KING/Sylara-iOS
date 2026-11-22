@@ -17,121 +17,14 @@ struct PageBackgroundSettingsView: View {
 
         return Form {
             Group {
-                Section {
-                    Picker("背景", selection: $settings.pageBackgroundStyle) {
-                        ForEach(PageBackgroundStyle.allCases) { style in
-                            Text(style.title).tag(style)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    .pageRow()
-                } header: {
-                    Text("类型")
-                } footer: {
-                    Text(footerText)
-                }
+                typeSection
 
                 if settings.pageBackgroundStyle == .image {
-                    Section("图片") {
-                        if settings.pageBackgroundAlbumID == nil {
-                            PhotosPicker(selection: $pickerItem, matching: .images) {
-                                Label(
-                                    settings.pageBackgroundImageName == nil ? "选择图片" : "更换图片",
-                                    systemImage: "photo.on.rectangle"
-                                )
-                            }
-                            .pageRow()
-                        }
-
-                        if settings.pageBackgroundAlbumID != nil {
-                            Button {
-                                showsAlbumPicker = true
-                            } label: {
-                                HStack {
-                                    Text("相簿")
-                                    Spacer(minLength: Sp.s)
-                                    Text(albumTitle)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .pageRow()
-
-                            Button(role: .destructive) {
-                                WallpaperAlbumService.disable(settings: settings)
-                            } label: {
-                                Label("关闭每日轮换", systemImage: "stop.circle")
-                            }
-                            .pageRow()
-                        } else {
-                            Button {
-                                showsAlbumPicker = true
-                            } label: {
-                                Label("从相簿每天自动换", systemImage: "calendar")
-                            }
-                            .pageRow()
-                        }
-
-                        if settings.pageBackgroundAlbumID == nil,
-                           settings.pageBackgroundImageName != nil {
-                            Button(role: .destructive) {
-                                BackgroundImageStore.delete(name: settings.pageBackgroundImageName)
-                                settings.pageBackgroundImageName = nil
-                                // Nothing left to show, so the style goes back to
-                                // the plain background instead of an empty photo.
-                                settings.pageBackgroundStyle = .system
-                            } label: {
-                                Label("移除图片", systemImage: "trash")
-                            }
-                            .pageRow()
-                        }
-                    } header: {
-                        Text("图片来源")
-                    } footer: {
-                        Text(settings.pageBackgroundAlbumID == nil
-                            ? "手动选一张，或从相簿里每天自动换。"
-                            : "每天从相簿里自动换一张，手动选图会被轮换覆盖。")
-                    }
+                    imageSourceSection
                 }
 
                 if settings.pageBackgroundStyle != .system {
-                    Section {
-                        sliderRow(
-                            "模糊",
-                            value: $settings.pageBackgroundBlur,
-                            range: 0...30,
-                            format: "%.0f"
-                        )
-                        // Two separate values, one per mode. Darkening a picture
-                        // behind dark text only makes it harder to read, so light
-                        // mode lightens it instead — and each mode keeps its own
-                        // slider rather than sharing one that means the opposite
-                        // thing half the time.
-                        if colorScheme == .dark {
-                            sliderRow(
-                                "压暗",
-                                value: $settings.pageBackgroundDim,
-                                range: 0...0.7,
-                                format: "%.2f"
-                            )
-                        } else {
-                            sliderRow(
-                                "提亮",
-                                value: $settings.pageBackgroundLift,
-                                range: 0...0.7,
-                                format: "%.2f"
-                            )
-                        }
-                    } header: {
-                        Text("外观")
-                    } footer: {
-                        Text(
-                            colorScheme == .dark
-                                ? "深色模式下把背景压暗，浅色文字更清楚。"
-                                    + "切到浅色模式会改用「提亮」，两个值分别保存。"
-                                : "浅色模式下把背景提亮，深色文字更清楚。"
-                                    + "切到深色模式会改用「压暗」，两个值分别保存。"
-                        )
-                    }
+                    appearanceSection
                 }
             }
             .pageRow()
@@ -175,6 +68,131 @@ struct PageBackgroundSettingsView: View {
             Button("知道了", role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")
+        }
+    }
+
+    // MARK: - 小节
+
+    /// body 拆小：整个 Form 曾经是一个表达式，大到编译器无法在合理时间内
+    /// 类型检查——每个小节单独成属性，body 只做拼装。
+    private var typeSection: some View {
+        // 拆出 body 后拿不到里面的局部 Bindable，各小节自己声明一个。
+        @Bindable var settings = settings
+        return Section {
+            Picker("背景", selection: $settings.pageBackgroundStyle) {
+                ForEach(PageBackgroundStyle.allCases) { style in
+                    Text(style.title).tag(style)
+                }
+            }
+            .pickerStyle(.inline)
+            .pageRow()
+        } header: {
+            Text("类型")
+        } footer: {
+            Text(footerText)
+        }
+    }
+
+    private var imageSourceSection: some View {
+        Section {
+            if settings.pageBackgroundAlbumID == nil {
+                PhotosPicker(selection: $pickerItem, matching: .images) {
+                    Label(
+                        settings.pageBackgroundImageName == nil ? "选择图片" : "更换图片",
+                        systemImage: "photo.on.rectangle"
+                    )
+                }
+                .pageRow()
+            }
+
+            if settings.pageBackgroundAlbumID != nil {
+                Button {
+                    showsAlbumPicker = true
+                } label: {
+                    HStack {
+                        Text("相簿")
+                        Spacer(minLength: Sp.s)
+                        Text(albumTitle)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .pageRow()
+
+                Button(role: .destructive) {
+                    WallpaperAlbumService.disable(settings: settings)
+                } label: {
+                    Label("关闭每日轮换", systemImage: "stop.circle")
+                }
+                .pageRow()
+            } else {
+                Button {
+                    showsAlbumPicker = true
+                } label: {
+                    Label("从相簿每天自动换", systemImage: "calendar")
+                }
+                .pageRow()
+            }
+
+            if settings.pageBackgroundAlbumID == nil,
+               settings.pageBackgroundImageName != nil {
+                Button(role: .destructive) {
+                    BackgroundImageStore.delete(name: settings.pageBackgroundImageName)
+                    settings.pageBackgroundImageName = nil
+                    // Nothing left to show, so the style goes back to the plain
+                    // background instead of an empty photo.
+                    settings.pageBackgroundStyle = .system
+                } label: {
+                    Label("移除图片", systemImage: "trash")
+                }
+                .pageRow()
+            }
+        } header: {
+            Text("图片来源")
+        } footer: {
+            Text(settings.pageBackgroundAlbumID == nil
+                ? "手动选一张，或从相簿里每天自动换。"
+                : "每天从相簿里自动换一张，手动选图会被轮换覆盖。")
+        }
+    }
+
+    private var appearanceSection: some View {
+        @Bindable var settings = settings
+        return Section {
+            sliderRow(
+                "模糊",
+                value: $settings.pageBackgroundBlur,
+                range: 0...30,
+                format: "%.0f"
+            )
+            // Two separate values, one per mode. Darkening a picture behind dark
+            // text only makes it harder to read, so light mode lightens it
+            // instead — and each mode keeps its own slider rather than sharing
+            // one that means the opposite thing half the time.
+            if colorScheme == .dark {
+                sliderRow(
+                    "压暗",
+                    value: $settings.pageBackgroundDim,
+                    range: 0...0.7,
+                    format: "%.2f"
+                )
+            } else {
+                sliderRow(
+                    "提亮",
+                    value: $settings.pageBackgroundLift,
+                    range: 0...0.7,
+                    format: "%.2f"
+                )
+            }
+        } header: {
+            Text("外观")
+        } footer: {
+            Text(
+                colorScheme == .dark
+                    ? "深色模式下把背景压暗，浅色文字更清楚。"
+                        + "切到浅色模式会改用「提亮」，两个值分别保存。"
+                    : "浅色模式下把背景提亮，深色文字更清楚。"
+                        + "切到深色模式会改用「压暗」，两个值分别保存。"
+            )
         }
     }
 

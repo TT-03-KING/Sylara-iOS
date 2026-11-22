@@ -777,7 +777,7 @@ extension NeteaseMusicProvider {
         // `/eapi/...` on the host above.
         // The same header block goes into the signed payload and into the Cookie
         // header; the platform cross-checks them, so it is built once.
-        var header: [String: String] = [
+        let header: [String: String] = [
             "osver": "17.0",
             "deviceId": Self.deviceID,
             "os": "ios",
