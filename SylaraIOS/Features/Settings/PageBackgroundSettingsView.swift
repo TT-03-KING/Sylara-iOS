@@ -94,11 +94,14 @@ struct PageBackgroundSettingsView: View {
     }
 
     private var imageSourceSection: some View {
-        Section {
+        // 先读出快照值再进 Label：闭包是 Sendable 的，里面直接读主线程隔离
+        // 属性会有警告。
+        let hasCustomImage = settings.pageBackgroundImageName != nil
+        return Section {
             if settings.pageBackgroundAlbumID == nil {
                 PhotosPicker(selection: $pickerItem, matching: .images) {
                     Label(
-                        settings.pageBackgroundImageName == nil ? "选择图片" : "更换图片",
+                        hasCustomImage ? "更换图片" : "选择图片",
                         systemImage: "photo.on.rectangle"
                     )
                 }

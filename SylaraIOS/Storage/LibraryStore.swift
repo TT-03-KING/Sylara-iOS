@@ -1706,7 +1706,7 @@ final class LibraryStore {
 
             // 远端快照与本地上次已知版本不同，才值得合并一次——同一个设备反复
             // 拉自己刚上传的内容是纯浪费。
-            var record = try? await database.record(for: recordID)
+            let record = try? await database.record(for: recordID)
             let remoteChanged = record?.modificationDate != lastKnownCloudChange
             if remoteChanged, let record, let asset = record["snapshot"] as? CKAsset,
                let url = asset.fileURL, let data = try? Data(contentsOf: url) {

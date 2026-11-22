@@ -40,13 +40,13 @@ struct DataBackupView: View {
     @State private var isRunningSelfCheck = false
     @State private var selfCheckReport: String?
 
-    var body: some View {
+    // MARK: - 小节
+
+    // body 拆小：iCloud 与在线音乐并入本页后，整个 Form 曾大到编译器无法在
+    // 合理时间内完成类型检查，每个小节单独成属性，body 只做拼装。
+    private var cloudSection: some View {
         @Bindable var settings = settings
-        Form {
-            // Carries the translucent row surface down to every section while a
-            // page background is on; a no-op otherwise.
-            Group {
-                Section("iCloud") {
+        return Section("iCloud") {
                     Toggle("iCloud 同步", isOn: Binding(
                         get: { settings.cloudSyncEnabled },
                         set: { enabled in
@@ -91,8 +91,11 @@ struct DataBackupView: View {
                 } footer: {
                     Text("歌单与喜爱在登录同一 iCloud 的设备间合并同步；删除不会跨设备同步。")
                 }
+    }
 
-                Section("在线音乐") {
+    private var onlineSection: some View {
+        @Bindable var settings = settings
+        return Section("在线音乐") {
                     NavigationLink {
                         OnlineAccountsView()
                     } label: {
@@ -129,6 +132,16 @@ struct DataBackupView: View {
                         .disabled(isRunningSelfCheck)
                     }
                 }
+    }
+
+    var body: some View {
+        Form {
+            // Carries the translucent row surface down to every section while a
+            // page background is on; a no-op otherwise.
+            Group {
+                cloudSection
+
+                onlineSection
 
                 Section {
                     Button {

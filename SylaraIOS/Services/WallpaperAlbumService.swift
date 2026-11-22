@@ -14,6 +14,9 @@ struct WallpaperAlbum: Identifiable, Hashable {
     var id: String { identifier }
 }
 
+/// AppSettings、BackgroundImageStore 都隔离在主线程上，整个服务跟着主线程走：
+/// 它的操作要么是改设置，要么是一次性导出一张图，没有需要并发的地方。
+@MainActor
 enum WallpaperAlbumService {
     private static let dayKeyDefaultsKey = SettingKey.pageBackgroundDailyDayKey.rawValue
     private static let dailyImageDefaultsKey = SettingKey.pageBackgroundDailyImageName.rawValue
