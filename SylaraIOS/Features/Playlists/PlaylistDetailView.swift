@@ -133,22 +133,30 @@ struct PlaylistDetailView: View {
         }
         .searchable(text: $searchText, prompt: "在歌单中搜索")
         .dismissesKeyboardOnInteraction()
-        .safeAreaInset(edge: .bottom) {
-            if isSelecting, !selectedIDs.isEmpty {
-                MultiSelectionBar(
+        // 浮层而不是 safeAreaInset：见 FavoritesView 里的说明。
+        .overlay(alignment: .bottom) {
+            if isSelecting {
+                SelectionActionBar(
                     count: selectedIDs.count,
-                    onFavorite: {
-                        library.setFavorite(selectedSongs, favorite: true)
-                    },
-                    onAddToPlaylist: {
-                        sheet = .playlistPicker(selectedSongs)
-                    },
-                    onDelete: {
-                        library.removeSongs(selectedSongs, from: playlist)
-                        selectedIDs.removeAll()
+                    actions: [
+                        SelectionAction(title: "喜爱", icon: "heart") {
+                            library.setFavorite(selectedSongs, favorite: true)
+                        },
+                        SelectionAction(title: "本地歌单", icon: "music.note.list") {
+                            sheet = .playlistPicker(selectedSongs)
+                        },
+                        SelectionAction(title: "移除", icon: "minus.circle") {
+                            library.removeSongs(selectedSongs, from: playlist)
+                            selectedIDs.removeAll()
+                            isSelecting = false
+                        }
+                    ],
+                    onCancel: {
                         isSelecting = false
+                        selectedIDs.removeAll()
                     }
                 )
+                .transition(.opacity)
             }
         }
         .sheet(item: $sheet) { presented in

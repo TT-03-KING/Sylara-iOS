@@ -75,13 +75,27 @@ struct OnlinePlaylistDetailView: View {
         .navigationTitle(playlist.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 if !displayedTracks.isEmpty {
+                    if selection.isActive {
+                        Button("全选") {
+                            selection.setAll(
+                                displayedTracks,
+                                selected: selection.count != displayedTracks.count
+                            )
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .tint(.primary)
+                    }
+
                     Button {
                         if selection.isActive { selection.end() } else { selection.isActive = true }
                     } label: {
                         Image(systemName: selection.isActive ? "checkmark.circle.fill" : "checkmark.circle")
+                            .foregroundStyle(.primary)
                     }
+                    .tint(.primary)
+                    .accessibilityLabel(selection.isActive ? "完成选择" : "选择歌曲")
                 }
             }
         }
@@ -142,38 +156,37 @@ struct OnlinePlaylistDetailView: View {
         .overlay(alignment: .bottom) {
             if selection.isActive {
                 selectionBar
-                    .padding(.bottom, LayoutMetrics.miniPlayerTotalHeight + Sp.s)
                     .transition(.opacity)
             }
         }
     }
 
     private var selectionBar: some View {
-        OnlineSelectionBar(
-            selection: selection,
+        SelectionActionBar(
+            count: selection.count,
             isWorking: isBatchWorking,
-            onSelectAll: { selection.setAll(displayedTracks, selected: selection.count != displayedTracks.count) },
-            onLiked: {
-                runBatch { await OnlineBatchAdd.liked(selection.tracks, online: online, library: library) }
-            },
-            onLocalPlaylist: {
-                runBatch {
-                    let songs = await OnlineBatchAdd.resolve(selection.tracks, online: online, library: library)
-                    guard !songs.isEmpty else {
-                        library.notify("这些歌曲暂时无法加入歌单，请稍后再试")
-                        return
+            actions: [
+                SelectionAction(title: "喜爱", icon: "heart") {
+                    runBatch { await OnlineBatchAdd.liked(selection.tracks, online: online, library: library) }
+                },
+                SelectionAction(title: "本地歌单", icon: "music.note.list") {
+                    runBatch {
+                        let songs = await OnlineBatchAdd.resolve(selection.tracks, online: online, library: library)
+                        guard !songs.isEmpty else {
+                            library.notify("这些歌曲暂时无法加入歌单，请稍后再试")
+                            return
+                        }
+                        actions.sheet = .localPlaylist(songs)
+                        selection.end()
                     }
-                    actions.sheet = .localPlaylist(songs)
+                },
+                SelectionAction(title: "在线歌单", icon: "cloud") {
+                    actions.sheet = .onlinePlaylist(selection.tracks)
                     selection.end()
                 }
-            },
-            onOnlinePlaylist: {
-                actions.sheet = .onlinePlaylist(selection.tracks)
-                selection.end()
-            },
+            ],
             onCancel: { selection.end() }
         )
-        .padding(.horizontal, Sp.m)
     }
 
     private func runBatch(_ body: @escaping () async -> Void) {

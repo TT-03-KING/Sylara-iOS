@@ -199,29 +199,8 @@ struct SettingsView: View {
                 }
                 .pageRow()
 
-                if settings.supportsLockScreenFullScreenEffect {
-                    SettingsRow(
-                        title: "锁屏全屏特效",
-                        detail: "用当前封面作为锁屏全屏背景"
-                    ) {
-                        Toggle("锁屏全屏特效", isOn: $settings.lockScreenFullScreenEffect)
-                            .labelsHidden()
-                            .onChange(of: settings.lockScreenFullScreenEffect) { _, _ in
-                                player.refreshNowPlaying()
-                            }
-                    }
-                    .pageRow()
-                }
-
-                SettingsRow(
-                    title: "收藏同步到在线喜欢",
-                    detail: "在线歌曲收藏时写入网易云「我喜欢的音乐」"
-                ) {
-                    Toggle("收藏同步到在线喜欢", isOn: $settings.syncFavoritesToOnlineLiked)
-                        .labelsHidden()
-                }
-                .pageRow()
-
+                // 「锁屏全屏特效」和「收藏同步到在线喜欢」都不再有开关：两件事
+                // 都是默认且唯一的行为，摆一个永远开着的开关只会让人以为能关。
                 NavigationLink {
                     PageBackgroundSettingsView()
                 } label: {

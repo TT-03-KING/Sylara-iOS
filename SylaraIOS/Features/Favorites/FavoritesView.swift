@@ -168,18 +168,26 @@ struct FavoritesView: View {
         }
         .searchable(text: $searchText, prompt: "在喜爱中搜索")
         .dismissesKeyboardOnInteraction()
-        .safeAreaInset(edge: .bottom) {
-            if isSelecting, !selectedIDs.isEmpty {
-                MultiSelectionBar(
+        // 浮层而不是 safeAreaInset：条子和播放条一样是浮在内容上的，用浮层才能
+        // 保证它落在播放条上方、而不是被播放条盖住。
+        .overlay(alignment: .bottom) {
+            if isSelecting {
+                SelectionActionBar(
                     count: selectedIDs.count,
-                    onFavorite: {
-                        library.setFavorite(selectedSongs, favorite: false)
-                    },
-                    onAddToPlaylist: {
-                        sheet = .playlistPicker(selectedSongs)
-                    },
-                    onDelete: nil
+                    actions: [
+                        SelectionAction(title: "取消喜爱", icon: "heart.slash") {
+                            library.setFavorite(selectedSongs, favorite: false)
+                        },
+                        SelectionAction(title: "本地歌单", icon: "music.note.list") {
+                            sheet = .playlistPicker(selectedSongs)
+                        }
+                    ],
+                    onCancel: {
+                        isSelecting = false
+                        selectedIDs.removeAll()
+                    }
                 )
+                .transition(.opacity)
             }
         }
         .sheet(item: $sheet) { presented in
@@ -345,8 +353,8 @@ struct FavoritesView: View {
     /// Clears the mini player, and the selection bar when it is showing.
     private var listBottomPadding: CGFloat {
         var inset = LayoutMetrics.miniPlayerTotalHeight + Sp.l
-        if isSelecting, !selectedIDs.isEmpty {
-            inset += LayoutMetrics.miniPlayerTotalHeight
+        if isSelecting {
+            inset += LayoutMetrics.miniPlayerHeight + Sp.m
         }
         return inset
     }

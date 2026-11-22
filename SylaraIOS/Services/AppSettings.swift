@@ -88,8 +88,8 @@ final class AppSettings {
     var animatedArtworkEnabled: Bool {
         didSet { defaults.set(animatedArtworkEnabled, forKey: SettingKey.animatedArtworkEnabled.rawValue) }
     }
-    /// Full-screen lock screen effect from the cover. Only available on iOS 26
-    /// and later; the setting is hidden on older systems.
+    /// Full-screen lock screen effect from the cover. Only iOS 26 and later can
+    /// draw it; the flag itself is now fixed at `true` (the switch is gone).
     var lockScreenFullScreenEffect: Bool {
         didSet { defaults.set(lockScreenFullScreenEffect, forKey: SettingKey.lockScreenFullScreenEffect.rawValue) }
     }
@@ -111,8 +111,8 @@ final class AppSettings {
     var onlineAPIBaseURL: String {
         didSet { defaults.set(onlineAPIBaseURL, forKey: SettingKey.onlineAPIBaseURL.rawValue) }
     }
-    /// 收藏时同步写入网易云「我喜欢的音乐」。关掉就是一个纯本地开关，行为与
-    /// 以前完全一致。
+    /// 收藏时同步写入网易云「我喜欢的音乐」。现在是恒开行为（开关已去掉），
+    /// 字段只为旧导出文件的兼容而保留。
     var syncFavoritesToOnlineLiked: Bool {
         didSet { defaults.set(syncFavoritesToOnlineLiked, forKey: SettingKey.syncFavoritesToOnlineLiked.rawValue) }
     }
@@ -211,11 +211,14 @@ final class AppSettings {
         playerTextWeight = defaults.object(forKey: SettingKey.playerTextWeight.rawValue) as? Int ?? 800
         playerHeaderYOffset = defaults.object(forKey: SettingKey.playerHeaderYOffset.rawValue) as? Double ?? 0
         animatedArtworkEnabled = defaults.object(forKey: SettingKey.animatedArtworkEnabled.rawValue) as? Bool ?? true
-        lockScreenFullScreenEffect = defaults.object(forKey: SettingKey.lockScreenFullScreenEffect.rawValue) as? Bool ?? true
+        // 锁屏全屏特效与「收藏同步到在线喜欢」都已去掉开关，恒为开。键保留只为
+        // 兼容旧导出文件；读到的旧值一律忽略，否则一台机器上关过一次就再也回
+        // 不到默认状态。
+        lockScreenFullScreenEffect = true
         // 在线搜索现在是基础能力，永远开启；键保留只为兼容旧导出文件。
         onlineSearchEnabled = true
         onlineAPIBaseURL = defaults.string(forKey: SettingKey.onlineAPIBaseURL.rawValue) ?? "https://music.163.com"
-        syncFavoritesToOnlineLiked = defaults.object(forKey: SettingKey.syncFavoritesToOnlineLiked.rawValue) as? Bool ?? false
+        syncFavoritesToOnlineLiked = true
         pageBackgroundStyle = PageBackgroundStyle(
             rawValue: defaults.string(forKey: SettingKey.pageBackgroundStyle.rawValue) ?? ""
         ) ?? .system
@@ -295,8 +298,9 @@ final class AppSettings {
         playerTextWeight = min(900, max(300, snapshot.playerTextWeight ?? playerTextWeight))
         playerHeaderYOffset = min(80, max(0, snapshot.playerHeaderYOffset ?? playerHeaderYOffset))
         animatedArtworkEnabled = snapshot.animatedArtworkEnabled ?? animatedArtworkEnabled
-        lockScreenFullScreenEffect = snapshot.lockScreenFullScreenEffect ?? lockScreenFullScreenEffect
-        syncFavoritesToOnlineLiked = snapshot.syncFavoritesToOnlineLiked ?? syncFavoritesToOnlineLiked
+        // 两个恒开的项：导入旧文件时也不接受 false。
+        lockScreenFullScreenEffect = true
+        syncFavoritesToOnlineLiked = true
         if let baseURL = snapshot.onlineAPIBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
            !baseURL.isEmpty {
             onlineAPIBaseURL = baseURL

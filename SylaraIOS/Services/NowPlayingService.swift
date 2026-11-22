@@ -314,15 +314,9 @@ final class NowPlayingService {
         infoCenter.nowPlayingInfo = info
     }
 
-    private static var fullScreenEffectEnabled: Bool {
-        UserDefaults.standard.object(
-            forKey: SettingKey.lockScreenFullScreenEffect.rawValue
-        ) as? Bool
-            ?? UserDefaults.standard.object(
-                forKey: SettingKey.animatedArtworkEnabled.rawValue
-            ) as? Bool
-            ?? true
-    }
+    /// 锁屏全屏特效恒开。开关已从设置里去掉，没有"关闭"这个状态；保留这个
+    /// 常量是为了上面三处调用点不必各写一遍 `#available`。
+    private static let fullScreenEffectEnabled = true
 
     /// Everything the static part of the now playing payload depends on.
     /// A value-typed signature keeps the comparison O(1)-ish instead of diffing

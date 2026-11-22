@@ -170,25 +170,29 @@ struct LibraryView: View {
         }
         .searchable(text: $searchText, prompt: "搜索歌曲、歌手或专辑")
         .dismissesKeyboardOnInteraction()
-        .safeAreaInset(edge: .bottom) {
-            if isSelecting, !selectedIDs.isEmpty {
-                MultiSelectionBar(
+        // 浮层而不是 safeAreaInset：见 FavoritesView 里的说明。条子的留边和
+        // 播放条完全一致，所以它总是稳稳压在播放条上方。
+        .overlay(alignment: .bottom) {
+            if isSelecting {
+                SelectionActionBar(
                     count: selectedIDs.count,
-                    onFavorite: {
-                        library.setFavorite(selectedSongs, favorite: true)
-                    },
-                    onAddToPlaylist: {
-                        sheet = .playlistPicker(selectedSongs)
-                    },
-                    onDelete: {
-                        showsDeleteConfirmation = true
+                    actions: [
+                        SelectionAction(title: "喜爱", icon: "heart") {
+                            library.setFavorite(selectedSongs, favorite: true)
+                        },
+                        SelectionAction(title: "本地歌单", icon: "music.note.list") {
+                            sheet = .playlistPicker(selectedSongs)
+                        },
+                        SelectionAction(title: "删除", icon: "trash") {
+                            showsDeleteConfirmation = true
+                        }
+                    ],
+                    onCancel: {
+                        isSelecting = false
+                        selectedIDs.removeAll()
                     }
                 )
-                // No manual mini-player offset here: this inset is applied inside
-                // the one RootView already installs for the mini player, so the
-                // bar is stacked above it automatically. Adding
-                // `miniPlayerTotalHeight` on top left a dead gap the height of the
-                // player and reserved that space twice in `listBottomPadding`.
+                .transition(.opacity)
             }
         }
         .sheet(item: $sheet) { presented in
@@ -355,8 +359,8 @@ struct LibraryView: View {
     /// the inset and must not be counted a second time here.
     private var listBottomPadding: CGFloat {
         var inset = Sp.l
-        if isSelecting, !selectedIDs.isEmpty {
-            inset += LayoutMetrics.miniPlayerTotalHeight
+        if isSelecting {
+            inset += LayoutMetrics.miniPlayerHeight + Sp.m
         }
         return inset
     }
