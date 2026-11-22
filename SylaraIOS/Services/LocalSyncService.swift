@@ -204,7 +204,7 @@ final class LocalSyncService {
     // MARK: - 帧协议
 
     /// 4 字节大端长度 + JSON。单连接只发一帧、只收一帧，够用且不容易写错。
-    private static func sendFrame(_ data: Data, on connection: NWConnection, completion: @escaping (Error?) -> Void) {
+    private nonisolated static func sendFrame(_ data: Data, on connection: NWConnection, completion: @escaping (Error?) -> Void) {
         var framed = Data(capacity: data.count + 4)
         var length = UInt32(data.count).bigEndian
         withUnsafeBytes(of: &length) { framed.append(contentsOf: $0) }
@@ -214,7 +214,7 @@ final class LocalSyncService {
         })
     }
 
-    private static func receiveFrame(on connection: NWConnection, completion: @escaping (Data?) -> Void) {
+    private nonisolated static func receiveFrame(on connection: NWConnection, completion: @escaping (Data?) -> Void) {
         connection.receive(minimumIncompleteLength: 4, maximumLength: 4) { header, _, _, error in
             guard let header, header.count == 4, error == nil else {
                 completion(nil)
@@ -230,7 +230,7 @@ final class LocalSyncService {
         }
     }
 
-    private static func receiveBody(
+    private nonisolated static func receiveBody(
         on connection: NWConnection,
         remaining: Int,
         buffer: Data,
