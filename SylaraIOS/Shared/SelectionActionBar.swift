@@ -19,6 +19,8 @@ struct SelectionAction: Identifiable {
 /// 图标在上、文案在下——和播放条那两个纯图标按钮的尺度一致，但多了文字，
 /// 免得用户对着三个符号猜。
 struct SelectionActionBar: View {
+    @Environment(AppSettings.self) private var settings
+
     let count: Int
     var isWorking = false
     let actions: [SelectionAction]
@@ -30,6 +32,17 @@ struct SelectionActionBar: View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     }
     private var enabled: Bool { count > 0 && !isWorking }
+
+    /// 材质跟着播放条走：用户在设置里选了液态玻璃，这根条子也必须是液态玻璃，
+    /// 否则两条并排的控件一个透一个不透，像两代产品。不支持的系统上一样降级成
+    /// 磨砂——判断逻辑和 `MiniPlayerView` 保持一致。
+    private var panelStyle: GlassPanelStyle {
+        guard settings.miniPlayerMaterial == .liquidGlass,
+              PlayerPanelMaterial.supportsLiquidGlass else {
+            return .frosted
+        }
+        return .liquidGlass
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -43,8 +56,13 @@ struct SelectionActionBar: View {
         .padding(.trailing, Sp.xs)
         .frame(height: barHeight)
         .clipShape(shape)
-        .glassPanel(cornerRadius: cornerRadius)
-        .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
+        .glassPanel(cornerRadius: cornerRadius, style: panelStyle)
+        // 液态玻璃自带一层柔光，手动阴影要收着来，不然是两层。
+        .shadow(
+            color: .black.opacity(panelStyle == .liquidGlass ? 0.08 : 0.14),
+            radius: panelStyle == .liquidGlass ? 12 : 10,
+            y: panelStyle == .liquidGlass ? 6 : 5
+        )
         .overlay {
             if isWorking {
                 ProgressView()

@@ -158,59 +158,50 @@ struct SettingsView: View {
 
     // MARK: - 外观
 
-    /// 主题与外观拆成两张卡，每一行都走 `pageRow()`。
+    /// 主题并进外观这一张卡里：它本来就是一个外观选项，单独占一张卡只是多一道
+    /// 卡与卡之间的断口。改成和「播放条质感」同一种菜单行后，这张卡只剩三行，
+    /// 读起来是一个整体。
     ///
-    /// 之前主题用内联 Picker、其余行漏了 `pageRow()`，于是同一张卡里冒出四条
-    /// 发丝线——卡片本来是一个整体，线一多就散了。
+    /// 每条行都必须走 `pageRow()`：漏掉的那几行会用回不透明的卡片底色，在自定义
+    /// 页面背景下显出一道道发丝线。
     private var appearanceSection: some View {
         @Bindable var settings = settings
 
-        return Group {
-            Section("主题") {
-                ForEach(AppAppearance.allCases) { appearance in
-                    Button {
-                        settings.appearance = appearance
-                    } label: {
-                        HStack(spacing: Sp.s) {
-                            Label(appearance.title, systemImage: appearance.icon)
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 0)
-                            if settings.appearance == appearance {
-                                Image(systemName: "checkmark")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(.tint)
-                            }
-                        }
+        return Section("外观") {
+            SettingsRow(title: "主题") {
+                Picker("主题", selection: $settings.appearance) {
+                    ForEach(AppAppearance.allCases) { appearance in
+                        Text(appearance.title).tag(appearance)
                     }
-                    .pageRow()
                 }
+                .labelsHidden()
+                .pickerStyle(.menu)
             }
+            .pageRow()
 
-            Section("外观") {
-                SettingsRow(title: "播放条质感") {
-                    Picker("播放条质感", selection: $settings.miniPlayerMaterial) {
-                        ForEach(PlayerPanelMaterial.allCases) { material in
-                            Text(material.title).tag(material)
-                        }
+            SettingsRow(title: "播放条质感") {
+                Picker("播放条质感", selection: $settings.miniPlayerMaterial) {
+                    ForEach(PlayerPanelMaterial.allCases) { material in
+                        Text(material.title).tag(material)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .disabled(!PlayerPanelMaterial.supportsLiquidGlass)
                 }
-                .pageRow()
-
-                // 「锁屏全屏特效」和「收藏同步到在线喜欢」都不再有开关：两件事
-                // 都是默认且唯一的行为，摆一个永远开着的开关只会让人以为能关。
-                NavigationLink {
-                    PageBackgroundSettingsView()
-                } label: {
-                    SettingsLinkRow(
-                        title: "页面背景",
-                        summary: settings.pageBackgroundStyle.title
-                    )
-                }
-                .pageRow()
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .disabled(!PlayerPanelMaterial.supportsLiquidGlass)
             }
+            .pageRow()
+
+            // 「锁屏全屏特效」和「收藏同步到在线喜欢」都不再有开关：两件事
+            // 都是默认且唯一的行为，摆一个永远开着的开关只会让人以为能关。
+            NavigationLink {
+                PageBackgroundSettingsView()
+            } label: {
+                SettingsLinkRow(
+                    title: "页面背景",
+                    summary: settings.pageBackgroundStyle.title
+                )
+            }
+            .pageRow()
         }
     }
 
