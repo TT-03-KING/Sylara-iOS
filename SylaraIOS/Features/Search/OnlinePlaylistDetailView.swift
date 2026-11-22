@@ -28,6 +28,8 @@ struct OnlinePlaylistDetailView: View {
     /// used, so a playlist opened a second time is drawn on the first frame
     /// instead of showing a spinner for a beat.
     @State private var hasLoaded = false
+    @State private var selection = OnlineTrackSelection()
+    @State private var isBatchWorking = false
 
     /// What the screen draws. After the first load it is `tracks` alone —
     /// falling back to the cache then would resurrect tracks the user just
@@ -72,11 +74,17 @@ struct OnlinePlaylistDetailView: View {
         .onlineTrackSheets(actions)
         .navigationTitle(playlist.displayName)
         .navigationBarTitleDisplayMode(.inline)
-        // No trailing menu on purpose. "播放全部" duplicated the row tap (which
-        // queues the whole list), and "全部加入资料库" resolved every track in
-        // silence — no progress, no visible change, so it read as a dead button.
-        // The per-row long-press menu keeps the same abilities one song at a
-        // time, where each action answers with a toast.
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if !displayedTracks.isEmpty {
+                    Button {
+                        if selection.isActive { selection.end() } else { selection.isActive = true }
+                    } label: {
+                        Image(systemName: selection.isActive ? "checkmark.circle.fill" : "checkmark.circle")
+                    }
+                }
+            }
+        }
         .task { await load() }
         .alert(
             "操作失败",
@@ -111,11 +119,16 @@ struct OnlinePlaylistDetailView: View {
             LazyVStack(spacing: 0) {
                 header
                 ForEach(tracks) { track in
-                    row(
-                        track,
-                        isAdded: addedIDs.contains(track.externalID),
-                        isCurrent: currentExternalID == track.externalID
-                    )
+                    OnlineSelectableRow(
+                        active: selection.isActive,
+                        selected: selection.contains(track)
+                    ) {
+                        row(
+                            track,
+                            isAdded: addedIDs.contains(track.externalID),
+                            isCurrent: currentExternalID == track.externalID
+                        )
+                    }
                     Divider()
                         .padding(.leading, LayoutMetrics.songRowSeparatorInset)
                 }
@@ -123,6 +136,46 @@ struct OnlinePlaylistDetailView: View {
             .padding(.bottom, Sp.l)
         }
         .scrollIndicators(.hidden)
+        .safeAreaInset(edge: .bottom) {
+            if selection.isActive { selectionBar }
+        }
+    }
+
+    private var selectionBar: some View {
+        OnlineSelectionBar(
+            selection: selection,
+            isWorking: isBatchWorking,
+            onSelectAll: { selection.setAll(displayedTracks, selected: selection.count != displayedTracks.count) },
+            onLiked: {
+                runBatch { await OnlineBatchAdd.liked(selection.tracks, online: online, library: library) }
+            },
+            onLocalPlaylist: {
+                runBatch {
+                    let songs = await OnlineBatchAdd.resolve(selection.tracks, online: online, library: library)
+                    guard !songs.isEmpty else {
+                        library.notify("这些歌曲暂时无法加入歌单，请稍后再试")
+                        return
+                    }
+                    actions.sheet = .localPlaylist(songs)
+                    selection.end()
+                }
+            },
+            onOnlinePlaylist: {
+                actions.sheet = .onlinePlaylist(selection.tracks)
+                selection.end()
+            },
+            onCancel: { selection.end() }
+        )
+        .padding(.horizontal, Sp.m)
+    }
+
+    private func runBatch(_ body: @escaping () async -> Void) {
+        guard !isBatchWorking else { return }
+        isBatchWorking = true
+        Task { @MainActor in
+            await body()
+            isBatchWorking = false
+        }
     }
 
     private var header: some View {
@@ -149,7 +202,13 @@ struct OnlinePlaylistDetailView: View {
             isCurrent: isCurrent
         )
         .contentShape(Rectangle())
-        .onTapGesture { play(track) }
+        .onTapGesture {
+            if selection.isActive {
+                selection.toggle(track)
+            } else {
+                play(track)
+            }
+        }
         .contextMenu {
             OnlineTrackMenuItems(
                 track: track,

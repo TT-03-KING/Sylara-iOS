@@ -37,12 +37,99 @@ struct DataBackupView: View {
     @State private var isClearing = false
     /// Size of the on-disk cover cache, read off the main thread.
     @State private var coverCacheBytes: Int64?
+    @State private var isRunningSelfCheck = false
+    @State private var selfCheckReport: String?
 
     var body: some View {
+        @Bindable var settings = settings
         Form {
             // Carries the translucent row surface down to every section while a
             // page background is on; a no-op otherwise.
             Group {
+                Section("iCloud") {
+                    Toggle("iCloud 同步", isOn: Binding(
+                        get: { settings.cloudSyncEnabled },
+                        set: { enabled in
+                            settings.cloudSyncEnabled = enabled
+                            if enabled {
+                                // 打开即做第一次全量对齐。
+                                Task { @MainActor in
+                                    await library.syncWithCloud(force: true)
+                                }
+                            }
+                        }
+                    ))
+                    if settings.cloudSyncEnabled {
+                        if let issue = library.cloudSyncIssue {
+                            Text(issue)
+                                .font(Ty.caption)
+                                .foregroundStyle(.red)
+                        }
+                        Text(lastSyncText)
+                            .font(Ty.caption)
+                            .foregroundStyle(.secondary)
+
+                        Button {
+                            Task { @MainActor in
+                                let ok = await library.syncWithCloud(force: true)
+                                if ok { library.notify("已与 iCloud 同步") }
+                            }
+                        } label: {
+                            if library.cloudSyncState == .working {
+                                HStack(spacing: Sp.xs) {
+                                    ProgressView()
+                                    Text("同步中…")
+                                }
+                            } else {
+                                Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                        }
+                        .disabled(library.cloudSyncState == .working)
+                    }
+                } header: {
+                    Text("iCloud")
+                } footer: {
+                    Text("歌单与喜爱在登录同一 iCloud 的设备间合并同步；删除不会跨设备同步。")
+                }
+
+                Section("在线音乐") {
+                    NavigationLink {
+                        OnlineAccountsView()
+                    } label: {
+                        SettingsLinkRow(
+                            title: "账号与权益",
+                            summary: accountSummary
+                        )
+                    }
+                    .pageRow()
+
+                    SettingsRow(title: "音源地址") {
+                        TextField("https://music.163.com", text: $settings.onlineAPIBaseURL)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                    }
+
+                    if let issue = online.configurationIssue {
+                        Text(issue)
+                            .font(Ty.caption)
+                            .foregroundStyle(.red)
+                    }
+
+                    SettingsRow(title: "连接自检") {
+                        Button(isRunningSelfCheck ? "检查中…" : "开始") {
+                            isRunningSelfCheck = true
+                            Task { @MainActor in
+                                defer { isRunningSelfCheck = false }
+                                selfCheckReport = await online.runSelfCheck()
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(isRunningSelfCheck)
+                    }
+                }
+
                 Section {
                     Button {
                         exportCollections()
@@ -60,9 +147,6 @@ struct DataBackupView: View {
                     .pageRow()
                 } header: {
                     Text("歌单与喜爱")
-                } footer: {
-                    Text("一个文件包含全部歌单和喜爱的歌曲。导入时按歌曲信息匹配当前资料库，找不到的歌曲会跳过；同名歌单会合并，不会覆盖。")
-                        .font(Ty.caption)
                 }
 
                 Section {
@@ -82,17 +166,6 @@ struct DataBackupView: View {
                     .pageRow()
                 } header: {
                     Text("设置备份")
-                } footer: {
-                    // Says exactly what travels: all accounts (not just the one
-                    // whose shelves are on screen), and no wallpaper — a picture
-                    // of this device is not a setting another device wants.
-                    Text(
-                        online.session.accounts.isEmpty
-                            ? "包含外观、播放、歌词和在线音源设置，不包含页面背景图片。"
-                            : "包含外观、播放、歌词、在线音源设置，以及全部 \(online.session.accounts.count) 个已登录账号（含会员账号）。"
-                                + "不包含页面背景图片。账号凭证等同于登录状态，请不要把这份文件发给别人。"
-                    )
-                    .font(Ty.caption)
                 }
 
                 Section {
@@ -215,6 +288,17 @@ struct DataBackupView: View {
         } message: {
             Text(transferError ?? "未知错误")
         }
+        .alert(
+            "连接自检",
+            isPresented: Binding(
+                get: { selfCheckReport != nil },
+                set: { if !$0 { selfCheckReport = nil } }
+            )
+        ) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(selfCheckReport ?? "")
+        }
         .confirmationDialog(
             "清除所有数据？",
             isPresented: $showsClearConfirmation,
@@ -234,6 +318,26 @@ struct DataBackupView: View {
             get: { transferError != nil },
             set: { if !$0 { transferError = nil } }
         )
+    }
+
+    private var lastSyncText: String {
+        guard let date = library.cloudLastSyncAt else { return "尚未同步" }
+        return "上次同步：" + date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private var accountSummary: String {
+        guard let content = online.session.contentAccount else {
+            return online.session.isLoggedIn ? "已登录" : "未登录"
+        }
+        if let playback = online.session.playbackAccount,
+           playback.slot != content.slot,
+           playback.isMemberEntitled {
+            return "\(content.displayName) · 播放用 \(playback.displayName) 的会员"
+        }
+        if let label = content.vipLevel.label {
+            return "\(content.displayName) · \(label)"
+        }
+        return content.displayName
     }
 
     private func exportSettings() {

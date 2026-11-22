@@ -922,7 +922,26 @@ final class AudioPlayerService {
     func toggleCurrentFavorite() {
         guard let song = currentSong else { return }
         library.toggleFavorite(song)
+        syncFavoriteToOnlineLiked(song)
         updateNowPlaying()
+    }
+
+    /// 播放页的收藏（含锁屏收藏键）在开关打开时，同步写入网易云「我喜欢的音乐」。
+    ///
+    /// 一个动作、两处生效：本地收藏是主体（离线也立即可见），在线喜欢是跟随。
+    /// 失败只记日志、不打断——在线写的成败不该决定一次本地收藏的成败，用户在
+    /// 锁屏上按收藏键时也无法看到或处理一个弹出的错误。
+    private func syncFavoriteToOnlineLiked(_ song: Song) {
+        // 与其它播放器侧开关一致，直接读 UserDefaults：服务不持有 AppSettings。
+        guard UserDefaults.standard.bool(forKey: SettingKey.syncFavoritesToOnlineLiked.rawValue) else { return }
+        guard let track = onlineService.track(for: song) else { return }
+        Task { @MainActor [weak self] in
+            do {
+                try await self?.onlineService.setLiked(song.isFavorite, track: track)
+            } catch {
+                AppLog.log("Online like sync failed (\(song.isFavorite)): \(error.localizedDescription)")
+            }
+        }
     }
 
     func persistCurrentState() {

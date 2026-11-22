@@ -111,6 +111,16 @@ final class AppSettings {
     var onlineAPIBaseURL: String {
         didSet { defaults.set(onlineAPIBaseURL, forKey: SettingKey.onlineAPIBaseURL.rawValue) }
     }
+    /// 收藏时同步写入网易云「我喜欢的音乐」。关掉就是一个纯本地开关，行为与
+    /// 以前完全一致。
+    var syncFavoritesToOnlineLiked: Bool {
+        didSet { defaults.set(syncFavoritesToOnlineLiked, forKey: SettingKey.syncFavoritesToOnlineLiked.rawValue) }
+    }
+    /// iCloud 数据同步（歌单与喜爱）。默认关：它需要登录 iCloud 并占用同步
+    /// 流量，是一个用户要主动选择进入的能力。
+    var cloudSyncEnabled: Bool {
+        didSet { defaults.set(cloudSyncEnabled, forKey: SettingKey.cloudSyncEnabled.rawValue) }
+    }
 
     /// What sits behind every page.
     var pageBackgroundStyle: PageBackgroundStyle {
@@ -127,6 +137,18 @@ final class AppSettings {
                 defaults.set(name, forKey: SettingKey.pageBackgroundImageName.rawValue)
             } else {
                 defaults.removeObject(forKey: SettingKey.pageBackgroundImageName.rawValue)
+            }
+        }
+    }
+    /// 每日轮换的相簿。nil 表示关闭轮换，纯手动选图。相簿的 localIdentifier
+    /// 本身不含隐私内容，可以进导出文件；指向的相簿在另一台设备上多半不存在，
+    /// 服务会在导出失败时安静地关掉轮换。
+    var pageBackgroundAlbumID: String? {
+        didSet {
+            if let id = pageBackgroundAlbumID, !id.isEmpty {
+                defaults.set(id, forKey: SettingKey.pageBackgroundAlbumID.rawValue)
+            } else {
+                defaults.removeObject(forKey: SettingKey.pageBackgroundAlbumID.rawValue)
             }
         }
     }
@@ -195,12 +217,16 @@ final class AppSettings {
         playerHeaderYOffset = defaults.object(forKey: SettingKey.playerHeaderYOffset.rawValue) as? Double ?? 0
         animatedArtworkEnabled = defaults.object(forKey: SettingKey.animatedArtworkEnabled.rawValue) as? Bool ?? true
         lockScreenFullScreenEffect = defaults.object(forKey: SettingKey.lockScreenFullScreenEffect.rawValue) as? Bool ?? true
-        onlineSearchEnabled = defaults.object(forKey: SettingKey.onlineSearchEnabled.rawValue) as? Bool ?? false
+        // 在线搜索现在是基础能力，永远开启；键保留只为兼容旧导出文件。
+        onlineSearchEnabled = true
         onlineAPIBaseURL = defaults.string(forKey: SettingKey.onlineAPIBaseURL.rawValue) ?? "https://music.163.com"
+        syncFavoritesToOnlineLiked = defaults.object(forKey: SettingKey.syncFavoritesToOnlineLiked.rawValue) as? Bool ?? false
+        cloudSyncEnabled = defaults.object(forKey: SettingKey.cloudSyncEnabled.rawValue) as? Bool ?? false
         pageBackgroundStyle = PageBackgroundStyle(
             rawValue: defaults.string(forKey: SettingKey.pageBackgroundStyle.rawValue) ?? ""
         ) ?? .system
         pageBackgroundImageName = defaults.string(forKey: SettingKey.pageBackgroundImageName.rawValue)
+        pageBackgroundAlbumID = defaults.string(forKey: SettingKey.pageBackgroundAlbumID.rawValue)
         pageBackgroundDim = defaults.object(forKey: SettingKey.pageBackgroundDim.rawValue) as? Double ?? 0.35
         pageBackgroundLift = defaults.object(forKey: SettingKey.pageBackgroundLift.rawValue) as? Double ?? 0.15
         pageBackgroundBlur = defaults.object(forKey: SettingKey.pageBackgroundBlur.rawValue) as? Double ?? 12
@@ -239,6 +265,7 @@ final class AppSettings {
             lockScreenFullScreenEffect: lockScreenFullScreenEffect,
             onlineSearchEnabled: onlineSearchEnabled,
             onlineAPIBaseURL: onlineAPIBaseURL,
+            syncFavoritesToOnlineLiked: syncFavoritesToOnlineLiked,
             pageBackgroundStyle: nil,
             pageBackgroundImageName: nil,
             pageBackgroundDim: nil,
@@ -275,7 +302,7 @@ final class AppSettings {
         playerHeaderYOffset = min(80, max(0, snapshot.playerHeaderYOffset ?? playerHeaderYOffset))
         animatedArtworkEnabled = snapshot.animatedArtworkEnabled ?? animatedArtworkEnabled
         lockScreenFullScreenEffect = snapshot.lockScreenFullScreenEffect ?? lockScreenFullScreenEffect
-        onlineSearchEnabled = snapshot.onlineSearchEnabled ?? onlineSearchEnabled
+        syncFavoritesToOnlineLiked = snapshot.syncFavoritesToOnlineLiked ?? syncFavoritesToOnlineLiked
         if let baseURL = snapshot.onlineAPIBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
            !baseURL.isEmpty {
             onlineAPIBaseURL = baseURL
@@ -322,7 +349,7 @@ final class AppSettings {
         playerHeaderYOffset: 0,
         animatedArtworkEnabled: true,
         lockScreenFullScreenEffect: true,
-        onlineSearchEnabled: false,
+        onlineSearchEnabled: true,
         onlineAPIBaseURL: "https://music.163.com",
         pageBackgroundStyle: PageBackgroundStyle.system.rawValue,
         pageBackgroundImageName: nil,

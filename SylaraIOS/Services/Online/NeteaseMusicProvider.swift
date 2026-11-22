@@ -379,9 +379,11 @@ extension NeteaseMusicProvider {
     func userPlaylists(userID: Int64) async throws -> [NeteasePlaylist] {
         // NetEase caches this route server-side for a few minutes after a
         // subscribe or unsubscribe — the freshly collected playlist then only
-        // shows up on the next pull minutes later. A timestamp in the body is
-        // the accepted cache-buster: the handler ignores it, but the cached copy
-        // no longer matches.
+        // shows up on the next pull minutes later. The timestamp travels twice
+        // on purpose: once in the encrypted body and once in the URL, because a
+        // CDN cache is keyed on the URL and cannot see the body at all. Both are
+        // ignored by the handler; their only job is to make every request — and
+        // every cache entry — unique.
         let data = try await weapiData(
             "user/playlist",
             body: [
@@ -390,7 +392,8 @@ extension NeteaseMusicProvider {
                 "offset": 0,
                 "includeVideo": true,
                 "timestamp": Int(Date().timeIntervalSince1970 * 1000),
-            ]
+            ],
+            cacheBust: true
         )
         let response = try decode(PlaylistsResponse.self, from: data)
         return (response.playlist ?? []).compactMap { item in
@@ -829,7 +832,11 @@ extension NeteaseMusicProvider {
         return data
     }
 
-    private func weapiData(_ path: String, body: [String: Any]) async throws -> Data {
+    private func weapiData(
+        _ path: String,
+        body: [String: Any],
+        cacheBust: Bool = false
+    ) async throws -> Data {
         var object = body
         // Read routes mostly ignore it, but the platform rejects some of them
         // without a token that matches the cookie, and sending it costs nothing.
@@ -842,7 +849,12 @@ extension NeteaseMusicProvider {
             // rejecting it, and both mean "this request cannot be made".
             throw OnlineMusicError.encryptionRejected
         }
-        guard let url = URL(string: "\(baseURL.absoluteString)/weapi/\(path)") else {
+        // 时间戳进 URL：网关/CDN 的缓存按 URL 键，看不到加密后的 body。
+        var urlString = "\(baseURL.absoluteString)/weapi/\(path)"
+        if cacheBust {
+            urlString += "?_t=\(Int(Date().timeIntervalSince1970 * 1000))"
+        }
+        guard let url = URL(string: urlString) else {
             throw OnlineMusicError.notConfigured
         }
         let data = try await http.post(

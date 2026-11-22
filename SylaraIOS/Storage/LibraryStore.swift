@@ -1,4 +1,5 @@
 import AVFoundation
+import CloudKit
 import Foundation
 import MediaPlayer
 import Observation
@@ -1644,6 +1645,110 @@ final class LibraryStore {
             importedPlaylistCount += 1
         }
         return importedPlaylistCount
+    }
+
+    // MARK: - iCloud 同步
+
+    /// iCloud 同步的状态展示。错误用独立字段而不是复用 `errorPresentation`：
+    /// 自动同步的失败不应该打断用户正在做的事，也不该弹窗。
+    private(set) var cloudSyncState: CloudSyncState = .idle
+    private(set) var cloudSyncIssue: String?
+
+    enum CloudSyncState: Equatable {
+        case idle
+        case working
+    }
+
+    private static let cloudRecordType = "SylaraBackup"
+    private static let cloudRecordName = "collections"
+    /// 自动同步的最小间隔。前台激活很频繁，每次激活都拉取上传会把 iCloud 当
+    /// 心跳用；十分钟对「歌单与喜爱」这种数据是合适的粒度。
+    private static let cloudAutoSyncInterval: TimeInterval = 10 * 60
+
+    /// 到点自动同步（拉取合并 + 回传）。前台激活时调用，内部自带节流。
+    func autoSyncCloudIfDue() {
+        guard UserDefaults.standard.bool(forKey: SettingKey.cloudSyncEnabled.rawValue) else { return }
+        if let last = UserDefaults.standard.object(forKey: SettingKey.cloudLastSyncAt.rawValue) as? Date,
+           Date().timeIntervalSince(last) < Self.cloudAutoSyncInterval {
+            return
+        }
+        Task { @MainActor in
+            await syncWithCloud(force: false)
+        }
+    }
+
+    /// 与 iCloud 私有库对齐「歌单与喜爱」。
+    ///
+    /// 整份集合是一个 JSON 快照，放在一条记录里。选择整快照而不是逐条记录：
+    /// 条目级同步要处理删除、冲突、增量，复杂度数倍于此，而本应用的导入已经
+    /// 自带合并语义（按歌曲信息匹配、同名歌单合并）——「拉取即合并，合并后
+    /// 回传」就能让多台设备收敛到同一份超集。
+    ///
+    /// 已知取舍：**删除不会跨设备同步**。本地删掉一首歌，下一次拉取会把它从
+    /// 云端快照里带回来。条目级删除同步是下一阶段的活。
+    @discardableResult
+    func syncWithCloud(force: Bool = false) async -> Bool {
+        guard force || UserDefaults.standard.bool(forKey: SettingKey.cloudSyncEnabled.rawValue) else {
+            return false
+        }
+        cloudSyncState = .working
+        defer { cloudSyncState = .idle }
+
+        do {
+            let container = CKContainer.default()
+            let status = try await container.accountStatus()
+            guard status == .available else {
+                cloudSyncIssue = "未登录 iCloud 或 iCloud 不可用，稍后再试。"
+                return false
+            }
+            let database = container.privateCloudDatabase
+            let recordID = CKRecord.ID(recordName: Self.cloudRecordName)
+
+            // 远端快照与本地上次已知版本不同，才值得合并一次——同一个设备反复
+            // 拉自己刚上传的内容是纯浪费。
+            var record = try? await database.record(for: recordID)
+            let remoteChanged = record?.modificationDate != lastKnownCloudChange
+            if remoteChanged, let record, let asset = record["snapshot"] as? CKAsset,
+               let url = asset.fileURL, let data = try? Data(contentsOf: url) {
+                importLibraryCollections(from: data)
+            }
+
+            // 合并后的本地状态回传：另一台设备下一次拉取就能看到并集。
+            let data = try exportLibraryCollections()
+            let target = record ?? CKRecord(recordType: Self.cloudRecordType, recordID: recordID)
+            let temporary = FileManager.default.temporaryDirectory
+                .appendingPathComponent("sylara-cloud-\(UUID().uuidString).json")
+            try data.write(to: temporary, options: .atomic)
+            target["snapshot"] = CKAsset(fileURL: temporary)
+            let saved = try await database.save(target)
+            try? FileManager.default.removeItem(at: temporary)
+
+            lastKnownCloudChange = saved.modificationDate
+            UserDefaults.standard.set(Date(), forKey: SettingKey.cloudLastSyncAt.rawValue)
+            cloudSyncIssue = nil
+            return true
+        } catch {
+            cloudSyncIssue = error.localizedDescription
+            AppLog.log("iCloud sync failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// 上次已知的远端修改时间。存 UserDefaults：跨启动仍能判断「远端是不是
+    /// 被另一台设备动过」。
+    private var lastKnownCloudChange: Date? {
+        get { UserDefaults.standard.object(forKey: SettingKey.cloudLastKnownChange.rawValue) as? Date }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue, forKey: SettingKey.cloudLastKnownChange.rawValue)
+            } else {
+                UserDefaults.standard.removeObject(forKey: SettingKey.cloudLastKnownChange.rawValue)
+            }
+        }
+    }
+
+    var cloudLastSyncAt: Date? {
+        UserDefaults.standard.object(forKey: SettingKey.cloudLastSyncAt.rawValue) as? Date
     }
 
     /// `accounts` are passed in rather than read here: the store has no business

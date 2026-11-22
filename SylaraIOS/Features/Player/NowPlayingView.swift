@@ -5,15 +5,17 @@ import UIKit
 /// What the player's song menu can present. Mirrors `OnlineSheet`: one enum
 /// driving a single `.sheet(item:)` instead of stacked sheet modifiers.
 private enum NowPlayingSheet: Identifiable {
-    case localPlaylist(Song)
-    case onlinePlaylist(OnlineTrack)
+    // 数组形态与在线列表的多选共用同一组选择器：选择器本身就该按「一批歌」设计，
+    // 单首只是长度为 1 的批次。
+    case localPlaylist([Song])
+    case onlinePlaylist([OnlineTrack])
 
     var id: String {
         switch self {
-        case .localPlaylist(let song):
-            return "local-\(song.id.uuidString)"
-        case .onlinePlaylist(let track):
-            return "online-\(track.providerID)-\(track.externalID)"
+        case .localPlaylist(let songs):
+            return "local-" + songs.map(\.id.uuidString).joined(separator: ",")
+        case .onlinePlaylist(let tracks):
+            return "online-" + tracks.map(\.externalID).joined(separator: ",")
         }
     }
 }
@@ -80,10 +82,10 @@ struct NowPlayingView: View {
         .preferredColorScheme(.dark)
         .sheet(item: $sheet) { presented in
             switch presented {
-            case .localPlaylist(let song):
-                PlaylistPickerSheet(songs: [song])
-            case .onlinePlaylist(let track):
-                OnlinePlaylistPickerSheet(track: track)
+            case .localPlaylist(let songs):
+                PlaylistPickerSheet(songs: songs)
+            case .onlinePlaylist(let tracks):
+                OnlinePlaylistPickerSheet(tracks: tracks)
             }
         }
         .onAppear {
@@ -175,7 +177,7 @@ struct NowPlayingView: View {
         }
 
         Button {
-            sheet = .localPlaylist(song)
+            sheet = .localPlaylist([song])
         } label: {
             Label("加入本地歌单", systemImage: "music.note.list")
         }
@@ -195,7 +197,7 @@ struct NowPlayingView: View {
                 Label("收藏到我喜欢", systemImage: "heart.circle")
             }
             Button {
-                sheet = .onlinePlaylist(track)
+                sheet = .onlinePlaylist([track])
             } label: {
                 Label("加入在线歌单", systemImage: "text.badge.plus")
             }

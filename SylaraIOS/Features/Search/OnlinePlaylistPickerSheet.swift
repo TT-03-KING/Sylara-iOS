@@ -7,7 +7,8 @@ import SwiftUI
 /// like call) rather than accepting track inserts. Offering either here would
 /// produce a request that fails after the user has already committed to it.
 struct OnlinePlaylistPickerSheet: View {
-    let track: OnlineTrack
+    /// 一批歌。单首只是长度为 1 的批次——多选加入和单首加入走同一个选择器。
+    let tracks: [OnlineTrack]
 
     @Environment(\.dismiss) private var dismiss
     @Environment(OnlineMusicService.self) private var online
@@ -121,8 +122,8 @@ struct OnlinePlaylistPickerSheet: View {
         Task { @MainActor in
             defer { isWorking = false }
             do {
-                try await online.addToPlaylist(playlist, tracks: [track])
-                library.notify("已加入《\(playlist.displayName)》")
+                try await online.addToPlaylist(playlist, tracks: tracks)
+                library.notify("已加入《\(playlist.displayName)》\(tracks.count) 首")
                 dismiss()
             } catch {
                 report(error, title: "加入歌单失败")
@@ -139,8 +140,8 @@ struct OnlinePlaylistPickerSheet: View {
             defer { isWorking = false }
             do {
                 let created = try await online.createPlaylist(named: name)
-                try await online.addToPlaylist(created, tracks: [track])
-                library.notify("已新建《\(created.displayName)》并加入")
+                try await online.addToPlaylist(created, tracks: tracks)
+                library.notify("已新建《\(created.displayName)》并加入 \(tracks.count) 首")
                 dismiss()
             } catch {
                 report(error, title: "加入歌单失败")

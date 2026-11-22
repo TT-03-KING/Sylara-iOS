@@ -23,6 +23,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.sylara.ios
         PRODUCT_NAME: Sylara
         INFOPLIST_FILE: SylaraIOS/Support/Info.plist
+        CODE_SIGN_ENTITLEMENTS: SylaraIOS/Sylara.entitlements
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO

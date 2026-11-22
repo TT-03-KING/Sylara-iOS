@@ -51,6 +51,10 @@ enum SettingKey: String {
     // Online source
     case onlineSearchEnabled = "sylara.ios.onlineSearchEnabled"
     case onlineAPIBaseURL = "sylara.ios.onlineAPIBaseURL"
+    case syncFavoritesToOnlineLiked = "sylara.ios.syncFavoritesToOnlineLiked"
+    case cloudSyncEnabled = "sylara.ios.cloudSyncEnabled"
+    case cloudLastSyncAt = "sylara.ios.cloudLastSyncAt"
+    case cloudLastKnownChange = "sylara.ios.cloudLastKnownChange"
     /// Account metadata and the two role pointers. Non-secret by design: the
     /// cookies live in the keychain, keyed by the slot ids stored here.
     case onlineAccounts = "sylara.ios.online.session.v1"
@@ -61,6 +65,9 @@ enum SettingKey: String {
     case pageBackgroundDim = "sylara.ios.pageBackgroundDim"
     case pageBackgroundLift = "sylara.ios.pageBackgroundLift"
     case pageBackgroundBlur = "sylara.ios.pageBackgroundBlur"
+    case pageBackgroundAlbumID = "sylara.ios.pageBackgroundAlbumID"
+    case pageBackgroundDailyDayKey = "sylara.ios.pageBackgroundDailyDayKey"
+    case pageBackgroundDailyImageName = "sylara.ios.pageBackgroundDailyImageName"
 
     // Navigation
     case selectedTab = "sylara.ios.selectedTab"

@@ -16,6 +16,8 @@ struct SearchView: View {
     @State private var searchText = ""
     /// Shared with the long-press menu; see `OnlineTrackMenuItems`.
     @State private var actions = OnlineTrackActions()
+    @State private var selection = OnlineTrackSelection()
+    @State private var isBatchWorking = false
 
     private var hasQuery: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -46,6 +48,15 @@ struct SearchView: View {
                         PageTitle(title: "搜索")
                     } else {
                         greetingTitle
+                    }
+                }
+                if hasQuery, !online.tracks.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            if selection.isActive { selection.end() } else { selection.isActive = true }
+                        } label: {
+                            Image(systemName: selection.isActive ? "checkmark.circle.fill" : "checkmark.circle")
+                        }
                     }
                 }
             }
@@ -162,11 +173,16 @@ struct SearchView: View {
         return ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(online.tracks) { track in
-                    row(
-                        track,
-                        isAdded: addedIDs.contains(track.externalID),
-                        isCurrent: currentExternalID == track.externalID
-                    )
+                    OnlineSelectableRow(
+                        active: selection.isActive,
+                        selected: selection.contains(track)
+                    ) {
+                        row(
+                            track,
+                            isAdded: addedIDs.contains(track.externalID),
+                            isCurrent: currentExternalID == track.externalID
+                        )
+                    }
                     .onAppear { online.loadMoreIfNeeded(current: track) }
                     Divider()
                         .padding(.leading, LayoutMetrics.songRowSeparatorInset)
@@ -178,6 +194,46 @@ struct SearchView: View {
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.immediately)
+        .safeAreaInset(edge: .bottom) {
+            if selection.isActive {
+                OnlineSelectionBar(
+                    selection: selection,
+                    isWorking: isBatchWorking,
+                    onSelectAll: {
+                        selection.setAll(online.tracks, selected: selection.count != online.tracks.count)
+                    },
+                    onLiked: { runBatch { await OnlineBatchAdd.liked(selection.tracks, online: online, library: library) } },
+                    onLocalPlaylist: {
+                        runBatch {
+                            let songs = await OnlineBatchAdd.resolve(selection.tracks, online: online, library: library)
+                            guard !songs.isEmpty else {
+                                library.notify("这些歌曲暂时无法加入歌单，请稍后再试")
+                                return
+                            }
+                            actions.sheet = .localPlaylist(songs)
+                            selection.end()
+                        }
+                    },
+                    onOnlinePlaylist: {
+                        let tracks = selection.tracks
+                        actions.sheet = .onlinePlaylist(tracks)
+                        selection.end()
+                    },
+                    onCancel: { selection.end() }
+                )
+                .padding(.horizontal, Sp.m)
+            }
+        }
+    }
+
+    /// 统一的批量动作包装：进度、结束清空都在一处。
+    private func runBatch(_ body: @escaping () async -> Void) {
+        guard !isBatchWorking else { return }
+        isBatchWorking = true
+        Task { @MainActor in
+            await body()
+            isBatchWorking = false
+        }
     }
 
     @ViewBuilder
@@ -220,7 +276,13 @@ struct SearchView: View {
             isCurrent: isCurrent
         )
         .contentShape(Rectangle())
-        .onTapGesture { play(track) }
+        .onTapGesture {
+            if selection.isActive {
+                selection.toggle(track)
+            } else {
+                play(track)
+            }
+        }
         .contextMenu {
             OnlineTrackMenuItems(track: track, actions: actions)
         }

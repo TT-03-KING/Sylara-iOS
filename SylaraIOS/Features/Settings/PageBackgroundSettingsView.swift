@@ -10,6 +10,7 @@ struct PageBackgroundSettingsView: View {
     @State private var pickerItem: PhotosPickerItem?
     @State private var isImporting = false
     @State private var errorMessage: String?
+    @State private var showsAlbumPicker = false
 
     var body: some View {
         @Bindable var settings = settings
@@ -32,15 +33,46 @@ struct PageBackgroundSettingsView: View {
 
                 if settings.pageBackgroundStyle == .image {
                     Section("图片") {
-                        PhotosPicker(selection: $pickerItem, matching: .images) {
-                            Label(
-                                settings.pageBackgroundImageName == nil ? "选择图片" : "更换图片",
-                                systemImage: "photo.on.rectangle"
-                            )
+                        if settings.pageBackgroundAlbumID == nil {
+                            PhotosPicker(selection: $pickerItem, matching: .images) {
+                                Label(
+                                    settings.pageBackgroundImageName == nil ? "选择图片" : "更换图片",
+                                    systemImage: "photo.on.rectangle"
+                                )
+                            }
+                            .pageRow()
                         }
-                        .pageRow()
 
-                        if settings.pageBackgroundImageName != nil {
+                        if settings.pageBackgroundAlbumID != nil {
+                            Button {
+                                showsAlbumPicker = true
+                            } label: {
+                                HStack {
+                                    Text("相簿")
+                                    Spacer(minLength: Sp.s)
+                                    Text(albumTitle)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .pageRow()
+
+                            Button(role: .destructive) {
+                                WallpaperAlbumService.disable(settings: settings)
+                            } label: {
+                                Label("关闭每日轮换", systemImage: "stop.circle")
+                            }
+                            .pageRow()
+                        } else {
+                            Button {
+                                showsAlbumPicker = true
+                            } label: {
+                                Label("从相簿每天自动换", systemImage: "calendar")
+                            }
+                            .pageRow()
+                        }
+
+                        if settings.pageBackgroundAlbumID == nil,
+                           settings.pageBackgroundImageName != nil {
                             Button(role: .destructive) {
                                 BackgroundImageStore.delete(name: settings.pageBackgroundImageName)
                                 settings.pageBackgroundImageName = nil
@@ -52,6 +84,12 @@ struct PageBackgroundSettingsView: View {
                             }
                             .pageRow()
                         }
+                    } header: {
+                        Text("图片来源")
+                    } footer: {
+                        Text(settings.pageBackgroundAlbumID == nil
+                            ? "手动选一张，或从相簿里每天自动换。"
+                            : "每天从相簿里自动换一张，手动选图会被轮换覆盖。")
                     }
                 }
 
@@ -101,6 +139,19 @@ struct PageBackgroundSettingsView: View {
         .pageSurface()
         .navigationTitle("页面背景")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showsAlbumPicker) {
+            WallpaperAlbumPickerView { album in
+                settings.pageBackgroundAlbumID = album.identifier
+                Task { @MainActor in
+                    // 选完立刻换上今天的，不用等下一次回到前台。
+                    await WallpaperAlbumService.exportTodayIfNeeded(settings: settings)
+                }
+            }
+        }
+        .task {
+            // 回到这一页时若是新的一天，先换上今天的。
+            await WallpaperAlbumService.exportTodayIfNeeded(settings: settings)
+        }
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
             Task { @MainActor in
@@ -125,6 +176,11 @@ struct PageBackgroundSettingsView: View {
         } message: {
             Text(errorMessage ?? "")
         }
+    }
+
+    private var albumTitle: String {
+        guard let id = settings.pageBackgroundAlbumID else { return "" }
+        return WallpaperAlbumService.albumTitle(identifier: id) ?? "已失效"
     }
 
     private var footerText: String {
@@ -180,5 +236,73 @@ struct PageBackgroundSettingsView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+/// 相簿选择页。权限在这一步才申请——设置页本身不该因为一个没人用的功能
+/// 弹出系统授权框。
+struct WallpaperAlbumPickerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var albums: [WallpaperAlbum] = []
+    @State private var needsPermission = true
+
+    let onSelect: (WallpaperAlbum) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if needsPermission {
+                    VStack(spacing: Sp.m) {
+                        Image(systemName: "lock.rectangle")
+                            .font(.system(size: 34))
+                            .foregroundStyle(.secondary)
+                        Button("允许访问照片") {
+                            Task { await load() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if albums.isEmpty {
+                    EmptyStateView(
+                        icon: "photo.on.rectangle.angled",
+                        title: "没有可用的相簿",
+                        message: "先在照片 App 里建一个相簿，并放入几张图。"
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(albums) { album in
+                        Button {
+                            onSelect(album)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text(album.title)
+                                Spacer(minLength: Sp.s)
+                                Text("\(album.photoCount) 张")
+                                    .foregroundStyle(.secondary)
+                                    .font(Ty.caption)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("选择相簿")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        guard await WallpaperAlbumService.requestAccess() else {
+            needsPermission = true
+            return
+        }
+        needsPermission = false
+        albums = WallpaperAlbumService.albums()
     }
 }

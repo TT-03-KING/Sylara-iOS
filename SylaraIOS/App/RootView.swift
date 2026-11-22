@@ -175,6 +175,13 @@ struct RootView: View {
                 // change the answer for a song that previously had no lyrics.
                 // The reload itself is part of the resync above.
                 lyricsService.invalidateNegativeResults()
+                // 新的一天换壁纸。只在这里做：设置页自己会做，但用户可能一整天
+                // 都不打开那页。
+                Task { @MainActor in
+                    await WallpaperAlbumService.exportTodayIfNeeded(settings: settings)
+                }
+                // iCloud 到点自动同步（内部节流，10 分钟一次起）。
+                library.autoSyncCloudIfDue()
             }
         }
     }

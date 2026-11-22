@@ -93,6 +93,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var lockScreenFullScreenEffect: Bool?
     var onlineSearchEnabled: Bool?
     var onlineAPIBaseURL: String?
+    var syncFavoritesToOnlineLiked: Bool?
     /// The signed-in session cookie, so a restored backup is signed in too.
     ///
     /// This is a bearer credential: the exported file can act as the account
@@ -135,6 +136,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         lockScreenFullScreenEffect: Bool?,
         onlineSearchEnabled: Bool? = nil,
         onlineAPIBaseURL: String? = nil,
+        syncFavoritesToOnlineLiked: Bool? = nil,
         onlineSessionCookie: String? = nil,
         onlineAccounts: [PortableOnlineAccount]? = nil,
         pageBackgroundStyle: String? = nil,
@@ -167,6 +169,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         self.lockScreenFullScreenEffect = lockScreenFullScreenEffect
         self.onlineSearchEnabled = onlineSearchEnabled
         self.onlineAPIBaseURL = onlineAPIBaseURL
+        self.syncFavoritesToOnlineLiked = syncFavoritesToOnlineLiked
         self.onlineSessionCookie = onlineSessionCookie
         self.onlineAccounts = onlineAccounts
         self.pageBackgroundStyle = pageBackgroundStyle
@@ -201,6 +204,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         lockScreenFullScreenEffect = try container.decodeIfPresent(Bool.self, forKey: .lockScreenFullScreenEffect)
         onlineSearchEnabled = try container.decodeIfPresent(Bool.self, forKey: .onlineSearchEnabled)
         onlineAPIBaseURL = try container.decodeIfPresent(String.self, forKey: .onlineAPIBaseURL)
+        syncFavoritesToOnlineLiked = try container.decodeIfPresent(Bool.self, forKey: .syncFavoritesToOnlineLiked)
         onlineSessionCookie = try container.decodeIfPresent(
             String.self,
             forKey: .onlineSessionCookie

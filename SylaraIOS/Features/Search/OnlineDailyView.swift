@@ -14,6 +14,8 @@ struct OnlineDailyView: View {
 
     /// Backs the long-press menu's sheets.
     @State private var actions = OnlineTrackActions()
+    @State private var selection = OnlineTrackSelection()
+    @State private var isBatchWorking = false
 
     private var tracks: [OnlineTrack] { online.dailyTracks }
 
@@ -37,10 +39,15 @@ struct OnlineDailyView: View {
         .onlineTrackSheets(actions)
         .navigationTitle("每日推荐")
         .navigationBarTitleDisplayMode(.inline)
-        // No trailing menu on purpose: "全部加入资料库" resolved every track
-        // silently and the songs never show up in the 音乐 tab (online rows
-        // are filtered out there), so it read as a button that does nothing.
-        // Per-song actions live in the row's long-press menu.
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    if selection.isActive { selection.end() } else { selection.isActive = true }
+                } label: {
+                    Image(systemName: selection.isActive ? "checkmark.circle.fill" : "checkmark.circle")
+                }
+            }
+        }
     }
 
     private var list: some View {
@@ -55,13 +62,24 @@ struct OnlineDailyView: View {
         return ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(tracks) { track in
-                    OnlineTrackRow(
-                        track: track,
-                        isAdded: addedIDs.contains(track.externalID),
-                        isCurrent: currentExternalID == track.externalID
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture { play(track) }
+                    OnlineSelectableRow(
+                        active: selection.isActive,
+                        selected: selection.contains(track)
+                    ) {
+                        OnlineTrackRow(
+                            track: track,
+                            isAdded: addedIDs.contains(track.externalID),
+                            isCurrent: currentExternalID == track.externalID
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .onTapGesture {
+                        if selection.isActive {
+                            selection.toggle(track)
+                        } else {
+                            play(track)
+                        }
+                    }
                     .contextMenu {
                         OnlineTrackMenuItems(track: track, actions: actions)
                     }
@@ -74,6 +92,46 @@ struct OnlineDailyView: View {
         }
         .scrollIndicators(.hidden)
         .refreshable { await online.loadHome(force: true) }
+        .safeAreaInset(edge: .bottom) {
+            if selection.isActive { selectionBar }
+        }
+    }
+
+    private var selectionBar: some View {
+        OnlineSelectionBar(
+            selection: selection,
+            isWorking: isBatchWorking,
+            onSelectAll: { selection.setAll(tracks, selected: selection.count != tracks.count) },
+            onLiked: {
+                runBatch { await OnlineBatchAdd.liked(selection.tracks, online: online, library: library) }
+            },
+            onLocalPlaylist: {
+                runBatch {
+                    let songs = await OnlineBatchAdd.resolve(selection.tracks, online: online, library: library)
+                    guard !songs.isEmpty else {
+                        library.notify("这些歌曲暂时无法加入歌单，请稍后再试")
+                        return
+                    }
+                    actions.sheet = .localPlaylist(songs)
+                    selection.end()
+                }
+            },
+            onOnlinePlaylist: {
+                actions.sheet = .onlinePlaylist(selection.tracks)
+                selection.end()
+            },
+            onCancel: { selection.end() }
+        )
+        .padding(.horizontal, Sp.m)
+    }
+
+    private func runBatch(_ body: @escaping () async -> Void) {
+        guard !isBatchWorking else { return }
+        isBatchWorking = true
+        Task { @MainActor in
+            await body()
+            isBatchWorking = false
+        }
     }
 
     private func play(_ track: OnlineTrack) {

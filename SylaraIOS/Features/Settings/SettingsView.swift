@@ -24,8 +24,6 @@ struct SettingsView: View {
     /// The picker has no notion of "how long is left", so it reads as "关闭" when
     /// no timer is armed and remembers the last choice otherwise.
     @State private var lastSleepTimerMinutes = 30
-    @State private var isRunningSelfCheck = false
-    @State private var selfCheckReport: String?
 
     var body: some View {
         Form {
@@ -36,7 +34,6 @@ struct SettingsView: View {
                 appearanceSection
                 lyricsEntrySection
                 librarySection
-                onlineSection
                 otherSection
             }
             .pageRow()
@@ -60,21 +57,6 @@ struct SettingsView: View {
         // results from an address the user no longer uses.
         .onChange(of: settings.onlineAPIBaseURL) { _, _ in
             online.clearHome()
-        }
-        .onChange(of: settings.onlineSearchEnabled) { _, enabled in
-            online.clearHome()
-            if enabled { Task { await online.loadHome(force: true) } }
-        }
-        .alert(
-            "连接自检",
-            isPresented: Binding(
-                get: { selfCheckReport != nil },
-                set: { if !$0 { selfCheckReport = nil } }
-            )
-        ) {
-            Button("知道了", role: .cancel) {}
-        } message: {
-            Text(selfCheckReport ?? "")
         }
     }
 
@@ -121,8 +103,6 @@ struct SettingsView: View {
             }
         } header: {
             Text("播放")
-        } footer: {
-            Text("和播放队列面板、播放器菜单里的是同一组设置，改一处三处自动同步。")
         }
     }
 
@@ -216,6 +196,14 @@ struct SettingsView: View {
                             player.refreshNowPlaying()
                         }
                 }
+            }
+
+            SettingsRow(
+                title: "收藏同步到在线喜欢",
+                detail: "在线歌曲收藏时写入网易云「我喜欢的音乐」"
+            ) {
+                Toggle("收藏同步到在线喜欢", isOn: $settings.syncFavoritesToOnlineLiked)
+                    .labelsHidden()
             }
 
             NavigationLink {
@@ -321,79 +309,6 @@ struct SettingsView: View {
             return "\(content.displayName) · \(label)"
         }
         return content.displayName
-    }
-
-    /// Off by default, and the address stays editable.
-    ///
-    /// The endpoints behind an online source are not something this app
-    /// controls: they move, they rate-limit, and a user who runs a mirror
-    /// should be able to point at it without waiting for a release.
-    private var onlineSection: some View {
-        @Bindable var settings = settings
-
-        return Section {
-            SettingsRow(
-                title: "在线搜索",
-                detail: "在「搜索」页查找在线歌曲"
-            ) {
-                Toggle("在线搜索", isOn: $settings.onlineSearchEnabled)
-                    .labelsHidden()
-            }
-
-            NavigationLink {
-                OnlineAccountsView()
-            } label: {
-                SettingsLinkRow(
-                    title: "账号与权益",
-                    summary: accountSummary
-                )
-            }
-            .pageRow()
-            .disabled(!settings.onlineSearchEnabled)
-
-            SettingsRow(title: "音源地址") {
-                TextField("https://music.163.com", text: $settings.onlineAPIBaseURL)
-                    .multilineTextAlignment(.trailing)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-            }
-            .disabled(!settings.onlineSearchEnabled)
-
-            // Says *why* the address cannot be used instead of letting the search
-            // page claim nothing is configured.
-            if settings.onlineSearchEnabled, let issue = online.configurationIssue {
-                Text(issue)
-                    .font(Ty.caption)
-                    .foregroundStyle(.red)
-            }
-
-            SettingsRow(
-                title: "连接自检",
-                detail: "逐个检查搜索、直链和歌词接口"
-            ) {
-                Button(isRunningSelfCheck ? "检查中…" : "开始") {
-                    isRunningSelfCheck = true
-                    Task { @MainActor in
-                        // Reset on every exit path. A flag left true by an early
-                        // return disabled the button for the rest of the session.
-                        defer { isRunningSelfCheck = false }
-                        selfCheckReport = await online.runSelfCheck()
-                    }
-                }
-                .buttonStyle(.borderless)
-                .disabled(isRunningSelfCheck)
-            }
-            .disabled(!settings.onlineSearchEnabled)
-        } header: {
-            Text("在线音乐")
-        } footer: {
-            Text(
-                "开启后可在「搜索」页查找在线歌曲。在线歌曲会作为记录加入资料库，"
-                    + "不下载音频，播放时实时向音源请求播放地址。"
-                    + "音质上限取决于音源接口，目前为 128K。"
-            )
-        }
     }
 
     // MARK: - 其他

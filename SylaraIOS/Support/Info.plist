@@ -17,11 +17,13 @@
 	<key>CFBundlePackageType</key>
 	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
 	<key>CFBundleShortVersionString</key>
-	<string>5.7</string>
+	<string>6.0</string>
 	<key>CFBundleVersion</key>
-	<string>28</string>
+	<string>29</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>用于选择相簿作为每日轮换的页面背景。</string>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Sylara 需要读取系统媒体库中的音乐，以便在你的本地音乐资料库中浏览和播放。</string>
 	<key>UIBackgroundModes</key>

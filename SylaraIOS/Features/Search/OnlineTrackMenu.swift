@@ -13,16 +13,17 @@ import SwiftUI
 /// SwiftUI keeps a single presentation per view, so on some iOS versions only the
 /// last one ever appears and the other menu entries look dead.
 enum OnlineSheet: Identifiable {
-    case onlinePlaylist(OnlineTrack)
-    case localPlaylist(Song)
+    case onlinePlaylist([OnlineTrack])
+    case localPlaylist([Song])
     case login
 
     var id: String {
         switch self {
-        case .onlinePlaylist(let track):
-            return "online-\(track.providerID)-\(track.externalID)"
-        case .localPlaylist(let song):
-            return "local-\(song.id.uuidString)"
+        case .onlinePlaylist(let tracks):
+            // 数组的连接串就是身份：多选加入时勾选集合变了，选择器就该重建。
+            return "online-" + tracks.map(\.externalID).joined(separator: ",")
+        case .localPlaylist(let songs):
+            return "local-" + songs.map(\.id.uuidString).joined(separator: ",")
         case .login:
             return "login"
         }
@@ -52,10 +53,10 @@ private struct OnlineTrackSheetModifier: ViewModifier {
         content
             .sheet(item: $actions.sheet) { sheet in
                 switch sheet {
-                case .onlinePlaylist(let track):
-                    OnlinePlaylistPickerSheet(track: track)
-                case .localPlaylist(let song):
-                    PlaylistPickerSheet(songs: [song])
+                case .onlinePlaylist(let tracks):
+                    OnlinePlaylistPickerSheet(tracks: tracks)
+                case .localPlaylist(let songs):
+                    PlaylistPickerSheet(songs: songs)
                 case .login:
                     OnlineLoginSheet()
                 }
@@ -88,7 +89,7 @@ struct OnlineTrackMenuItems: View {
                 Label("收藏到我喜欢", systemImage: "heart")
             }
             Button {
-                actions.sheet = .onlinePlaylist(track)
+                actions.sheet = .onlinePlaylist([track])
             } label: {
                 Label("加入在线歌单", systemImage: "text.badge.plus")
             }
@@ -156,7 +157,7 @@ struct OnlineTrackMenuItems: View {
                 )
                 return
             }
-            actions.sheet = .localPlaylist(song)
+            actions.sheet = .localPlaylist([song])
         }
     }
 }
