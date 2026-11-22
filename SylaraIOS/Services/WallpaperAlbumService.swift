@@ -10,6 +10,8 @@ struct WallpaperAlbum: Identifiable, Hashable {
     let identifier: String
     let title: String
     let photoCount: Int
+
+    var id: String { identifier }
 }
 
 enum WallpaperAlbumService {
