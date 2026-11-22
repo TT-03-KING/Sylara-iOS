@@ -52,9 +52,6 @@ enum SettingKey: String {
     case onlineSearchEnabled = "sylara.ios.onlineSearchEnabled"
     case onlineAPIBaseURL = "sylara.ios.onlineAPIBaseURL"
     case syncFavoritesToOnlineLiked = "sylara.ios.syncFavoritesToOnlineLiked"
-    case cloudSyncEnabled = "sylara.ios.cloudSyncEnabled"
-    case cloudLastSyncAt = "sylara.ios.cloudLastSyncAt"
-    case cloudLastKnownChange = "sylara.ios.cloudLastKnownChange"
     /// Account metadata and the two role pointers. Non-secret by design: the
     /// cookies live in the keychain, keyed by the slot ids stored here.
     case onlineAccounts = "sylara.ios.online.session.v1"

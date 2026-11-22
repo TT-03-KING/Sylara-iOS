@@ -22,6 +22,12 @@
 	<string>29</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于在同一 Wi-Fi 下与另一台设备同步歌单与喜爱。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_sylara-sync._tcp</string>
+	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>用于选择相簿作为每日轮换的页面背景。</string>
 	<key>NSAppleMusicUsageDescription</key>

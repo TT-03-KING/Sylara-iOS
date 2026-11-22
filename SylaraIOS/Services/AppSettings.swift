@@ -116,11 +116,6 @@ final class AppSettings {
     var syncFavoritesToOnlineLiked: Bool {
         didSet { defaults.set(syncFavoritesToOnlineLiked, forKey: SettingKey.syncFavoritesToOnlineLiked.rawValue) }
     }
-    /// iCloud 数据同步（歌单与喜爱）。默认关：它需要登录 iCloud 并占用同步
-    /// 流量，是一个用户要主动选择进入的能力。
-    var cloudSyncEnabled: Bool {
-        didSet { defaults.set(cloudSyncEnabled, forKey: SettingKey.cloudSyncEnabled.rawValue) }
-    }
 
     /// What sits behind every page.
     var pageBackgroundStyle: PageBackgroundStyle {
@@ -221,7 +216,6 @@ final class AppSettings {
         onlineSearchEnabled = true
         onlineAPIBaseURL = defaults.string(forKey: SettingKey.onlineAPIBaseURL.rawValue) ?? "https://music.163.com"
         syncFavoritesToOnlineLiked = defaults.object(forKey: SettingKey.syncFavoritesToOnlineLiked.rawValue) as? Bool ?? false
-        cloudSyncEnabled = defaults.object(forKey: SettingKey.cloudSyncEnabled.rawValue) as? Bool ?? false
         pageBackgroundStyle = PageBackgroundStyle(
             rawValue: defaults.string(forKey: SettingKey.pageBackgroundStyle.rawValue) ?? ""
         ) ?? .system

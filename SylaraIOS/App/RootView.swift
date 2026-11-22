@@ -180,8 +180,6 @@ struct RootView: View {
                 Task { @MainActor in
                     await WallpaperAlbumService.exportTodayIfNeeded(settings: settings)
                 }
-                // iCloud 到点自动同步（内部节流，10 分钟一次起）。
-                library.autoSyncCloudIfDue()
             }
         }
     }

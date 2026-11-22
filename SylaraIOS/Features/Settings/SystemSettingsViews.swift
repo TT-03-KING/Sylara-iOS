@@ -37,6 +37,7 @@ struct DataBackupView: View {
     @State private var isClearing = false
     /// Size of the on-disk cover cache, read off the main thread.
     @State private var coverCacheBytes: Int64?
+    @State private var localSync = LocalSyncService()
     @State private var isRunningSelfCheck = false
     @State private var selfCheckReport: String?
 
@@ -44,53 +45,39 @@ struct DataBackupView: View {
 
     // body 拆小：iCloud 与在线音乐并入本页后，整个 Form 曾大到编译器无法在
     // 合理时间内完成类型检查，每个小节单独成属性，body 只做拼装。
-    private var cloudSection: some View {
-        @Bindable var settings = settings
-        return Section {
-                    Toggle("iCloud 同步", isOn: Binding(
-                        get: { settings.cloudSyncEnabled },
-                        set: { enabled in
-                            settings.cloudSyncEnabled = enabled
-                            if enabled {
-                                // 打开即做第一次全量对齐。
-                                Task { @MainActor in
-                                    await library.syncWithCloud(force: true)
-                                }
-                            }
-                        }
-                    ))
-                    if settings.cloudSyncEnabled {
-                        if let issue = library.cloudSyncIssue {
-                            Text(issue)
-                                .font(Ty.caption)
-                                .foregroundStyle(.red)
-                        }
-                        Text(lastSyncText)
-                            .font(Ty.caption)
-                            .foregroundStyle(.secondary)
-
-                        Button {
-                            Task { @MainActor in
-                                let ok = await library.syncWithCloud(force: true)
-                                if ok { library.notify("已与 iCloud 同步") }
-                            }
-                        } label: {
-                            if library.cloudSyncState == .working {
-                                HStack(spacing: Sp.xs) {
-                                    ProgressView()
-                                    Text("同步中…")
-                                }
-                            } else {
-                                Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
-                            }
-                        }
-                        .disabled(library.cloudSyncState == .working)
+    private var syncSection: some View {
+        Section {
+            Button {
+                startLocalSync()
+            } label: {
+                if localSync.isRunning {
+                    HStack(spacing: Sp.xs) {
+                        ProgressView()
+                        Text("正在寻找附近设备…")
                     }
-                } header: {
-                    Text("iCloud")
-                } footer: {
-                    Text("歌单与喜爱在登录同一 iCloud 的设备间合并同步；删除不会跨设备同步。")
+                } else {
+                    Label("与附近设备同步", systemImage: "arrow.triangle.2.circlepath")
                 }
+            }
+            .disabled(localSync.isRunning)
+
+            switch localSync.phase {
+            case .finished:
+                Label("已同步，歌单与喜爱已合并", systemImage: "checkmark.circle")
+                    .font(Ty.caption)
+                    .foregroundStyle(.secondary)
+            case .failed(let reason):
+                Text(reason)
+                    .font(Ty.caption)
+                    .foregroundStyle(.secondary)
+            default:
+                EmptyView()
+            }
+        } header: {
+            Text("同步")
+        } footer: {
+            Text("两台设备连同一个 Wi-Fi，都点一次。同步歌单与喜爱，不含音频文件。")
+        }
     }
 
     private var onlineSection: some View {
@@ -139,7 +126,7 @@ struct DataBackupView: View {
             // Carries the translucent row surface down to every section while a
             // page background is on; a no-op otherwise.
             Group {
-                cloudSection
+                syncSection
 
                 onlineSection
 
@@ -333,9 +320,22 @@ struct DataBackupView: View {
         )
     }
 
-    private var lastSyncText: String {
-        guard let date = library.cloudLastSyncAt else { return "尚未同步" }
-        return "上次同步：" + date.formatted(date: .abbreviated, time: .shortened)
+    /// 局域网同步：导出本机快照交给服务去交换，对方快照回来时走与「导入歌单与
+    /// 喜爱」相同的合并路径。
+    private func startLocalSync() {
+        guard !localSync.isRunning else { return }
+        do {
+            let snapshot = try library.exportLibraryCollections()
+            localSync.start(snapshot: snapshot) { incoming in
+                library.importLibraryCollections(from: incoming)
+                library.notify("已与附近设备同步")
+            }
+        } catch {
+            library.errorPresentation = AppErrorPresentation(
+                title: "同步失败",
+                message: error.localizedDescription
+            )
+        }
     }
 
     private var accountSummary: String {

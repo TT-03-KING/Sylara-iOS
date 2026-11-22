@@ -194,7 +194,8 @@ struct SearchView: View {
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.immediately)
-        .safeAreaInset(edge: .bottom) {
+        // 浮层而不是 safeAreaInset：见 OnlineDailyView 里的说明（黑边来源）。
+        .overlay(alignment: .bottom) {
             if selection.isActive {
                 OnlineSelectionBar(
                     selection: selection,
@@ -222,6 +223,7 @@ struct SearchView: View {
                     onCancel: { selection.end() }
                 )
                 .padding(.horizontal, Sp.m)
+                .padding(.bottom, LayoutMetrics.miniPlayerTotalHeight + Sp.s)
             }
         }
     }

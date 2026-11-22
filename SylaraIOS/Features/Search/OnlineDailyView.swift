@@ -92,8 +92,15 @@ struct OnlineDailyView: View {
         }
         .scrollIndicators(.hidden)
         .refreshable { await online.loadHome(force: true) }
-        .safeAreaInset(edge: .bottom) {
-            if selection.isActive { selectionBar }
+        // 用浮层而不是 safeAreaInset：inset 会削掉底部内容，迷你播放条后面的
+        // 画面没了，它的毛玻璃采样不到颜色就渲染成一条黑边。浮层让内容继续
+        // 铺到屏幕底部，播放条保持原本的观感。
+        .overlay(alignment: .bottom) {
+            if selection.isActive {
+                selectionBar
+                    .padding(.bottom, LayoutMetrics.miniPlayerTotalHeight + Sp.s)
+                    .transition(.opacity)
+            }
         }
     }
 
