@@ -117,6 +117,17 @@ final class AppSettings {
         didSet { defaults.set(syncFavoritesToOnlineLiked, forKey: SettingKey.syncFavoritesToOnlineLiked.rawValue) }
     }
 
+    /// 局域网同步时广播的本机名称。空字符串表示「用系统推断的默认名」。
+    ///
+    /// 需要用户能改，是因为 iOS 16 起 `UIDevice.current.name` 对没有相应权限
+    /// 的包只会返回 "iPhone"/"iPad"——个人自签永远拿不到真实设备名，两台手机
+    /// 于是在列表里都叫 "iPhone"，根本分不出哪台是哪台。
+    ///
+    /// 不进导出文件：这是这台设备的名字，挪到另一台上只会有两个同名设备。
+    var deviceName: String {
+        didSet { defaults.set(deviceName, forKey: SettingKey.deviceName.rawValue) }
+    }
+
     /// What sits behind every page.
     var pageBackgroundStyle: PageBackgroundStyle {
         didSet { defaults.set(pageBackgroundStyle.rawValue, forKey: SettingKey.pageBackgroundStyle.rawValue) }
@@ -219,6 +230,7 @@ final class AppSettings {
         onlineSearchEnabled = true
         onlineAPIBaseURL = defaults.string(forKey: SettingKey.onlineAPIBaseURL.rawValue) ?? "https://music.163.com"
         syncFavoritesToOnlineLiked = true
+        deviceName = defaults.string(forKey: SettingKey.deviceName.rawValue) ?? ""
         pageBackgroundStyle = PageBackgroundStyle(
             rawValue: defaults.string(forKey: SettingKey.pageBackgroundStyle.rawValue) ?? ""
         ) ?? .system

@@ -46,7 +46,20 @@ struct DataBackupView: View {
     // body 拆小：iCloud 与在线音乐并入本页后，整个 Form 曾大到编译器无法在
     // 合理时间内完成类型检查，每个小节单独成属性，body 只做拼装。
     private var syncSection: some View {
-        Section {
+        @Bindable var settings = settings
+
+        return Section {
+            SettingsRow(
+                title: "本机名称",
+                detail: "附近设备列表里显示的名字"
+            ) {
+                TextField(LocalSyncService.defaultDeviceName, text: $settings.deviceName)
+                    .multilineTextAlignment(.trailing)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+            }
+            .pageRow()
+
             switch localSync.phase {
             case .idle:
                 Button {
@@ -110,7 +123,7 @@ struct DataBackupView: View {
         } header: {
             Text("同步")
         } footer: {
-            Text("两台设备打开这一页，在任意一台上点对方的设备名即可。同步歌单与喜爱，不含音频文件。")
+            Text("两台设备打开这一页，在任意一台上点对方的设备名即可。同步歌单与喜爱，不含音频文件。\n系统不再把真实设备名交给自签的 App，列表里想看到自己的名字，就在上面「本机名称」里填一次。")
         }
     }
 
@@ -360,7 +373,7 @@ struct DataBackupView: View {
         guard !localSync.isBrowsing else { return }
         do {
             let snapshot = try library.exportLibraryCollections()
-            localSync.startBrowsing(snapshot: snapshot) { incoming in
+            localSync.startBrowsing(snapshot: snapshot, deviceName: settings.deviceName) { incoming in
                 library.importLibraryCollections(from: incoming)
                 library.notify("已与附近设备同步")
             }

@@ -56,6 +56,10 @@ enum SettingKey: String {
     /// cookies live in the keychain, keyed by the slot ids stored here.
     case onlineAccounts = "sylara.ios.online.session.v1"
 
+    /// 局域网同步时广播的本机名称。iOS 16 起 `UIDevice.current.name` 对没有
+    /// 相应权限的包只会返回 "iPhone"，所以真名要由用户自己填一次。
+    case deviceName = "sylara.ios.deviceName"
+
     // Page background
     case pageBackgroundStyle = "sylara.ios.pageBackgroundStyle"
     case pageBackgroundImageName = "sylara.ios.pageBackgroundImageName"

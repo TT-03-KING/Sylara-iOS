@@ -56,12 +56,17 @@ final class LocalSyncService {
     private var didMerge = false
     private var mergeHandler: ((Data) -> Void)?
     private var snapshot: Data?
+    /// 本次搜索广播出去的名字（不含会话标记）。
+    private var broadcastName = ""
 
     var isBrowsing: Bool { phase == .browsing }
 
     /// 打开搜索：同时开始广播自己与浏览别人。两台设备都要处于这个状态，任何
     /// 一台在列表里点对方即可发起交换。
-    func startBrowsing(snapshot: Data, merge: @escaping (Data) -> Void) {
+    ///
+    /// `deviceName` 由调用方从设置里取：iOS 16 起系统不再把真实设备名交给
+    /// 没有相应权限的包（自签永远没有），只能自己命名一次。
+    func startBrowsing(snapshot: Data, deviceName: String, merge: @escaping (Data) -> Void) {
         switch phase {
         case .browsing, .exchanging:
             return
@@ -69,6 +74,8 @@ final class LocalSyncService {
             break
         }
         self.snapshot = snapshot
+        let cleaned = Self.sanitized(deviceName)
+        broadcastName = cleaned.isEmpty ? Self.defaultDeviceName : cleaned
         mergeHandler = merge
         didMerge = false
         peers = []
@@ -104,7 +111,7 @@ final class LocalSyncService {
         do {
             let listener = try NWListener(using: .tcp)
             listener.service = NWListener.Service(
-                name: "\(Self.deviceName)~\(sessionTag)",
+                name: "\(broadcastName)~\(sessionTag)",
                 type: Self.serviceType
             )
             listener.newConnectionHandler = { [weak self] connection in
@@ -279,7 +286,35 @@ final class LocalSyncService {
         }
     }
 
-    private static var deviceName: String {
-        UIDevice.current.name.isEmpty ? "Sylara" : UIDevice.current.name
+    // MARK: - 本机名称
+
+    /// 用户没填名字时用的默认名。
+    ///
+    /// iOS 16 之后 `UIDevice.current.name` 只返回机型名（"iPhone"），因为它被
+    /// 当成隐私数据了。两台手机于是都叫 "iPhone"，列表里根本无法区分——所以
+    /// 默认名后面缀一小段本机标识，至少让它不重名。用户想要真名，去设置里填。
+    static var defaultDeviceName: String {
+        let system = sanitized(UIDevice.current.name)
+        let generic = ["iphone", "ipad", "ipod touch", "apple vision pro", "simulator"]
+        if !system.isEmpty, !generic.contains(system.lowercased()) {
+            return system
+        }
+        let model = sanitized(UIDevice.current.model)
+        let base = model.isEmpty ? (system.isEmpty ? "Sylara" : system) : model
+        guard let suffix = UIDevice.current.identifierForVendor?.uuidString
+            .replacingOccurrences(of: "-", with: "")
+            .prefix(4) else {
+            return base
+        }
+        return "\(base) \(suffix)"
+    }
+
+    /// Bonjour 的服务名有长度上限（63 字节），且 `/` `~` 之类的字符会被我们
+    /// 自己的分隔协议误读，所以统一过一遍。
+    static func sanitized(_ name: String) -> String {
+        let trimmed = name
+            .replacingOccurrences(of: "~", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(trimmed.prefix(24))
     }
 }
