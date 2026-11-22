@@ -46,7 +46,7 @@ struct DataBackupView: View {
     // 合理时间内完成类型检查，每个小节单独成属性，body 只做拼装。
     private var cloudSection: some View {
         @Bindable var settings = settings
-        return Section("iCloud") {
+        return Section {
                     Toggle("iCloud 同步", isOn: Binding(
                         get: { settings.cloudSyncEnabled },
                         set: { enabled in
