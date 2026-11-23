@@ -26,6 +26,8 @@ struct OnlineAccountsView: View {
             }
             footerSection
         }
+        // 与其他设置页共用壁纸/页面背景，否则裸 Form 保留系统 grouped 底色（深色下发黑）
+        .pageSurface()
         .navigationTitle("账号与权益")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $loginRole) { role in

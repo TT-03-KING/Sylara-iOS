@@ -374,7 +374,8 @@ final class OnlineMusicService {
                         isPreview: stream.isPreview,
                         previewSeconds: stream.previewSeconds,
                         source: source(for: candidate.identity, label: candidate.label),
-                        note: candidate.identity == .playback ? nil : degradedNote
+                        note: candidate.identity == .playback ? nil : degradedNote,
+                        quality: stream.quality
                     )
                     if !stream.isPreview {
                         // The warning is about the *layout*, not this song, so a

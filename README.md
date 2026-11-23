@@ -27,7 +27,7 @@ Sylara iOS 是桌面播放器的原生移动端版本，使用 SwiftUI、SwiftDa
 在 macOS 上安装 XcodeGen 后执行：
 
 ```bash
-cd Sylara-ios
+cd Sylara-iOS
 xcodegen generate
 open SylaraIOS.xcodeproj
 ```

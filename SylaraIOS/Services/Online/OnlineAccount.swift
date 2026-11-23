@@ -174,4 +174,7 @@ struct PlaybackResolution: Sendable {
     /// Set when the playback account had to be bypassed, so the player can say
     /// why the quality dropped instead of leaving the user guessing.
     var note: String?
+    /// The quality the platform actually served (hires / lossless / exhigh /
+    /// standard / outer). Nil for sources that have no quality concept.
+    var quality: String? = nil
 }

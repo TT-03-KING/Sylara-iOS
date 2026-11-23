@@ -1,17 +1,15 @@
 import Foundation
 
-/// 网易云音乐适配器，走平台对外的**明文**接口。
+/// 网易云音乐适配器。
 ///
-/// 桌面版用的是 `NeteaseCloudMusicApi`，那个包在 Node 里做 weapi/eapi 加密，
-/// 所以能拿 320K 甚至无损。iOS 上没有这个运行环境，这里只使用不需要加密的老接口：
+/// 账号、歌单、歌词与取流都走 weapi（`NeteaseCrypto` 做 AES-128-CBC + RSA
+/// 签名），取流按音质阶梯申请 `song/enhance/player/url/v1`（hires → lossless
+/// → exhigh），会员账号可拿到无损/Hi-Res；未登录时回退明文直链
+/// `GET /song/media/outer/url`（最高 128K MP3）。
 ///
 /// - 搜索  `GET /api/search/get`
 /// - 歌词  `GET /api/song/lyric`
-/// - 直链  `GET /song/media/outer/url`（302 到 CDN，最高 128K MP3）
-///
-/// 代价是音质上限较低，好处是零依赖、不需要任何 Key 或服务端。
-/// 以后要做高音质，需要在这里补 weapi 加密（AES-128-CBC + RSA）后再走
-/// `song_url_v1`，其余调用方不用改。
+/// - 直链  `GET /song/media/outer/url`（匿名兜底）
 struct NeteaseMusicProvider: OnlineMusicProvider {
     let baseURL: URL
     /// The signed-in cookie header, empty when anonymous.
@@ -528,29 +526,35 @@ extension NeteaseMusicProvider {
         }
 
         if !cookie.isEmpty {
-            do {
-                let data = try await weapiData(
-                    "song/enhance/player/url/v1",
-                    body: [
-                        "ids": "[\(track.externalID)]",
-                        "level": "exhigh",
-                        "encodeType": "flac"
-                    ]
-                )
-                let attempt = parseStream(data, track: track)
-                if attempt.resolution != nil || attempt.restriction != nil {
-                    return attempt
+            // 音质阶梯：从最高档往下问。服务端只会发到该账号够得着的那一档
+            // （免费账号请求 hires 也会拿到 standard），返回「定论」（拿到地址
+            // 或明确的权益限制）即停；「答不上来」才继续降档。这与桌面端
+            // netease.js 的 levelsForCandidate 语义一致。
+            for level in ["hires", "lossless", "exhigh"] {
+                do {
+                    let data = try await weapiData(
+                        "song/enhance/player/url/v1",
+                        body: [
+                            "ids": "[\(track.externalID)]",
+                            "level": level,
+                            "encodeType": "flac"
+                        ]
+                    )
+                    let attempt = parseStream(data, track: track)
+                    if attempt.resolution != nil || attempt.restriction != nil {
+                        return attempt
+                    }
+                } catch let error as OnlineMusicError {
+                    guard case .notLoggedIn = error else {
+                        // A signature or route problem is not an entitlement
+                        // answer. Falling through to the public route keeps the
+                        // song audible at 128K, which is what this app did before
+                        // entitlements were a concept here.
+                        AppLog.log("Entitled stream route failed: \(error.localizedDescription)")
+                        return try await publicStreamFallback(for: track)
+                    }
+                    throw error
                 }
-            } catch let error as OnlineMusicError {
-                guard case .notLoggedIn = error else {
-                    // A signature or route problem is not an entitlement
-                    // answer. Falling through to the public route keeps the
-                    // song audible at 128K, which is what this app did before
-                    // entitlements were a concept here.
-                    AppLog.log("Entitled stream route failed: \(error.localizedDescription)")
-                    return try await publicStreamFallback(for: track)
-                }
-                throw error
             }
         }
 

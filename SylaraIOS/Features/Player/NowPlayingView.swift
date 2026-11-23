@@ -368,15 +368,46 @@ struct NowPlayingView: View {
     /// cover keeps the vertical space.
     private var nowPlayingCaption: some View {
         VStack(spacing: 2) {
-            Text("正在播放")
-                .font(.footnote)
-                .foregroundStyle(settings.playerTextColor.opacity(0.62))
+            HStack(spacing: 6) {
+                Text("正在播放")
+                    .font(.footnote)
+                    .foregroundStyle(settings.playerTextColor.opacity(0.62))
+                if let badge = streamQualityBadge {
+                    Text(badge.text)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(badge.textColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(badge.color))
+                }
+            }
             Text(player.queueTitle)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(settings.playerTextColor)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    /// 在线歌曲的音质徽标：最高档金标，其次银标、铜标，普通音质灰标。
+    /// 本地歌曲（currentStreamQuality 为 nil）不显示。
+    private var streamQualityBadge: (text: String, color: Color, textColor: Color)? {
+        switch player.currentStreamQuality {
+        case "hires":
+            // 金 · Hi-Res
+            return ("Hi-Res", Color(red: 1.0, green: 0.80, blue: 0.15), .black)
+        case "lossless":
+            // 银 · 无损
+            return ("无损", Color(red: 0.82, green: 0.82, blue: 0.85), .black)
+        case "exhigh":
+            // 铜 · 320K
+            return ("320K", Color(red: 0.80, green: 0.52, blue: 0.25), .white)
+        case "standard", "outer":
+            // 灰 · 128K
+            return ("128K", Color.white.opacity(0.28), settings.playerTextColor.opacity(0.8))
+        default:
+            return nil
+        }
     }
 
     /// Side of the square cover: the largest value that still leaves room for the

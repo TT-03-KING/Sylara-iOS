@@ -173,6 +173,9 @@ final class AudioPlayerService {
     /// to be able to say so, and the next attempt — after the user fixes the
     /// entitlement account — must be able to clear it.
     private(set) var isPreviewOnly = false
+    /// 服务端实际下发的在线音质档（hires / lossless / exhigh / standard / outer），
+    /// 供播放页显示音质徽标。本地歌曲为 nil，切歌即重置。
+    private(set) var currentStreamQuality: String?
     /// Playback speed the user picked. 1 is normal.
     private(set) var rate: Double = 1.0
     /// Sleep timer, when one is armed.
@@ -1057,6 +1060,8 @@ final class AudioPlayerService {
             "Play request: \(song.title), source=\(song.source.rawValue), local=\(song.localPath ?? "nil"), mediaID=\(song.mediaLibraryID ?? "nil"), autoplay=\(autoplay)"
         )
         currentSong = song
+        // 音质徽标随歌曲重置：只有在线取流成功后才重新赋值
+        currentStreamQuality = nil
         // A fresh start of the same song (repeat-one, or the user replaying it)
         // must be allowed to reach its end again.
         if lastTrackEndHandled?.songID != song.id {
@@ -1284,6 +1289,7 @@ final class AudioPlayerService {
                         + ": \(resolution.url.absoluteString)"
                 )
                 self.isPreviewOnly = resolution.isPreview
+                self.currentStreamQuality = resolution.quality
                 self.prepareAVPlayer(
                     url: resolution.url,
                     song: song,

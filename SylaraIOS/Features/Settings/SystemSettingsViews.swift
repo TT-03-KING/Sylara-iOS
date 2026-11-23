@@ -35,6 +35,8 @@ struct DataBackupView: View {
     @State private var transferError: String?
     @State private var showsClearConfirmation = false
     @State private var isClearing = false
+    /// 设置导出包含网易云登录凭证时的确认弹窗
+    @State private var showsCookieWarning = false
     /// Size of the on-disk cover cache, read off the main thread.
     @State private var coverCacheBytes: Int64?
     @State private var localSync = LocalSyncService()
@@ -196,7 +198,12 @@ struct DataBackupView: View {
 
                 Section {
                     Button {
-                        exportSettings()
+                        // 设置备份会带走网易云登录凭证（Cookie），有账号时先警示
+                        if online.session.accounts.isEmpty {
+                            exportSettings()
+                        } else {
+                            showsCookieWarning = true
+                        }
                     } label: {
                         Label("导出设置", systemImage: "square.and.arrow.up")
                     }
@@ -296,6 +303,12 @@ struct DataBackupView: View {
             .pageRow()
         }
         .pageSurface()
+        .alert("导出包含账号凭证", isPresented: $showsCookieWarning) {
+            Button("仍要导出", role: .destructive) { exportSettings() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("设置文件会包含网易云账号的登录凭证（Cookie），拿到这个文件的任何人都可以直接登录你的账号。请勿通过聊天软件、网盘等公开渠道传输。")
+        }
         .task {
             coverCacheBytes = await CoverDiskCache.totalBytes()
         }
