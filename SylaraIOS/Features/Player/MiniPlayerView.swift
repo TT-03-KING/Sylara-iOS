@@ -118,7 +118,11 @@ struct MiniPlayerView: View {
         }
         .frame(width: artworkSide, height: artworkSide)
         .animation(miniPlayerCrossfade, value: song.id)
-        .accessibilityHidden(true)
+        // 封面同样可以点开播放页：之前只有中间文字区有 tap 手势
+        .contentShape(Rectangle())
+        .onTapGesture(perform: openPlayer)
+        .accessibilityLabel("打开播放页")
+        .accessibilityAddTraits(.isButton)
     }
 
     private var controls: some View {

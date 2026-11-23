@@ -16,6 +16,8 @@ struct OnlineHomeView: View {
     /// One playlist update at a time: a second long-press during the fetch
     /// would refill the same slot twice or overwrite the first result.
     @State private var isUpdatingPlaylists = false
+    /// 推荐歌单区右上角刷新按钮进行中
+    @State private var isRefreshingHome = false
 
     private let columns = Array(
         repeating: GridItem(.flexible(), spacing: Sp.m),
@@ -62,7 +64,6 @@ struct OnlineHomeView: View {
             .padding(.bottom, Sp.xxl)
         }
         .scrollIndicators(.hidden)
-        .refreshable { await online.loadHome(force: true) }
         .task {
             // Re-appearances of this tab get a light account refresh (nickname,
             // VIP badge) before the cached home short-circuits the full load.
@@ -204,7 +205,29 @@ struct OnlineHomeView: View {
 
     private var recommendedSection: some View {
         VStack(alignment: .leading, spacing: Sp.m) {
-            sectionHeader("推荐歌单", detail: "长按可收藏")
+            // 标题右侧是刷新按钮：刷新推荐歌单与我的歌单（含我喜欢/最近播放）。
+            // 下拉刷新已移除，这是唯一的主动刷新入口。
+            HStack(alignment: .firstTextBaseline) {
+                Text("推荐歌单")
+                    .font(Ty.sectionTitle)
+                Spacer(minLength: Sp.s)
+                Button {
+                    guard !isRefreshingHome else { return }
+                    isRefreshingHome = true
+                    Task { @MainActor in
+                        defer { isRefreshingHome = false }
+                        await online.loadHome(force: true)
+                    }
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                        .labelStyle(.iconOnly)
+                        .font(Ty.caption)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .disabled(isRefreshingHome)
+            }
+            .padding(.horizontal, Sp.gutter)
             LazyVGrid(columns: columns, spacing: Sp.l) {
                 if !online.dailyTracks.isEmpty {
                     NavigationLink {
@@ -323,20 +346,6 @@ struct OnlineHomeView: View {
             Text("\(online.myPlaylists.count) 个")
                 .font(Ty.caption)
                 .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, Sp.gutter)
-    }
-
-    private func sectionHeader(_ title: String, detail: String?) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title)
-                .font(Ty.sectionTitle)
-            Spacer(minLength: Sp.s)
-            if let detail {
-                Text(detail)
-                    .font(Ty.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
         .padding(.horizontal, Sp.gutter)
     }

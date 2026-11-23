@@ -340,10 +340,11 @@ struct NowPlayingView: View {
         // read as a layout that had come apart.
         GeometryReader { geometry in
             ScrollView {
-                VStack(spacing: Sp.l) {
+                VStack(spacing: Sp.m) {
                     largeArtwork(side: coverSide(in: geometry.size))
                     nowPlayingCaption
                     largeSongDetails
+                        .padding(.top, 5) // 标题部分整体下移一点
                 }
                 .frame(maxWidth: .infinity)
                 // Clears the floating dismiss control, then centres the block in
@@ -419,12 +420,13 @@ struct NowPlayingView: View {
         return max(Self.minCoverSide, min(Self.maxCoverSide, min(widthLimit, heightLimit)))
     }
 
-    private static let maxCoverSide: CGFloat = 380
+    private static let maxCoverSide: CGFloat = 392
     private static let minCoverSide: CGFloat = 150
     /// What the caption, the song details and the gaps around them need. Holding
     /// this back keeps the cover from taking their space; the player only scrolls
-    /// when the text itself grows past it.
-    private static let textBlockHeight: CGFloat = 150
+    /// when the text itself grows past it. 标题/歌手字号缩小后此预留相应减小，
+    /// 让封面能稍微放大。
+    private static let textBlockHeight: CGFloat = 140
 
     /// Room above the cover for the floating dismiss control, plus breathing
     /// space. The control is an overlay, so without this the cover starts at the
@@ -469,11 +471,14 @@ struct NowPlayingView: View {
     private var bottomChrome: some View {
         VStack(spacing: CGFloat(settings.playerBottomSpacing)) {
             progressPanel
+                .padding(.top, 3) // 进度条整体下移一点
             playbackControls
+                .padding(.top, 2) // 播放按钮略微下移
             actionRow
         }
         .padding(.horizontal, Sp.playerGutter)
-        .padding(.top, Sp.l + 2)
+        // 标题与进度条的间距收紧（原为 Sp.l + 2）
+        .padding(.top, Sp.s + 2)
         .padding(.bottom, Sp.xxl - Sp.xxs)
     }
     private var background: some View {
@@ -573,14 +578,14 @@ struct NowPlayingView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(player.currentSong?.title ?? "未在播放")
                     .font(.system(
-                        size: 24,
+                        size: 20,
                         weight: settings.fontWeight(settings.playerTextWeight),
                         design: .rounded
                     ))
                     .foregroundStyle(settings.playerTextColor)
                     .lineLimit(2)
                 Text(player.currentSong?.displayArtist ?? "Sylara")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(settings.playerTextColor.opacity(0.74))
                     .lineLimit(1)
             }
