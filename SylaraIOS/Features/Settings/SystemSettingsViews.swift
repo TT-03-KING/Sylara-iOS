@@ -37,6 +37,8 @@ struct DataBackupView: View {
     @State private var isClearing = false
     /// 设置导出包含网易云登录凭证时的确认弹窗
     @State private var showsCookieWarning = false
+    /// 清空日志的二次确认
+    @State private var showsLogClearConfirmation = false
     /// Size of the on-disk cover cache, read off the main thread.
     @State private var coverCacheBytes: Int64?
     @State private var localSync = LocalSyncService()
@@ -251,6 +253,13 @@ struct DataBackupView: View {
                         Label("导出日志", systemImage: "doc.text.magnifyingglass")
                     }
                     .pageRow()
+
+                    Button(role: .destructive) {
+                        showsLogClearConfirmation = true
+                    } label: {
+                        Label("清空日志", systemImage: "trash")
+                    }
+                    .pageRow()
                 }
 
                 Section("系统媒体库") {
@@ -303,6 +312,16 @@ struct DataBackupView: View {
             .pageRow()
         }
         .pageSurface()
+        .alert("清空日志？", isPresented: $showsLogClearConfirmation) {
+            Button("清空", role: .destructive) {
+                AppLog.clearAll()
+                AppLog.log("日志已清空")
+                library.notify("日志已清空")
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除当前日志和上一次的日志备份。之后的导出只会包含清空之后的内容。")
+        }
         .alert("导出包含账号凭证", isPresented: $showsCookieWarning) {
             Button("仍要导出", role: .destructive) { exportSettings() }
             Button("取消", role: .cancel) {}
