@@ -344,7 +344,7 @@ struct NowPlayingView: View {
                     largeArtwork(side: coverSide(in: geometry.size))
                     nowPlayingCaption
                     largeSongDetails
-                        .padding(.top, 5) // 标题部分整体下移一点
+                        .padding(.top, 14) // 标题部分下移，拉近与进度条的距离
                 }
                 .frame(maxWidth: .infinity)
                 // Clears the floating dismiss control, then centres the block in
@@ -424,9 +424,12 @@ struct NowPlayingView: View {
     private static let minCoverSide: CGFloat = 150
     /// What the caption, the song details and the gaps around them need. Holding
     /// this back keeps the cover from taking their space; the player only scrolls
-    /// when the text itself grows past it. 标题/歌手字号缩小后此预留相应减小，
-    /// 让封面能稍微放大。
-    private static let textBlockHeight: CGFloat = 140
+    /// when the text itself grows past it.
+    ///
+    /// 120 的由来：歌词行 18pt 常驻槽位 + 进度条/按钮的下移让底部区域比
+    /// 旧版高约 15pt，GeometryReader 的剩余高度随之变小，封面跟着缩了一截；
+    /// 字号缩小后文字块实际只需 ~125pt，这里把差额还给封面，恢复大封面。
+    private static let textBlockHeight: CGFloat = 120
 
     /// Room above the cover for the floating dismiss control, plus breathing
     /// space. The control is an overlay, so without this the cover starts at the
