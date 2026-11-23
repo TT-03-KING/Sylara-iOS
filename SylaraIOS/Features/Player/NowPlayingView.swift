@@ -474,13 +474,11 @@ struct NowPlayingView: View {
     private var bottomChrome: some View {
         VStack(spacing: CGFloat(settings.playerBottomSpacing)) {
             progressPanel
-                .padding(.top, 3) // 进度条整体下移一点
             playbackControls
-                .padding(.top, 2) // 播放按钮略微下移
             actionRow
         }
         .padding(.horizontal, Sp.playerGutter)
-        // 标题与进度条的间距收紧（原为 Sp.l + 2）
+        // 标题与进度条的间距收紧（原为 Sp.l + 2）；进度条与播放按钮保持原位
         .padding(.top, Sp.s + 2)
         .padding(.bottom, Sp.xxl - Sp.xxs)
     }
