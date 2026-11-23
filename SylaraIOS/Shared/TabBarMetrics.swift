@@ -17,28 +17,31 @@ struct TabBarMetrics: Equatable {
 }
 
 /// Invisible probe. Put it anywhere inside the tab hierarchy; it walks up to the
-/// window and reports the tab bar it finds there. It also gives that bar the
-/// same frosted glass the mini player uses, which SwiftUI's
+/// window and reports the tab bar it finds there. It also dresses that bar with
+/// the same material the mini player uses, which SwiftUI's
 /// `.toolbarBackground` cannot express.
 struct TabBarMetricsProbe: UIViewRepresentable {
-    /// `true` while a page wallpaper is on: the bar then floats over the
-    /// artwork and needs the frosted background instead of an opaque one.
-    var glassy: Bool = true
+    /// `true` when the mini player is on the frosted finish (ultraThin material):
+    /// the bar then gets the same blur. `false` when the mini player is on
+    /// Liquid Glass (iOS 26): the bar keeps the system's own default background,
+    /// which on iOS 26 is already liquid glass — forcing a blur would downgrade
+    /// it below the mini player.
+    var frosted: Bool = true
     var onChange: (TabBarMetrics?) -> Void
 
     func makeUIView(context: Context) -> ProbeView {
         let view = ProbeView()
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
-        view.glassy = glassy
+        view.frosted = frosted
         view.onChange = onChange
         return view
     }
 
     func updateUIView(_ uiView: ProbeView, context: Context) {
         uiView.onChange = onChange
-        if uiView.glassy != glassy {
-            uiView.glassy = glassy
+        if uiView.frosted != frosted {
+            uiView.frosted = frosted
             uiView.invalidateAppearance()
         }
         uiView.reportSoon()
@@ -46,11 +49,11 @@ struct TabBarMetricsProbe: UIViewRepresentable {
 
     final class ProbeView: UIView {
         var onChange: ((TabBarMetrics?) -> Void)?
-        var glassy = true
+        var frosted = true
         private var lastReport: TabBarMetrics?
         private var isScheduled = false
         private weak var dressedBar: UITabBar?
-        private var dressedGlassy: Bool?
+        private var dressedFrosted: Bool?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -108,22 +111,24 @@ struct TabBarMetricsProbe: UIViewRepresentable {
             // Applied once per bar and per style. Assigning an appearance
             // triggers a layout pass, so re-applying on every report would feed
             // itself.
-            guard dressedBar !== bar || dressedGlassy != glassy else { return }
+            guard dressedBar !== bar || dressedFrosted != frosted else { return }
 
             dressedBar = bar
-            dressedGlassy = glassy
+            dressedFrosted = frosted
 
             let appearance = UITabBarAppearance()
-            if glassy {
-                // Start from the system background so an OS that ignores a
-                // custom effect still ends up with real glass rather than a
-                // bare, transparent bar; then swap in the same material the
-                // mini player uses.
+            if frosted {
+                // The UIKit twin of SwiftUI's `.ultraThinMaterial` — the very
+                // material the mini player draws, so the two bars read as one
+                // family regardless of whether a wallpaper is on.
                 appearance.configureWithDefaultBackground()
                 appearance.backgroundEffect = UIBlurEffect(style: .systemUltraThinMaterial)
                 appearance.backgroundColor = .clear
                 appearance.shadowColor = .clear
             } else {
+                // Liquid Glass: the system draws its own floating glass here on
+                // iOS 26; overriding it with a blur would mismatch the mini
+                // player instead of matching it.
                 appearance.configureWithDefaultBackground()
             }
             bar.standardAppearance = appearance

@@ -125,8 +125,15 @@ struct RootView: View {
         // Measures the tab bar the app is actually running with, and dresses it
         // in the same material as the mini player. The probe is inert; it only
         // reads the bar's frame and sets its appearance.
+        //
+        // 材质跟随播放条当前的档位：磨砂 → 同款 ultraThin 模糊；液态玻璃 →
+        // 系统默认底（iOS 26 上那本身就是液态玻璃）。这样无论有没有壁纸、
+        // 什么系统版本，导航条和播放条始终是同一种材质。
         .background {
-            TabBarMetricsProbe(glassy: settings.pageBackgroundStyle != .system) { metrics in
+            TabBarMetricsProbe(
+                frosted: !(settings.miniPlayerMaterial == .liquidGlass
+                    && PlayerPanelMaterial.supportsLiquidGlass)
+            ) { metrics in
                 tabBarMetrics = metrics
             }
             .frame(width: 1, height: 1)
