@@ -19,12 +19,17 @@ struct OnlineAccountsView: View {
 
     var body: some View {
         Form {
-            contentSection
-            playbackSection
-            if !session.accounts.isEmpty {
-                accountSection
+            Group {
+                contentSection
+                playbackSection
+                if !session.accounts.isEmpty {
+                    accountSection
+                }
+                footerSection
             }
-            footerSection
+            // 与其他设置页一致：把每行的 grouped 不透明底卡转成半透明，
+            // 否则共享壁纸背景透出来后行内仍是纯黑块
+            .pageRow()
         }
         // 与其他设置页共用壁纸/页面背景，否则裸 Form 保留系统 grouped 底色（深色下发黑）
         .pageSurface()

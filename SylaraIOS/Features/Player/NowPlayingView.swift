@@ -630,10 +630,36 @@ struct NowPlayingView: View {
     /// of growing on touch-down, so the row never changes height while scrubbing.
     private static let timeReadoutSize: CGFloat = 17
 
+    /// 进度条上方当前歌词行的固定槽位高度。常驻占位让布局不随歌词出现/消失跳动。
+    private static let lyricLineSlotHeight: CGFloat = 18
+
+    /// 进度条上方的小字歌词行：居中显示当前唱到的那一句。
+    /// 歌词面板打开时不显示（那本身就是完整歌词）；无歌词或加载中时该槽位留空。
+    @ViewBuilder
+    private var currentLyricLine: some View {
+        if activePanel != .lyrics,
+           player.lyricsState == .available,
+           !player.lyricsDocument.lines.isEmpty,
+           let index = player.lyricsDocument.stableLineIndex(at: player.currentTime),
+           player.lyricsDocument.lines.indices.contains(index) {
+            let text = player.lyricsDocument.lines[index].text
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(text)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(settings.playerTextColor.opacity(0.78))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
     private var progressPanel: some View {
         // Tight spacing between the bar and the readout: Apple Music keeps these
         // two lines almost touching, and a wide gap reads as a broken group.
         VStack(spacing: 2) {
+            currentLyricLine
+                .frame(minHeight: Self.lyricLineSlotHeight)
+
             ProgressScrubber(
                 progress: isScrubbing ? scrubProgress : player.progress,
                 trackColor: settings.playerTextColor.opacity(0.24),
