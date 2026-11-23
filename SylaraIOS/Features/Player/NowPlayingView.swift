@@ -644,11 +644,11 @@ struct NowPlayingView: View {
            player.lyricsDocument.lines.indices.contains(index) {
             let text = player.lyricsDocument.lines[index].text
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(text)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(settings.playerTextColor.opacity(0.78))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
+                    Text(text)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(settings.playerTextColor.opacity(0.82))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
             }
         }
     }
