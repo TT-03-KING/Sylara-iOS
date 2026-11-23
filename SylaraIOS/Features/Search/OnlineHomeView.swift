@@ -207,7 +207,10 @@ struct OnlineHomeView: View {
         VStack(alignment: .leading, spacing: Sp.m) {
             // 标题右侧是刷新按钮：刷新推荐歌单与我的歌单（含我喜欢/最近播放）。
             // 下拉刷新已移除，这是唯一的主动刷新入口。
-            HStack(alignment: .firstTextBaseline) {
+            //
+            // 用 .center 而不是 .firstTextBaseline：刷新时按钮内容在"图标"和
+            // "转圈"之间切换，两者的基线不同，基线对齐会把标题拽得跳一下。
+            HStack(alignment: .center) {
                 Text("推荐歌单")
                     .font(Ty.sectionTitle)
                 Spacer(minLength: Sp.s)
@@ -239,6 +242,9 @@ struct OnlineHomeView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isRefreshingHome)
+                // 按钮整体恒定尺寸：里面图标/转圈怎么切换都不影响行高与对齐
+                .frame(width: 34, height: 34)
+                .contentShape(Circle())
                 // 离右边缘留一点距离，不贴边
                 .padding(.trailing, Sp.m)
             }
