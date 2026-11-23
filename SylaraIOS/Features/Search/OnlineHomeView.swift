@@ -222,15 +222,17 @@ struct OnlineHomeView: View {
                     Group {
                         if isRefreshingHome {
                             ProgressView()
+                                // 转圈也是黑（浅色模式）/白（深色模式），不用主题色
+                                .tint(Color.primary)
                         } else {
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                                 // 黑（浅色模式）/白（深色模式）文字色，不用主题色
                                 .foregroundStyle(.primary)
                         }
                     }
                     // 灰底圆形底座，点击目标也更舒服
-                    .frame(width: 30, height: 30)
+                    .frame(width: 34, height: 34)
                     .background(
                         Circle().fill(Color(uiColor: .tertiarySystemFill))
                     )
@@ -238,7 +240,7 @@ struct OnlineHomeView: View {
                 .buttonStyle(.plain)
                 .disabled(isRefreshingHome)
                 // 离右边缘留一点距离，不贴边
-                .padding(.trailing, Sp.s)
+                .padding(.trailing, Sp.m)
             }
             .padding(.horizontal, Sp.gutter)
             LazyVGrid(columns: columns, spacing: Sp.l) {

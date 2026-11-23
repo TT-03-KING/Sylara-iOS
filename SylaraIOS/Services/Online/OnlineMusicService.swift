@@ -635,7 +635,10 @@ final class OnlineMusicService {
             return
         } catch {
             guard generation == homeGeneration else { return }
-            recommendedPlaylists = []
+            // 强刷时保留旧数据：中途清空会让区块塌下去再弹回来（布局跳动），
+            // 只有冷加载（本来就没数据）才需要置空。
+            if !hasLoadedHome { recommendedPlaylists = [] }
+            homeError = error.localizedDescription
             AppLog.log("Online recommended playlists failed: \(error.localizedDescription)")
         }
 
@@ -671,7 +674,7 @@ final class OnlineMusicService {
                 return
             } catch {
                 guard generation == homeGeneration else { return }
-                myPlaylists = []
+                if !hasLoadedHome { myPlaylists = [] }
                 homeError = error.localizedDescription
                 AppLog.log("Online playlists failed: \(error.localizedDescription)")
             }
@@ -683,7 +686,7 @@ final class OnlineMusicService {
                 return
             } catch {
                 guard generation == homeGeneration else { return }
-                dailyTracks = []
+                if !hasLoadedHome { dailyTracks = [] }
                 if homeError == nil {
                     homeError = error.localizedDescription
                 }
@@ -699,7 +702,7 @@ final class OnlineMusicService {
                 // A recent list is a convenience; an empty one simply hides the
                 // section instead of reporting an error over the whole page.
                 guard generation == homeGeneration else { return }
-                recentTracks = []
+                if !hasLoadedHome { recentTracks = [] }
                 AppLog.log("Online recent failed: \(error.localizedDescription)")
             }
             guard generation == homeGeneration else { return }
@@ -710,10 +713,13 @@ final class OnlineMusicService {
             return
         } catch {
             guard generation == homeGeneration else { return }
-            account = nil
-            myPlaylists = []
-            dailyTracks = []
-            recentTracks = []
+            // 账号资料本身失败：同样只清冷加载的空壳，已有数据保留避免跳动
+            if !hasLoadedHome {
+                account = nil
+                myPlaylists = []
+                dailyTracks = []
+                recentTracks = []
+            }
             homeError = error.localizedDescription
             AppLog.log("Online home failed: \(error.localizedDescription)")
         }
