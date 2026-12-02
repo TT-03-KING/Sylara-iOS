@@ -125,14 +125,21 @@ extension NeteaseMusicProvider {
     /// 系统通知（云贝提醒、音乐人新歌、活动推送…）折成的会话。
     ///
     /// `msg/private/users` 只回**真人私信**；"音乐人新歌"这类来自官方号/系统的
-    /// 消息走的是通知通道，要单独拉 `msg/notices`。这个接口的分页参数是
-    /// `lasttime`（上一页最后一条的时间，-1 表示从头）而不是 offset。
+    /// 消息走的是通知通道，要单独拉 `msg/notices`。这个接口分页用 `lasttime`
+    /// （-1 表示从头），而且只认明文 `api` 表单——weapi 加密体会被拒。
     func dmNoticeSessions(limit: Int = 30) async throws -> [OnlineDMSession] {
-        let data = try await weapiData("msg/notices", body: [
+        let data = try await apiData("msg/notices", form: [
             "limit": limit,
             "lasttime": -1
         ])
-        return Self.parseDMNoticeSessions(from: data)
+        let sessions = Self.parseDMNoticeSessions(from: data)
+        if sessions.isEmpty {
+            let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            AppLog.log(
+                "DM notice rows did not match any known shape; top-level keys: \(root.keys.sorted().joined(separator: ","))"
+            )
+        }
+        return sessions
     }
 
     // MARK: - 解析
@@ -150,8 +157,9 @@ extension NeteaseMusicProvider {
 
         for raw in rows {
             // Older payloads nest the other side under `user`; the current one
-            // uses `user` / `fromUser` / `toUser` as plain uids.
-            let nested = ["user", "fromUser", "toUser", "lastMsgUser", "contact"]
+            // uses `user` / `fromUser` / `toUser` as plain uids. `noticeAccount`
+            // marks rows that come from an official sender (云贝小助手 etc.).
+            let nested = ["user", "fromUser", "toUser", "lastMsgUser", "contact", "noticeAccount"]
                 .compactMap { raw[$0] as? [String: Any] }
                 .first
             guard let uid = counterpartID(raw: raw, nested: nested, myUserID: myUserID),
@@ -194,16 +202,13 @@ extension NeteaseMusicProvider {
         nested: [String: Any]?,
         myUserID: Int64
     ) -> Int64? {
+        // The nested object is a user dict; every known spelling of the uid is
+        // tried in order (`id` included — a missing uid field was exactly why
+        // whole conversations used to disappear from the list).
         if let nested,
-           let uid = int64(nested["userId"]) ?? int64(nested["uid"]),
-           uid > 0 {
-            return uid
-        }
-        // A nested object that only carries `id` is a user object too, but only
-        // when it also looks like one — otherwise `id` is a message id.
-        if let nested,
-           nested["nickname"] != nil || nested["avatarUrl"] != nil,
-           let uid = int64(nested["id"]),
+           let uid = int64(nested["userId"])
+               ?? int64(nested["uid"])
+               ?? int64(nested["id"]),
            uid > 0 {
             return uid
         }
@@ -211,7 +216,11 @@ extension NeteaseMusicProvider {
             int64(raw["user"]),
             int64(raw["fromUser"]),
             int64(raw["toUser"]),
-            int64(raw["lastMsgUserId"])
+            int64(raw["lastMsgUserId"]),
+            // The uid may also sit one level down as a plain value, e.g.
+            // `"fromUser": {…}` alongside `"senderUid": 123`.
+            int64(raw["senderUid"]),
+            int64((raw["noticeAccount"] as? [String: Any]).flatMap { $0["userId"] })
         ]
         let others = candidates.compactMap { $0 }.filter { $0 > 0 && $0 != myUserID }
         // `user` is the contact on the current payload, so it comes first; the

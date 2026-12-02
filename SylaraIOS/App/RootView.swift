@@ -173,14 +173,15 @@ struct RootView: View {
         .animation(Motion.sheet, value: showsNowPlaying)
         // 切到哪个 tab，就把那个 tab 的导航栈清回根页面。之前栈会一直留着，
         // "在线搜完歌、切去歌单再回来"停在了搜索页而不是在线首页。
-        .onChange(of: selectedTab) { _, newTab in
-            switch newTab {
-            case .library: libraryPath = NavigationPath()
-            case .search: searchPath = NavigationPath()
-            case .favorites: favoritesPath = NavigationPath()
-            case .playlists: playlistsPath = NavigationPath()
-            case .profile: profilePath = NavigationPath()
-            }
+        // 每次切 tab 都把所有栈清回根页面。只清目标 tab 的路径在真机上偶尔
+        // 不生效（到达时清的是刚变空的栈），全清没有歧义——留在中间页的
+        // 场景（"在线搜完邓紫棋、切去歌单再回来"）从此都落在首页。
+        .onChange(of: selectedTab) { _, _ in
+            libraryPath = NavigationPath()
+            searchPath = NavigationPath()
+            favoritesPath = NavigationPath()
+            playlistsPath = NavigationPath()
+            profilePath = NavigationPath()
         }
         .overlay(alignment: .top) {
             if let notice = library.notice {

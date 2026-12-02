@@ -1024,8 +1024,19 @@ extension NeteaseMusicProvider {
         return data
     }
 
-    /// Turns the platform's numeric codes into errors a person can act on.
-    ///
+    /// 一次"明文 api"调用：表单字段直接 POST 到 `/api/...`，只靠 Cookie 鉴权。
+    /// 一些老接口（`msg/notices` 通知列表就是）不认 weapi 加密体，只认这种方式。
+    func apiData(_ path: String, form: [String: Any]) async throws -> Data {
+        guard let url = URL(string: "\(baseURL.absoluteString)/api/\(path)") else {
+            throw OnlineMusicError.notConfigured
+        }
+        let fields = form.mapValues { "\($0)" }
+        let data = try await http.post(form: fields, to: url, headers: headers)
+        try checkCode(in: data, path: path)
+        return data
+    }
+
+    /// Turns the platform's numeric codes into errors a person can act on.    ///
     /// A `-460` in particular used to be reported as "no results", which is the
     /// most misleading outcome available: the request never reached the logic
     /// that would have produced results.
