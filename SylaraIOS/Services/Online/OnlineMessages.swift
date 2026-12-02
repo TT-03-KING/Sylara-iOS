@@ -220,7 +220,7 @@ extension NeteaseMusicProvider {
             // The uid may also sit one level down as a plain value, e.g.
             // `"fromUser": {…}` alongside `"senderUid": 123`.
             int64(raw["senderUid"]),
-            int64((raw["noticeAccount"] as? [String: Any]).flatMap { $0["userId"] })
+            int64(nestedString(raw, "noticeAccount", "userId"))
         ]
         let others = candidates.compactMap { $0 }.filter { $0 > 0 && $0 != myUserID }
         // `user` is the contact on the current payload, so it comes first; the
@@ -238,16 +238,28 @@ extension NeteaseMusicProvider {
         var seen = Set<Int64>()
 
         for raw in rows {
-            let nested = ["fromUser", "user", "sender"]
+            // 发件人藏在 fromUser / user / noticeAccount 等对象里，uid 字段有
+            // userId / uid / id 几种拼法，全部试一遍；都缺就退回顶层整数字段。
+            let nested = ["fromUser", "user", "sender", "noticeAccount", "noticeUser"]
                 .compactMap { raw[$0] as? [String: Any] }
                 .first
             guard let uid = int64(nested?["userId"])
                 ?? int64(nested?["uid"])
+                ?? int64(nested?["id"])
                 ?? int64(raw["fromUser"])
                 ?? int64(raw["from"])
                 ?? int64(raw["senderUid"]), uid > 0 else {
                 continue
             }
+            let nickname = string(nested?["nickname"])
+                ?? string(nested?["nickName"])
+                ?? nestedString(raw, "noticeAccount", "nickname")
+                ?? string(raw["nickname"])
+                ?? ""
+            let avatar = string(nested?["avatarUrl"])
+                ?? string(nested?["avatar"])
+                ?? nestedString(raw, "noticeAccount", "avatarUrl")
+                ?? string(raw["avatarUrl"])
             // 同一个官方号的多条通知合成一条会话，保留最新那条的文本与时间。
             let time = milliseconds(
                 double(raw["time"]) ?? double(raw["noticeTime"]) ?? double(raw["createTime"])
@@ -257,11 +269,12 @@ extension NeteaseMusicProvider {
                 if time > sessions[index].updatedAt, !text.isEmpty {
                     sessions[index] = OnlineDMSession(
                         userID: uid,
-                        nickname: sessions[index].nickname,
-                        avatarURL: sessions[index].avatarURL,
+                        nickname: nickname.isEmpty ? sessions[index].nickname : nickname,
+                        avatarURL: avatar ?? sessions[index].avatarURL,
                         lastMessage: text,
                         updatedAt: time,
-                        unreadCount: sessions[index].unreadCount
+                        unreadCount: sessions[index].unreadCount,
+                        isNotice: true
                     )
                 }
                 continue
@@ -271,8 +284,8 @@ extension NeteaseMusicProvider {
             sessions.append(
                 OnlineDMSession(
                     userID: uid,
-                    nickname: string(nested?["nickname"]) ?? "",
-                    avatarURL: string(nested?["avatarUrl"]) ?? string(nested?["avatar"]),
+                    nickname: nickname,
+                    avatarURL: avatar,
                     lastMessage: text,
                     updatedAt: time,
                     unreadCount: 0,
@@ -283,14 +296,21 @@ extension NeteaseMusicProvider {
         return sessions.sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    /// 通知文本。经常是一层 JSON 字符串（`{"msg":"您的情侣会员已过期…",
+    /// "pushMerge":…}`）——解开取里面的 `msg`，别把 JSON 原样摆上列表。
     private static func noticeText(_ raw: [String: Any]) -> String {
-        if let text = string(raw["notice"]) { return text }
-        if let nested = raw["notice"] as? [String: Any] {
-            if let text = string(nested["msg"]) ?? string(nested["text"]) { return text }
+        var text = string(raw["notice"])
+            ?? string(raw["msg"])
+            ?? string(raw["content"])
+            ?? ""
+        if text.hasPrefix("{"),
+           let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] {
+            text = string(object["msg"])
+                ?? string(object["content"])
+                ?? string(object["text"])
+                ?? text
         }
-        if let text = string(raw["msg"]) { return text }
-        if let text = string(raw["content"]) { return text }
-        return ""
+        return text
     }
 
     private static func parseDMMessages(from data: Data) -> [OnlineDMMessage] {
@@ -384,8 +404,13 @@ extension NeteaseMusicProvider {
         }
     }
 
-    private static func int64(_ value: Any?) -> Int64? {
-        switch value {
+    /// `raw[outerKey][innerKey]` 的安全取值：通知行的官方号对象就用这个读。
+    private static func nestedString(_ raw: [String: Any], _ outerKey: String, _ innerKey: String) -> String? {
+        guard let dict = raw[outerKey] as? [String: Any] else { return nil }
+        return string(dict[innerKey])
+    }
+
+    private static func int64(_ value: Any?) -> Int64? {        switch value {
         case let number as NSNumber:
             return number.int64Value
         case let text as String:

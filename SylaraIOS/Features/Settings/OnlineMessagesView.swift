@@ -101,7 +101,8 @@ struct OnlineConversationView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .padding(Sp.l)
-                    } else if messages.isEmpty, !isLoading {
+                    } else if messages.isEmpty, !isLoading,
+                              !(session.isNotice && !session.lastMessage.isEmpty) {
                         Text("这段对话没有可显示的内容")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -110,6 +111,19 @@ struct OnlineConversationView: View {
                     ForEach(messages) { message in
                         bubble(message)
                             .id(message.id)
+                    }
+                    // 通知会话没有私信历史（msg/private/history 对官方号是空的），
+                    // 把列表里那条通知文本摆进来，页不至于一片空白。
+                    if messages.isEmpty, !isLoading, errorMessage == nil,
+                       session.isNotice, !session.lastMessage.isEmpty {
+                        bubble(
+                            OnlineDMMessage(
+                                messageID: -1,
+                                fromUserID: session.userID,
+                                content: session.lastMessage,
+                                time: session.updatedAt
+                            )
+                        )
                     }
                     Color.clear
                         .frame(height: 1)

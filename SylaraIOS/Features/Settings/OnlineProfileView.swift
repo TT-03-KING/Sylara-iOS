@@ -34,6 +34,25 @@ struct OnlineProfileView: View {
             // showing a "私信" door that leads to *my* inbox was nonsense.
             if isSelf {
                 actionSection
+            } else {
+                // 别人的主页：直接开一个与 TA 的会话（可发送）。
+                Section("互动") {
+                    NavigationLink {
+                        OnlineConversationView(
+                            session: OnlineDMSession(
+                                userID: userID,
+                                nickname: displayName,
+                                avatarURL: avatarString,
+                                lastMessage: "",
+                                updatedAt: 0,
+                                unreadCount: 0
+                            )
+                        )
+                    } label: {
+                        Label("私信", systemImage: "bubble.right")
+                    }
+                    .listRowBackground(Color.clear)
+                }
             }
             playlistsSection
         }

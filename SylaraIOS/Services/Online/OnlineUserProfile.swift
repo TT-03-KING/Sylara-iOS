@@ -35,12 +35,29 @@ struct OnlineUserSummary: Identifiable, Equatable {
 
 extension NeteaseMusicProvider {
     /// `v1/user/detail/{uid}` — level, listen stats, follow counts.
+    ///
+    /// weapi 路径是 `/weapi/v1/user/detail/{id}`；之前写成 `w/v1/...`，那个路径
+    /// 不存在，整个主页（等级/听歌/关注/粉丝的真实数字）一直是"加载失败"。
+    /// weapi 被拒时退回老的无签名 GET（和关注列表同一套路）。
     func userDetail(userID: Int64) async throws -> OnlineUserProfile {
-        let data = try await weapiData("w/v1/user/detail/\(userID)", body: [:])
-        let response = try decode(UserDetailResponse.self, from: data)
+        do {
+            let data = try await weapiData("v1/user/detail/\(userID)", body: [:])
+            return try userProfile(from: data, fallbackID: userID)
+        } catch {
+            AppLog.log("weapi user/detail failed (\(error.localizedDescription)); trying legacy api route")
+        }
+        guard let url = URL(string: "\(baseURL.absoluteString)/api/v1/user/detail/\(userID)") else {
+            throw OnlineMusicError.notConfigured
+        }
+        let data = try await http.data(for: url, headers: headers)
+        return try userProfile(from: data, fallbackID: userID)
+    }
+
+    private func userProfile(from data: Data, fallbackID: Int64) throws -> OnlineUserProfile {
+        let response = try JSONDecoder().decode(UserDetailResponse.self, from: data)
         guard let profile = response.profile else { throw OnlineMusicError.malformedResponse }
         return OnlineUserProfile(
-            userID: profile.userId ?? userID,
+            userID: profile.userId ?? fallbackID,
             nickname: profile.nickname ?? "",
             avatarURL: profile.avatarUrl,
             signature: profile.signature,
