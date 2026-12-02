@@ -131,6 +131,13 @@ struct OnlineConversationView: View {
                 }
                 .padding(.horizontal, Sp.playerGutter)
                 .padding(.vertical, Sp.m)
+                // 底部留出发送栏 + 播放条的高度：发送栏是浮层，不占安全区。
+                .padding(
+                    .bottom,
+                    session.isNotice
+                        ? LayoutMetrics.miniPlayerTotalHeight
+                        : LayoutMetrics.miniPlayerTotalHeight + Sp.s + 64
+                )
             }
             .onChange(of: messages.count) { _, _ in
                 proxy.scrollTo(DMBottomAnchor(), anchor: .bottom)
@@ -140,7 +147,10 @@ struct OnlineConversationView: View {
                 proxy.scrollTo(DMBottomAnchor(), anchor: .bottom)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        // 浮层而不是 safeAreaInset：迷你播放条在 RootView 里也是浮在内容上的，
+        // 用安全区叠在这里会被它压住（真机上验证过），改用与多选操作条同一套
+        // "浮层 + 手动让位"。
+        .overlay(alignment: .bottom) {
             if !session.isNotice {
                 composer
             }
@@ -183,7 +193,7 @@ struct OnlineConversationView: View {
         }
         .padding(.horizontal, Sp.playerGutter)
         .padding(.top, Sp.xs)
-        .padding(.bottom, Sp.s)
+        .padding(.bottom, LayoutMetrics.miniPlayerTotalHeight + Sp.s)
     }
 
     private func send() async {
