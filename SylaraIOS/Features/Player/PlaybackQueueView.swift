@@ -28,6 +28,13 @@ struct PlaybackQueueContent: View {
     @Environment(AppSettings.self) private var settings
     var showsNowPlayingHeader = true
 
+    /// While a row is being dragged its own row is hidden, so the gap it
+    /// leaves is the place it will land. Cleared on drop.
+    @State private var draggingSongID: UUID?
+    /// Width of a queue row, measured once — the drag preview must be the same
+    /// size as the row, not a system-scaled snapshot.
+    @State private var rowWidth: CGFloat = 0
+
     /// Text colour for this panel. It follows the user's player colour setting so
     /// changing it also applies here, instead of the panel hard-coding white.
     private var textColor: Color { settings.playerTextColor }
@@ -201,22 +208,50 @@ struct PlaybackQueueContent: View {
                         // in list repeat the list wraps, so position and queue
                         // index part ways after the last song.
                         queueRow(entry.song, index: entry.index)
+                            // The dragged row is hidden while it is being
+                            // dragged, so the gap it leaves is the drop slot.
+                            // The system snapshot was what made the row look
+                            // "lifted out" and enlarged; supplying our own row
+                            // as the preview keeps it the same size.
+                            .opacity(draggingSongID == entry.song.id ? 0 : 1)
                             .onDrag {
+                                draggingSongID = entry.song.id
+                                // A cancelled drag (dropped outside any row)
+                                // never reaches `performDrop`, so the hidden
+                                // source row is restored on a timer as well.
+                                Task { @MainActor in
+                                    try? await Task.sleep(nanoseconds: 12_000_000_000)
+                                    if draggingSongID == entry.song.id {
+                                        draggingSongID = nil
+                                    }
+                                }
                                 // The payload is the dragged song's stable ID,
                                 // not its index: the live reorder in
                                 // `dropEntered` shifts indices constantly, so
                                 // an index captured at drag start would go
                                 // stale on the second hover.
-                                NSItemProvider(object: entry.song.id.uuidString as NSString)
+                                return NSItemProvider(object: entry.song.id.uuidString as NSString)
+                            } preview: {
+                                queueRowPreview(entry.song)
                             }
                             .onDrop(
                                 of: [.text],
                                 delegate: QueueRowDropDelegate(
                                     targetIndex: entry.index,
-                                    player: player
+                                    player: player,
+                                    onFinish: { draggingSongID = nil }
                                 )
                             )
                     }
+                }
+                .background {
+                    // Measures the row width once, for the drag preview.
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: QueueRowWidthKey.self, value: proxy.size.width)
+                    }
+                }
+                .onPreferenceChange(QueueRowWidthKey.self) { width in
+                    if width > 0 { rowWidth = width }
                 }
             }
         }
@@ -254,6 +289,41 @@ struct PlaybackQueueContent: View {
         }
         .buttonStyle(.plain)
     }
+
+    /// The drag preview: the row's own layout at the row's own width, with no
+    /// scaling and no shadow of its own. This is what keeps the dragged row
+    /// looking like a row being moved instead of a card pulled out of the list.
+    private func queueRowPreview(_ song: Song) -> some View {
+        HStack(spacing: LayoutMetrics.songRowSpacing) {
+            ArtworkView(song: song, cornerRadius: 9)
+                .frame(width: 46, height: 46)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(song.title)
+                    .font(Ty.rowTitle)
+                    .foregroundStyle(textColor.opacity(0.82))
+                    .lineLimit(1)
+                Text(song.displayArtist)
+                    .font(Ty.rowSubtitle)
+                    .foregroundStyle(textColor.opacity(0.62))
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, Sp.xs)
+        .padding(.horizontal, Sp.xs + 3)
+        .frame(width: rowWidth > 0 ? rowWidth : 320)
+    }
+}
+
+/// Carries the measured queue-row width up to the drag preview.
+private struct QueueRowWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
 }
 
 /// Drop target for a queue row: dropping a dragged row onto this row moves the
@@ -267,6 +337,8 @@ struct PlaybackQueueContent: View {
 private struct QueueRowDropDelegate: DropDelegate {
     let targetIndex: Int
     let player: AudioPlayerService
+    /// Called when the drag ends or is abandoned, so the source row reappears.
+    let onFinish: () -> Void
 
     func dropEntered(info: DropInfo) {
         // Live reorder while hovering, like List's built-in behaviour, so the
@@ -290,6 +362,7 @@ private struct QueueRowDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         // The reorder already happened in `dropEntered`; accept the drop so the
         // system cancels the drag cleanly.
+        onFinish()
         return true
     }
 }

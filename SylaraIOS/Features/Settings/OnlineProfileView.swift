@@ -16,6 +16,7 @@ struct OnlineProfileView: View {
     @State private var playlists: [NeteasePlaylist] = []
     @State private var errorMessage: String?
     @State private var isLoading = false
+    @State private var showsDMNotice = false
 
     var body: some View {
         List {
@@ -26,6 +27,7 @@ struct OnlineProfileView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background { PageBackgroundLayer() }
+        .pageNavigationBar()
         .navigationTitle(isSelf ? "个人主页" : displayName)
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -140,12 +142,29 @@ struct OnlineProfileView: View {
         .contentShape(Rectangle())
     }
 
+    /// 互动: the things that connect to other people. 私信 sits here rather
+    /// than under "more", and it is a real button that explains itself instead
+    /// of a dead label.
     private var actionSection: some View {
-        Section("更多") {
-            // Placeholder, as agreed: the DM routes are undocumented and carry
-            // risk-control exposure. The row says so honestly.
-            Label("私信（暂未开放）", systemImage: "bubble.right")
-                .foregroundStyle(.secondary)
+        Section("互动") {
+            Button {
+                showsDMNotice = true
+            } label: {
+                HStack {
+                    Label("私信", systemImage: "bubble.right")
+                    Spacer()
+                    Text("暂未开放")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .alert("私信暂未开放", isPresented: $showsDMNotice) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("网易云的私信接口没有公开文档，且有风控风险，这一版先不接入。")
+            }
         }
         .pageRow()
     }
@@ -256,6 +275,7 @@ struct OnlineFollowListView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background { PageBackgroundLayer() }
+        .pageNavigationBar()
         .navigationTitle(isFollows ? "关注" : "粉丝")
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadMore() }

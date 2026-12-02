@@ -242,22 +242,26 @@ struct NowPlayingView: View {
 
             // One row, sharing the trailing edge, so the offset editor cannot
             // drift over the dismiss button the way a floating overlay did.
-            // Stacking them vertically cost 38pt of the lyric viewport, which the
-            // panel inset below then had to account for.
+            // The offset editor and the speed/sleep menu belong to the lyrics
+            // panel: inside 播放队列 they opened a lyric-offset editor for a
+            // panel that shows no lyrics, which read as a dead button. The
+            // queue panel therefore only offers "close".
             HStack(spacing: Sp.xs) {
-                optionsMenu
+                if activePanel == .lyrics {
+                    optionsMenu
 
-                Button {
-                    showsOffsetEditor = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 34, height: 34)
-                        .background(.ultraThinMaterial, in: Circle())
+                    Button {
+                        showsOffsetEditor = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(width: 34, height: 34)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .minimumHitTarget()
+                    .accessibilityLabel("调整歌词时间轴")
                 }
-                .buttonStyle(.plain)
-                .minimumHitTarget()
-                .accessibilityLabel("调整歌词时间轴")
 
                 Button {
                     withAnimation(Motion.panel) {

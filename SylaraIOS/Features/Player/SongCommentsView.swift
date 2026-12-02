@@ -38,6 +38,7 @@ struct SongCommentsView: View {
                 composer
             }
             .background { PageBackgroundLayer() }
+            .pageNavigationBar()
             .navigationTitle(navTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
