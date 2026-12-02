@@ -19,6 +19,9 @@ struct OnlineUserProfile: Equatable {
     let followsCount: Int?
     let followersCount: Int?
     let playlistCount: Int?
+    /// Whether the signed-in account already follows this user, when the
+    /// endpoint says so.
+    var followed: Bool? = nil
 }
 
 struct OnlineUserSummary: Identifiable, Equatable {
@@ -45,7 +48,8 @@ extension NeteaseMusicProvider {
             listenSongs: response.listenSongs,
             followsCount: profile.follows,
             followersCount: profile.followeds,
-            playlistCount: profile.playlistCount
+            playlistCount: profile.playlistCount,
+            followed: profile.followed
         )
     }
 
@@ -58,6 +62,7 @@ extension NeteaseMusicProvider {
             let follows: Int?
             let followeds: Int?
             let playlistCount: Int?
+            let followed: Bool?
         }
 
         let level: Int?
@@ -65,46 +70,40 @@ extension NeteaseMusicProvider {
         let profile: Profile?
     }
 
-    /// Accounts the user follows. Cursor via `limit`/`offset`, same as the
-    /// desktop client.
+    /// Accounts the user follows.
+    ///
+    /// The real route is `weapi/user/getfollows` (no slash between get and
+    /// follows) — the slash-separated form used earlier does not exist, which is
+    /// what made the list "拒绝请求".
     func follows(userID: Int64, limit: Int = 30, offset: Int = 0) async throws -> [OnlineUserSummary] {
-        try await followList(path: "user/get/follows", userID: userID, limit: limit, offset: offset)
+        try await followList(path: "user/getfollows", userID: userID, limit: limit, offset: offset, payloadKey: "follow")
     }
 
-    /// Accounts following the user.
+    /// Accounts following the user (`weapi/user/getfolloweds`).
     func followers(userID: Int64, limit: Int = 30, offset: Int = 0) async throws -> [OnlineUserSummary] {
-        try await followList(path: "user/get/followers", userID: userID, limit: limit, offset: offset)
+        try await followList(path: "user/getfolloweds", userID: userID, limit: limit, offset: offset, payloadKey: "followeds")
     }
 
-    private func followList(path: String, userID: Int64, limit: Int, offset: Int) async throws -> [OnlineUserSummary] {
-        let body: [String: Any] = [
-            // The relationship routes disagree on the parameter name across
-            // builds (`uid` vs `userId`); sending both is harmless and avoids a
-            // "code 400" that reads as a load failure.
-            "uid": userID,
+    private func followList(
+        path: String,
+        userID: Int64,
+        limit: Int,
+        offset: Int,
+        payloadKey: String
+    ) async throws -> [OnlineUserSummary] {
+        // The body key is `userId` (not `uid`) on both routes; `order` is what
+        // the web client sends for the follows list.
+        let data = try await weapiData(path, body: [
             "userId": userID,
+            "uid": userID,
             "limit": limit,
             "offset": offset,
-            // The web client always sends `order`; some mirror builds reject
-            // the route without it.
-            "order": true
-        ]
-        // Mirrors differ on whether these relationship routes need the `w/`
-        // prefix (the account route does). Try the plain form, then the
-        // prefixed one, and only then surface the original error.
-        let data: Data
-        do {
-            data = try await weapiData(path, body: body)
-        } catch {
-            AppLog.log("Follow list \(path) failed, retrying with w/ prefix: \(error.localizedDescription)")
-            data = try await weapiData("w/\(path)", body: body)
-        }
-        let response = try decode(FollowListResponse.self, from: data)
-        // `(response.follow ?? [])` rather than `response.follow.map`: the
-        // optional's `map` also resolves against SwiftUI's `Optional: Gesture`
-        // overload in some compilation batches, and the wrong pick fails to
-        // compile. Coalescing first pins the stdlib meaning.
-        let items = response.follow ?? []
+            "order": true,
+            "csrf_token": ""
+        ])
+        let decoder = JSONDecoder()
+        let raw = try decoder.decode(FollowListEnvelope.self, from: data)
+        let items = payloadKey == "followeds" ? (raw.followeds ?? raw.follow ?? []) : (raw.follow ?? raw.followeds ?? [])
         return items.map {
             OnlineUserSummary(
                 userID: $0.userId ?? 0,
@@ -115,7 +114,7 @@ extension NeteaseMusicProvider {
         }
     }
 
-    private struct FollowListResponse: Decodable {
+    private struct FollowListEnvelope: Decodable {
         struct Item: Decodable {
             let userId: Int64?
             let nickname: String?
@@ -124,15 +123,33 @@ extension NeteaseMusicProvider {
         }
 
         let follow: [Item]?
+        let followeds: [Item]?
     }
 
     /// Follows or unfollows a user.
     ///
-    /// Web API, not eapi — the desktop build has seen eapi reject *artist*
-    /// subscriptions with -460, and user follows run through the same
-    /// relationship routes, so the web profile is used defensively here too.
+    /// Several path shapes have shipped for this verb over the years; they are
+    /// tried in order and the first accepted answer wins, because a rejected
+    /// first guess is indistinguishable in the UI from the feature not existing.
     func followUser(userID: Int64, follow: Bool) async throws {
-        _ = try await weapiData("user/follow/\(userID)", body: ["t": follow ? "1" : "0"])
+        let value = follow ? "1" : "0"
+        let attempts: [(String, [String: Any])] = [
+            ("user/follow/\(userID)", ["t": value]),
+            ("follow/\(userID)", ["t": value]),
+            ("user/follow", ["id": userID, "t": value]),
+            ("user/disfollow/\(userID)", [:])
+        ]
+        var lastError: Error?
+        for (path, body) in attempts {
+            do {
+                _ = try await weapiData(path, body: body)
+                return
+            } catch {
+                lastError = error
+                AppLog.log("Follow route \(path) failed: \(error.localizedDescription)")
+            }
+        }
+        throw lastError ?? OnlineMusicError.providerRejected
     }
 }
 

@@ -661,7 +661,10 @@ extension NeteaseMusicProvider {
     /// they can be merged into this device's favorites list. Same route the
     /// desktop client uses; it answers `{"code":200,"ids":[...]}`.
     func likedTrackIDs(userID: Int64) async throws -> [String] {
-        let data = try await eapiData("song/like/get", body: ["uid": userID])
+        // `/api/` is not decoration: `eapiData` signs and routes on that
+        // segment and throws `notConfigured` without it. The missing prefix is
+        // why the favorite pull silently never ran.
+        let data = try await eapiData("/api/song/like/get", body: ["uid": userID])
         let response = try decode(LikedIDsResponse.self, from: data)
         return (response.ids ?? []).map(String.init)
     }

@@ -16,7 +16,8 @@ struct OnlineProfileView: View {
     @State private var playlists: [NeteasePlaylist] = []
     @State private var errorMessage: String?
     @State private var isLoading = false
-    @State private var showsDMNotice = false
+    @State private var isFollowed = false
+    @State private var isFollowToggling = false
 
     var body: some View {
         List {
@@ -101,6 +102,24 @@ struct OnlineProfileView: View {
                         .lineLimit(2)
                 }
                 Spacer()
+
+                if !isSelf {
+                    Button {
+                        Task { await toggleFollow() }
+                    } label: {
+                        Text(isFollowed ? "已关注" : "关注")
+                            .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, Sp.m)
+                            .padding(.vertical, Sp.xs + 2)
+                            .background(
+                                isFollowed ? Color.primary.opacity(0.10) : Color.accentColor,
+                                in: Capsule()
+                            )
+                            .foregroundStyle(isFollowed ? Color.secondary : Color.white)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isFollowToggling)
+                }
             }
             .padding(.vertical, Sp.xs)
 
@@ -127,7 +146,7 @@ struct OnlineProfileView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .pageRow()
+        .listRowBackground(Color.clear)
     }
 
     private func stat(_ title: String, _ value: String) -> some View {
@@ -142,31 +161,22 @@ struct OnlineProfileView: View {
         .contentShape(Rectangle())
     }
 
-    /// 互动: the things that connect to other people. 私信 sits here rather
-    /// than under "more", and it is a real button that explains itself instead
-    /// of a dead label.
+    /// 互动: the things that connect to other people. 私信 opens a read-only
+    /// message list; sending is explained there rather than offered and broken.
     private var actionSection: some View {
         Section("互动") {
-            Button {
-                showsDMNotice = true
+            NavigationLink {
+                OnlineMessagesView()
             } label: {
                 HStack {
                     Label("私信", systemImage: "bubble.right")
                     Spacer()
-                    Text("暂未开放")
+                    Text("只读")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .alert("私信暂未开放", isPresented: $showsDMNotice) {
-                Button("好", role: .cancel) {}
-            } message: {
-                Text("网易云的私信接口没有公开文档，且有风控风险，这一版先不接入。")
             }
         }
-        .pageRow()
     }
 
     // MARK: - 歌单
@@ -200,14 +210,16 @@ struct OnlineProfileView: View {
                 }
             }
         }
-        .pageRow()
+        .listRowBackground(Color.clear)
     }
 
     private func load() async {
         isLoading = true
         errorMessage = nil
         do {
-            profile = try await online.userDetail(userID: userID)
+            let detail = try await online.userDetail(userID: userID)
+            profile = detail
+            isFollowed = detail.followed ?? isFollowed
             if isSelf {
                 playlists = online.myPlaylists
                 if playlists.isEmpty {
@@ -220,6 +232,22 @@ struct OnlineProfileView: View {
             errorMessage = "主页信息加载失败：\(error.localizedDescription)"
         }
         isLoading = false
+    }
+
+    /// 关注/取关 with an optimistic flip; a rejected request rolls back and
+    /// says why, since the route is the fragile part of this feature.
+    private func toggleFollow() async {
+        guard !isSelf, !isFollowToggling else { return }
+        let target = !isFollowed
+        isFollowToggling = true
+        isFollowed = target
+        do {
+            try await online.followUser(target, userID: userID)
+        } catch {
+            isFollowed = !target
+            errorMessage = "\(target ? "关注" : "取消关注")失败：\(error.localizedDescription)"
+        }
+        isFollowToggling = false
     }
 }
 
@@ -242,7 +270,7 @@ struct OnlineFollowListView: View {
                 Text(errorMessage ?? "暂无记录")
                     .foregroundStyle(.secondary)
                     .font(.footnote)
-                    .pageRow()
+                    .listRowBackground(Color.clear)
             }
             ForEach(users) { user in
                 NavigationLink {
@@ -264,7 +292,7 @@ struct OnlineFollowListView: View {
                         Spacer()
                     }
                 }
-                .pageRow()
+                .listRowBackground(Color.clear)
             }
             if hasMore {
                 ProgressView()

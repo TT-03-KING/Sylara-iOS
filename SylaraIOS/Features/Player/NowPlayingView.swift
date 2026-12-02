@@ -9,6 +9,9 @@ private enum NowPlayingSheet: Identifiable {
     // 单首只是长度为 1 的批次。
     case localPlaylist([Song])
     case onlinePlaylist([OnlineTrack])
+    /// Provider track id — the player may be playing a local copy of an online
+    /// song, which has no id of its own.
+    case comments(String)
 
     var id: String {
         switch self {
@@ -16,6 +19,8 @@ private enum NowPlayingSheet: Identifiable {
             return "local-" + songs.map(\.id.uuidString).joined(separator: ",")
         case .onlinePlaylist(let tracks):
             return "online-" + tracks.map(\.externalID).joined(separator: ",")
+        case .comments(let trackID):
+            return "comments-\(trackID)"
         }
     }
 }
@@ -38,8 +43,6 @@ struct NowPlayingView: View {
     /// pattern as everywhere else — stacked `.sheet` modifiers on one view are
     /// the trap that makes buttons look dead.
     @State private var sheet: NowPlayingSheet?
-    /// Non-nil while the comment page is open full-screen.
-    @State private var commentsSong: Song?
 
     init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
@@ -88,13 +91,14 @@ struct NowPlayingView: View {
                 PlaylistPickerSheet(songs: songs)
             case .onlinePlaylist(let tracks):
                 OnlinePlaylistPickerSheet(tracks: tracks)
+            case .comments(let trackID):
+                // A large sheet rather than a full-screen cover: the system
+                // slide-up is eased and interruptible, while the cover appeared
+                // abruptly. It still fills the screen, and drag-to-dismiss works.
+                SongCommentsView(trackID: trackID)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
             }
-        }
-        // A full-screen cover, not a half sheet: the comment page has its own
-        // scrolling list and composer, and a half sheet left it cramped with a
-        // "完成" button that read as if it were skipping a step.
-        .fullScreenCover(item: $commentsSong) { song in
-            SongCommentsView(song: song)
         }
         .onAppear {
             // Entering the player always closes the keyboard, even if the user
@@ -775,17 +779,17 @@ struct NowPlayingView: View {
 
     private var actionRow: some View {
         HStack(spacing: Sp.xxl) {
-            // 在线歌曲：第一位是评论区入口；歌词改从封面点进（见 largeArtwork
-            // 的 onTapGesture）。本地歌曲没有 provider id，评论无从谈起，
-            // 保留原来的歌词按钮。图标统一用 quote.bubble——之前换成对话气泡
-            // 反而让人以为是新的东西。
-            if let song = player.currentSong, song.externalID != nil {
+            // 在线歌曲（含“在线歌曲但本地有同款、实际播的是本地文件”的情况）：
+            // 第一位是评论区入口；歌词改从封面点进。id 通过 service 从在线列表
+            // 缓存里反查，所以本地副本也能评论。真正的本地歌曲没有对应 id，
+            // 保留原来的歌词按钮。
+            if let song = player.currentSong, let trackID = online.externalID(matching: song) {
                 NowPlayingActionButton(
                     systemImage: "quote.bubble",
                     accessibilityLabel: "评论",
-                    isActive: commentsSong != nil
+                    isActive: false
                 ) {
-                    commentsSong = song
+                    sheet = .comments(trackID)
                 }
             } else {
                 NowPlayingActionButton(

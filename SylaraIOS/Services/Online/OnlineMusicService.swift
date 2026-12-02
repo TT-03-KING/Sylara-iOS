@@ -590,23 +590,54 @@ final class OnlineMusicService {
         offset: Int = 0,
         beforeTime: Double = 0
     ) async throws -> OnlineCommentsPage {
-        guard let contentAPI else { throw OnlineMusicError.notConfigured }
-        return try await contentAPI.comments(
-            trackID: song.externalID ?? "",
+        guard let trackID = externalID(matching: song) else {
+            throw OnlineMusicError.notConfigured
+        }
+        return try await comments(
+            trackID: trackID,
             sort: sort,
             offset: offset,
             beforeTime: beforeTime
         )
     }
 
-    func likeComment(_ like: Bool, song: Song, commentID: Int) async throws {
+    func comments(
+        trackID: String,
+        sort: OnlineCommentSort,
+        offset: Int = 0,
+        beforeTime: Double = 0
+    ) async throws -> OnlineCommentsPage {
         guard let contentAPI else { throw OnlineMusicError.notConfigured }
-        try await contentAPI.likeComment(trackID: song.externalID ?? "", commentID: commentID, like: like)
+        return try await contentAPI.comments(
+            trackID: trackID,
+            sort: sort,
+            offset: offset,
+            beforeTime: beforeTime
+        )
+    }
+
+    func likeComment(_ like: Bool, trackID: String, commentID: Int) async throws {
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        try await contentAPI.likeComment(trackID: trackID, commentID: commentID, like: like)
+    }
+
+    func likeComment(_ like: Bool, song: Song, commentID: Int) async throws {
+        guard let trackID = externalID(matching: song) else {
+            throw OnlineMusicError.notConfigured
+        }
+        try await likeComment(like, trackID: trackID, commentID: commentID)
+    }
+
+    func sendComment(_ content: String, trackID: String, replyingTo commentID: Int? = nil) async throws {
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        try await contentAPI.sendComment(trackID: trackID, content: content, replyingTo: commentID)
     }
 
     func sendComment(_ content: String, song: Song, replyingTo commentID: Int? = nil) async throws {
-        guard let contentAPI else { throw OnlineMusicError.notConfigured }
-        try await contentAPI.sendComment(trackID: song.externalID ?? "", content: content, replyingTo: commentID)
+        guard let trackID = externalID(matching: song) else {
+            throw OnlineMusicError.notConfigured
+        }
+        try await sendComment(content, trackID: trackID, replyingTo: commentID)
     }
 
     /// Re-verifies the entitlement account, at most once every few minutes.
@@ -871,6 +902,25 @@ final class OnlineMusicService {
         try await contentAPI.removeTracks([track.externalID], from: playlist.id)
         playlistTrackCache[playlist.id] = nil
         await loadHome(force: true)
+    }
+
+    /// The provider id behind a song, even when the song itself is a local
+    /// file.
+    ///
+    /// Tapping an online track whose recording already exists locally plays the
+    /// local copy (the store deliberately does not list the same song twice),
+    /// and the resulting `Song` has no `externalID`. That is why comments and
+    /// quality controls disappeared for exactly those songs. The id is recovered
+    /// from whatever online list has been seen this session.
+    func externalID(matching song: Song) -> String? {
+        if let externalID = song.externalID, !externalID.isEmpty { return externalID }
+        let candidates = tracks + dailyTracks + recentTracks
+            + playlistTrackCache.values.flatMap { $0 }
+        return candidates.first {
+            $0.title == song.title
+                && $0.displayArtist == song.artist
+                && abs($0.duration - song.duration) < 2
+        }?.externalID
     }
 
     /// The account's 我喜欢的音乐, when the server listed it.

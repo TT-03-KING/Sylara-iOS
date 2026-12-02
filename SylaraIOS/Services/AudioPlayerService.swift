@@ -532,6 +532,25 @@ final class AudioPlayerService {
         playCurrent(startAt: 0, autoplay: true)
     }
 
+    /// Reorders the queue from a `List`'s `onMove`, which works on the whole
+    /// queue rather than one row at a time.
+    ///
+    /// The current song keeps playing: only its index moves. `pendingNext` /
+    /// `pendingPrevious` hold indices from the old order and are invalidated by
+    /// the `queueRevision` bump.
+    func moveQueueSongs(fromOffsets: IndexSet, toOffset: Int) {
+        guard !queue.isEmpty else { return }
+        var reordered = queue
+        reordered.move(fromOffsets: fromOffsets, toOffset: toOffset)
+        queue = reordered
+        if let currentID = currentSong?.id,
+           let newIndex = queue.firstIndex(where: { $0.id == currentID }) {
+            currentIndex = newIndex
+        }
+        queueRevision += 1
+        persistQueueContext()
+    }
+
     /// Reorders the queue after a drag in the queue panel.
     ///
     /// `from`/`to` are indices into `queue` itself (the values carried by

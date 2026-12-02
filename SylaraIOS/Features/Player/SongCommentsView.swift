@@ -6,7 +6,10 @@ import SwiftUI
 /// page has its own navigation stack and a close button instead of a "完成"
 /// button that never explained what it completed.
 struct SongCommentsView: View {
-    let song: Song
+    /// Provider track id. Passed in rather than derived from a `Song`: the
+    /// player may be playing a local copy of an online song, and that copy has
+    /// no id of its own.
+    let trackID: String
 
     @Environment(\.dismiss) private var dismiss
     @Environment(OnlineMusicService.self) private var online
@@ -238,7 +241,7 @@ struct SongCommentsView: View {
         isLoading = true
         errorMessage = nil
         do {
-            let page = try await online.comments(for: song, sort: sort)
+            let page = try await online.comments(trackID: trackID, sort: sort)
             comments = page.items(for: sort)
             total = page.total
             hasMore = page.hasMore
@@ -252,7 +255,7 @@ struct SongCommentsView: View {
     private func loadMore() async {
         guard hasMore, !isLoading else { return }
         do {
-            let page = try await online.comments(for: song, sort: sort, offset: comments.count, beforeTime: nextBeforeTime)
+            let page = try await online.comments(trackID: trackID, sort: sort, offset: comments.count, beforeTime: nextBeforeTime)
             let rows = page.items(for: sort).filter { row in !comments.contains(where: { $0.id == row.id }) }
             comments += rows
             hasMore = page.hasMore && !rows.isEmpty
@@ -272,7 +275,7 @@ struct SongCommentsView: View {
         comments[index].likedCount = max(0, comments[index].likedCount + (liking ? 1 : -1))
         Task {
             do {
-                try await online.likeComment(liking, song: song, commentID: comment.id)
+                try await online.likeComment(liking, trackID: trackID, commentID: comment.id)
             } catch {
                 if let rollback = comments.firstIndex(where: { $0.id == comment.id }) {
                     comments[rollback].liked = !liking
@@ -289,7 +292,7 @@ struct SongCommentsView: View {
         isSending = true
         defer { isSending = false }
         do {
-            try await online.sendComment(content, song: song, replyingTo: replyTarget?.id)
+            try await online.sendComment(content, trackID: trackID, replyingTo: replyTarget?.id)
             draft = ""
             replyTarget = nil
             await reload()

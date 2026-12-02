@@ -24,6 +24,8 @@ struct SettingsView: View {
     /// The picker has no notion of "how long is left", so it reads as "关闭" when
     /// no timer is armed and remembers the last choice otherwise.
     @State private var lastSleepTimerMinutes = 30
+    @State private var isSyncingLikes = false
+    @State private var likedSyncNote: String?
 
     var body: some View {
         Form {
@@ -345,18 +347,49 @@ struct SettingsView: View {
 
             // Manual pull: the automatic one is throttled and silent, so a
             // user who just liked a song on the computer needs a way to see it
-            // now.
+            // now. A Button wrapping a plain row (not `SettingsLinkRow` inside
+            // one) so the whole row is hit-testable.
             Button {
-                Task { await online.pullOnlineLiked(force: true) }
+                Task { await runLikedSync() }
             } label: {
-                SettingsLinkRow(
-                    title: "立即同步在线喜欢",
-                    summary: "从网易云「我喜欢的音乐」拉取最新收藏"
-                )
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("立即同步在线喜欢")
+                            .foregroundStyle(.primary)
+                        Text(likedSyncNote ?? "从网易云「我喜欢的音乐」拉取最新收藏")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if isSyncingLikes {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(isSyncingLikes)
             .pageRow()
         }
+    }
+
+    private func runLikedSync() async {
+        guard !isSyncingLikes else { return }
+        isSyncingLikes = true
+        likedSyncNote = "同步中…"
+        await online.pullOnlineLiked(force: true)
+        likedSyncNote = "已同步 · \(Self.clockText())"
+        isSyncingLikes = false
+    }
+
+    private static func clockText() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: Date())
     }
 
     // MARK: - 在线音乐
