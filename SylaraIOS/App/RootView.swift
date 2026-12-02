@@ -114,14 +114,19 @@ struct RootView: View {
                     miniPlayer
                 }
                 .tabItem {
-                    Label {
-                        Text("我的")
-                    } icon: {
-                        if let profileAvatar {
+                    // The conditional wraps the whole `Label`, not just its
+                    // icon: a `Label` whose icon is a `_ConditionalContent` is
+                    // not recognised as a tab image and falls back to a
+                    // placeholder.
+                    if let profileAvatar {
+                        Label {
+                            Text("我的")
+                        } icon: {
                             Image(uiImage: profileAvatar)
-                        } else {
-                            Image(systemName: "person.crop.circle")
+                                .renderingMode(.original)
                         }
+                    } else {
+                        Label("我的", systemImage: "person.crop.circle")
                     }
                 }
                 .tag(AppTab.profile)
