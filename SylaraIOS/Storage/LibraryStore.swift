@@ -1013,8 +1013,18 @@ final class LibraryStore {
             // Songs the cloud likes but this device never imported: recreate
             // them with real metadata, which is what makes the merge meaningful
             // across devices rather than a no-op on a fresh install.
+            //
+            // One recording can appear in the cloud list under several ids (the
+            // single, the album cut, a remaster). Those used to become one row
+            // each — same song, different cover, several times. When a row for
+            // the same title+artist already exists (locally or created earlier in
+            // this loop), the id is folded into it instead of making a new song.
+            var representedKeys = Set(all.map { looseMatchKey(title: $0.title, artist: $0.artist) })
             for externalID in wanted.subtracting(present) {
                 guard importedOnlineSongs[externalID] == nil, let track = metadata[externalID] else { continue }
+                let key = looseMatchKey(title: track.title, artist: track.displayArtist)
+                guard !representedKeys.contains(key) else { continue }
+                representedKeys.insert(key)
                 let song = Song(
                     title: track.title.isEmpty ? "未知歌曲" : track.title,
                     artist: track.displayArtist,

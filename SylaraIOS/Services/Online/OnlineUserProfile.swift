@@ -93,17 +93,35 @@ extension NeteaseMusicProvider {
     ) async throws -> [OnlineUserSummary] {
         // The body key is `userId` (not `uid`) on both routes; `order` is what
         // the web client sends for the follows list.
-        let data = try await weapiData(path, body: [
+        let body: [String: Any] = [
             "userId": userID,
             "uid": userID,
             "limit": limit,
             "offset": offset,
             "order": true,
             "csrf_token": ""
-        ])
-        let decoder = JSONDecoder()
-        let raw = try decoder.decode(FollowListEnvelope.self, from: data)
-        let items = payloadKey == "followeds" ? (raw.followeds ?? raw.follow ?? []) : (raw.follow ?? raw.followeds ?? [])
+        ]
+        do {
+            let data = try await weapiData(path, body: body)
+            return try decodeFollowList(data, payloadKey: payloadKey)
+        } catch {
+            AppLog.log("weapi \(path) failed (\(error.localizedDescription)); trying legacy api route")
+        }
+        // Legacy unsigned route: `/api/user/getfolloweds/{uid}` is what the
+        // mobile web fallback uses and needs no signature, only the cookie.
+        let legacyPath = "api/\(path)/\(userID)?offset=\(offset)&limit=\(limit)"
+        guard let url = URL(string: "\(baseURL.absoluteString)/\(legacyPath)") else {
+            throw OnlineMusicError.notConfigured
+        }
+        let data = try await http.data(for: url, headers: headers)
+        return try decodeFollowList(data, payloadKey: payloadKey)
+    }
+
+    private func decodeFollowList(_ data: Data, payloadKey: String) throws -> [OnlineUserSummary] {
+        let raw = try decode(FollowListEnvelope.self, from: data)
+        let items = payloadKey == "followeds"
+            ? (raw.followeds ?? raw.follow ?? [])
+            : (raw.follow ?? raw.followeds ?? [])
         return items.map {
             OnlineUserSummary(
                 userID: $0.userId ?? 0,
@@ -147,6 +165,16 @@ extension NeteaseMusicProvider {
             } catch {
                 lastError = error
                 AppLog.log("Follow route \(path) failed: \(error.localizedDescription)")
+            }
+        }
+        // Legacy unsigned route, the same family the follow lists fall back to.
+        if let url = URL(string: "\(baseURL.absoluteString)/api/user/follow/\(userID)") {
+            do {
+                _ = try await http.post(form: ["t": value], to: url, headers: headers)
+                return
+            } catch {
+                lastError = error
+                AppLog.log("Follow legacy route failed: \(error.localizedDescription)")
             }
         }
         throw lastError ?? OnlineMusicError.providerRejected(-1)

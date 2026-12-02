@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
@@ -6,6 +7,10 @@ struct RootView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
     @Environment(LyricsService.self) private var lyricsService
+    @Environment(OnlineMusicService.self) private var online
+    /// Circular copy of the account avatar, for the 我的 tab icon. `nil` until
+    /// loaded (or when signed out), which falls back to the system person icon.
+    @State private var profileAvatar: UIImage?
     /// Deliberately not `@AppStorage`: the app used to reopen on whatever tab was
     /// last visited, so a session that ended on 「在线」 started there again. The
     /// library is the home of the app, so every launch begins there; the choice
@@ -100,12 +105,27 @@ struct RootView: View {
                 .tag(AppTab.playlists)
 
                 NavigationStack {
-                    SettingsView()
+                    // The page paints its own copy of the background; a second
+                    // one here would draw the wallpaper twice.
+                    ProfileTabView()
+                        .pageNavigationBar()
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    miniPlayer
                 }
                 .tabItem {
-                    Label("设置", systemImage: "slider.horizontal.3")
+                    if let profileAvatar {
+                        Label {
+                            Text("我的")
+                        } icon: {
+                            Image(uiImage: profileAvatar)
+                                .renderingMode(.original)
+                        }
+                    } else {
+                        Label("我的", systemImage: "person.crop.circle")
+                    }
                 }
-                .tag(AppTab.settings)
+                .tag(AppTab.profile)
             }
             // The bar's own background is handled by `TabBarMetricsProbe`, which
             // gives it the same frosted glass as the mini player. SwiftUI's
@@ -161,6 +181,9 @@ struct RootView: View {
         // Scoped to the toast instead of living inside the overlay, so it also
         // animates the dismissal and never joins a parent transaction.
         .animation(Motion.toast, value: library.notice?.id)
+        .task(id: online.contentAccount?.avatarURLString) {
+            await loadProfileAvatar(urlString: online.contentAccount?.avatarURLString)
+        }
         .alert(item: errorBinding) { error in
             Alert(
                 title: Text(error.title),
@@ -198,6 +221,39 @@ struct RootView: View {
         )
     }
 
+    /// Builds the circular tab icon from the shared avatar cache. Rendered as an
+    /// `alwaysOriginal` image so the tab bar shows the picture instead of a
+    /// monochrome template.
+    private func loadProfileAvatar(urlString: String?) async {
+        guard let urlString, let url = URL(string: urlString)?.upgradedToHTTPS else {
+            profileAvatar = nil
+            return
+        }
+        if let cached = RemoteAvatarCache.shared.cached(for: urlString) {
+            profileAvatar = Self.circular(cached)
+            return
+        }
+        guard let image = await RemoteAvatarCache.shared.load(url: url) else { return }
+        profileAvatar = Self.circular(image)
+    }
+
+    private static func circular(_ image: UIImage) -> UIImage {
+        let side: CGFloat = 60
+        let size = CGSize(width: side, height: side)
+        return UIGraphicsImageRenderer(size: size).image { context in
+            UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).addClip()
+            let ratio = max(side / image.size.width, side / image.size.height)
+            let drawSize = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
+            image.draw(in: CGRect(
+                x: (side - drawSize.width) / 2,
+                y: (side - drawSize.height) / 2,
+                width: drawSize.width,
+                height: drawSize.height
+            ))
+            _ = context
+        }
+    }
+
     @ViewBuilder
     private var miniPlayer: some View {
         if player.hasCurrentSong {
@@ -216,5 +272,7 @@ enum AppTab: String, Hashable {
     case search
     case favorites
     case playlists
-    case settings
+    /// 我的 — the account homepage. Replaces the old 设置 tab; Settings is
+    /// reached from this page's gear, so the bar stays at five items.
+    case profile
 }

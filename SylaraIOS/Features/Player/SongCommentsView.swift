@@ -166,6 +166,9 @@ struct SongCommentsView: View {
                 .font(.subheadline)
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
+                // Long-press to copy. Comments are read-only text, and a
+                // comment worth keeping is exactly the thing people copy.
+                .textSelection(.enabled)
 
             ForEach(Array(comment.replies.enumerated()), id: \.offset) { _, reply in
                 Text("\(reply.nickname)：\(reply.content)")
@@ -175,6 +178,7 @@ struct SongCommentsView: View {
                     .padding(.vertical, Sp.xs)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: Rd.card))
+                    .textSelection(.enabled)
             }
 
             HStack {

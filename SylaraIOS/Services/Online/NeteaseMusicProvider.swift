@@ -18,7 +18,9 @@ struct NeteaseMusicProvider: OnlineMusicProvider {
     /// and refuses anything that needs an account. Passed in per request rather
     /// than read from a global so a signed-out state cannot leak a stale value.
     let cookie: String
-    private let http: OnlineHTTPClient
+    /// Internal so the Online/* extension files can reach the legacy unsigned
+    /// routes (`/api/...`) that need no signing.
+    let http: OnlineHTTPClient
 
     init(
         baseURL: URL,
@@ -41,7 +43,7 @@ struct NeteaseMusicProvider: OnlineMusicProvider {
     /// The site expects a browser-ish request. Without a referer and a cookie
     /// the search endpoint answers with an empty result rather than an error,
     /// which is indistinguishable from "no matches" to the caller.
-    private var headers: [String: String] {
+    var headers: [String: String] {
         // The anonymous fields and the session fields are one header: sending
         // two `Cookie` headers gets only one of them through.
         let anonymous = "os=ios; appver=8.10.90; osver=17.0"

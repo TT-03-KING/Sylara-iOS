@@ -532,6 +532,34 @@ final class AudioPlayerService {
         playCurrent(startAt: 0, autoplay: true)
     }
 
+    /// Reorders the "接下来" list, which is the ONLY list the queue panel shows.
+    ///
+    /// `upcomingEntries` is the play order with the current song excluded, so
+    /// the queue is rebuilt from it: the already-played prefix (empty in list
+    /// repeat, which cycles) stays, the current song stays, and the reordered
+    /// songs follow it.
+    func moveUpcomingSongs(fromOffsets: IndexSet, toOffset: Int) {
+        var ordered = upcomingEntries
+        guard !ordered.isEmpty else { return }
+        ordered.move(fromOffsets: fromOffsets, toOffset: toOffset)
+
+        var prefix: [Song] = []
+        if repeatMode != .all, let currentIndex, queue.indices.contains(currentIndex) {
+            // Sequential / no repeat: keep everything up to and including the
+            // current song where it is.
+            prefix = Array(queue.prefix(currentIndex + 1))
+        } else if let song = currentSong {
+            prefix = [song]
+        }
+        queue = prefix + ordered.map(\.song)
+        if let currentID = currentSong?.id,
+           let newIndex = queue.firstIndex(where: { $0.id == currentID }) {
+            currentIndex = newIndex
+        }
+        queueRevision += 1
+        persistQueueContext()
+    }
+
     /// Reorders the queue from a `List`'s `onMove`, which works on the whole
     /// queue rather than one row at a time.
     ///

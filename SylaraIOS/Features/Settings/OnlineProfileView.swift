@@ -22,7 +22,11 @@ struct OnlineProfileView: View {
     var body: some View {
         List {
             headerSection
-            actionSection
+            // 互动 belongs to the signed-in account only: another user's page
+            // showing a "私信" door that leads to *my* inbox was nonsense.
+            if isSelf {
+                actionSection
+            }
             playlistsSection
         }
         .listStyle(.insetGrouped)
@@ -201,10 +205,25 @@ struct OnlineProfileView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(playlist.displayName)
                                     .lineLimit(1)
-                                Text("\(playlist.trackCount) 首")
+                                Text("\(playlist.trackCount) 首\(playlist.isOwned ? " · 自建" : "")")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                        }
+                    }
+                    // The server lists a user's own and collected playlists in
+                    // one array without saying which is which; both actions are
+                    // offered and the failed one reports itself.
+                    .contextMenu {
+                        Button {
+                            Task { await subscribe(playlist, subscribe: true) }
+                        } label: {
+                            Label("收藏歌单", systemImage: "heart")
+                        }
+                        Button {
+                            Task { await subscribe(playlist, subscribe: false) }
+                        } label: {
+                            Label("取消收藏", systemImage: "heart.slash")
                         }
                     }
                 }
@@ -232,6 +251,20 @@ struct OnlineProfileView: View {
             errorMessage = "主页信息加载失败：\(error.localizedDescription)"
         }
         isLoading = false
+    }
+
+    /// 收藏 / 取消收藏一个歌单。Both outcomes are reported through the library's
+    /// toast, because this menu has no row of its own to put a message in.
+    private func subscribe(_ playlist: NeteasePlaylist, subscribe: Bool) async {
+        do {
+            if subscribe {
+                try await online.subscribeRecommendedPlaylist(playlist)
+            } else {
+                try await online.unsubscribePlaylist(playlist)
+            }
+        } catch {
+            errorMessage = "\(subscribe ? "收藏" : "取消收藏")失败：\(error.localizedDescription)"
+        }
     }
 
     /// 关注/取关 with an optimistic flip; a rejected request rolls back and
