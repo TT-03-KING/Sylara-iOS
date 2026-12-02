@@ -46,6 +46,9 @@ struct NowPlayingView: View {
     /// True while a local file is being matched to its provider copy, before
     /// the comment sheet can open.
     @State private var resolvingComments = false
+    /// Songs that were searched for and have no online thread. Their comment
+    /// button stays grey instead of opening an empty sheet a second time.
+    @State private var unavailableCommentSongs: Set<UUID> = []
 
     init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
@@ -780,14 +783,26 @@ struct NowPlayingView: View {
         .buttonStyle(.plain)
     }
 
+    /// False only when the current song has been searched for and has no
+    /// thread online. Written without `Optional.map`: in a file that imports
+    /// SwiftUI that spelling has collided with the `Optional: Gesture`
+    /// overload before.
+    private var hasCommentThread: Bool {
+        guard let song = player.currentSong else { return false }
+        return !unavailableCommentSongs.contains(song.id)
+    }
+
     private var actionRow: some View {
-        HStack(spacing: Sp.xxl) {
+        let hasComments = hasCommentThread
+        return HStack(spacing: Sp.xxl) {
             // 每首歌都有评论区：在线歌曲带 id，本地文件先按歌名/歌手/时长在
             // 在线库里找到同一个录音，再打开它的评论。歌词统一从封面点进。
+            // 确认找不到对应歌曲后按钮变灰并禁用，不再每次点都等一次搜索。
             NowPlayingActionButton(
                 systemImage: "quote.bubble",
-                accessibilityLabel: "评论",
-                isActive: resolvingComments
+                accessibilityLabel: hasComments ? "评论" : "这首歌没有在线评论",
+                isActive: resolvingComments,
+                isEnabled: hasComments
             ) {
                 Task { await openComments() }
             }
@@ -808,22 +823,23 @@ struct NowPlayingView: View {
     /// Opens the comment sheet for whatever is playing.
     ///
     /// An online song answers with its own id. A local file has none, so the
-    /// provider is searched for the same recording (title, artist, length) and
-    /// that thread is used — a rip and the streamed copy are one song, and the
-    /// comments belong to the song, not to the file.
+    /// provider is searched for the same recording (title, artist, album,
+    /// length) and that thread is used — a rip and the streamed copy are one
+    /// song, and the comments belong to the song, not to the file.
     private func openComments() async {
-        guard let song = player.currentSong else { return }
-        if let trackID = online.externalID(matching: song) {
-            sheet = .comments(trackID)
-            return
-        }
-        guard !resolvingComments else { return }
+        guard let song = player.currentSong, !resolvingComments else { return }
         resolvingComments = true
         defer { resolvingComments = false }
-        if let trackID = await online.commentTrackID(matching: song) {
+        switch await online.commentLookup(for: song) {
+        case .track(let trackID):
             sheet = .comments(trackID)
-        } else {
-            library.notify("没有找到这首本地歌曲的在线版本，暂时看不到评论。")
+        case .unavailable:
+            unavailableCommentSongs.insert(song.id)
+        case .failed:
+            // Transient: leave the button alone so a retry is possible. No
+            // toast — it used to cover the top of the player for a lookup the
+            // user had already given up on.
+            break
         }
     }
 
@@ -861,6 +877,10 @@ private struct NowPlayingActionButton: View {
     let systemImage: String
     let accessibilityLabel: String
     let isActive: Bool
+    /// A disabled slot stays in the row (the other two must not move) but is
+    /// dimmed, which is how "this song has no comments" is said without a
+    /// toast.
+    var isEnabled = true
     let action: () -> Void
 
     /// Fixed glyph size. The tap area stays at the minimum comfortable size, but
@@ -871,24 +891,27 @@ private struct NowPlayingActionButton: View {
     static let frameSide: CGFloat = Hit.minimum
 
     var body: some View {
-        let backgroundStyle = isActive
+        let backgroundStyle = isActive && isEnabled
             ? AnyShapeStyle(settings.playerTextColor.opacity(0.16))
             : AnyShapeStyle(Color.clear)
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: Self.glyphSize, weight: .semibold))
-                .foregroundStyle(settings.playerTextColor)
+                .foregroundStyle(settings.playerTextColor.opacity(isEnabled ? 1 : 0.28))
                 .frame(width: Self.frameSide, height: Self.frameSide)
                 .background(backgroundStyle, in: Circle())
                 .overlay {
                     Circle()
                         .stroke(
-                            isActive ? settings.playerTextColor.opacity(0.18) : Color.clear,
+                            isActive && isEnabled
+                                ? settings.playerTextColor.opacity(0.18)
+                                : Color.clear,
                             lineWidth: 0.7
                         )
                 }
         }
         .buttonStyle(.plain)
+        .disabled(!isEnabled)
         .frame(maxWidth: .infinity)
         .accessibilityLabel(accessibilityLabel)
     }

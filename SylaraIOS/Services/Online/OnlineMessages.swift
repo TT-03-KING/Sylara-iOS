@@ -3,10 +3,10 @@ import Foundation
 // MARK: - 私信（只读）
 //
 // The cloud does expose private messages, but only through undocumented routes
-// that sit behind risk control: reading sometimes answers, sending almost
-// always asks for a verification step the app cannot complete. This file wires
-// the two read endpoints and nothing else — a message that cannot be sent is
-// better than a "send" button that always fails.
+// that sit behind risk control: the list answers uids and a preview, the
+// transcript answers ids and text. This file wires the two read endpoints and
+// nothing else — a message that cannot be sent is better than a "send" button
+// that always fails.
 
 /// One conversation, as the session list reports it.
 struct OnlineDMSession: Identifiable, Equatable {
@@ -24,6 +24,17 @@ struct OnlineDMSession: Identifiable, Equatable {
 
     var updatedText: String {
         updatedAt > 0 ? OnlineDMFormat.date(updatedDate) : ""
+    }
+
+    func named(_ nickname: String, avatarURL: String?) -> OnlineDMSession {
+        OnlineDMSession(
+            userID: userID,
+            nickname: nickname,
+            avatarURL: avatarURL ?? self.avatarURL,
+            lastMessage: lastMessage,
+            updatedAt: updatedAt,
+            unreadCount: unreadCount
+        )
     }
 }
 
@@ -55,23 +66,34 @@ enum OnlineDMFormat {
 extension NeteaseMusicProvider {
     /// The conversation list.
     ///
-    /// `total` is what the official client sends; without it the route answers
-    /// an empty `msgs` array rather than an error, which looked exactly like
-    /// "this account has no messages".
-    func dmSessions(limit: Int = 30, offset: Int = 0) async throws -> [OnlineDMSession] {
+    /// The payload's rows are *not* user objects: a row carries `fromUser` /
+    /// `toUser` / `user` as plain uids plus `lastMsg` and `lastMsgTime`. The
+    /// previous decoder demanded a nested `userId` and therefore dropped every
+    /// row, which is why the screen always said "还没有私信".
+    func dmSessions(myUserID: Int64, limit: Int = 30, offset: Int = 0) async throws -> [OnlineDMSession] {
         let data = try await weapiData("msg/private/users", body: [
             "limit": limit,
             "offset": offset,
             "total": "true"
         ])
-        return Self.parseDMSessions(from: data)
+        var sessions = Self.parseDMSessions(from: data, myUserID: myUserID)
+
+        // Names are not in this payload at all, so the first few conversations
+        // are resolved to a nickname and avatar. Capped: one detail request per
+        // row would be thirty round trips for a screen that is not opened
+        // often, and this is the risk-controlled route.
+        for index in sessions.indices where sessions[index].nickname.isEmpty {
+            guard index < 8 else { break }
+            guard let profile = try? await userDetail(userID: sessions[index].userID) else { continue }
+            sessions[index] = sessions[index].named(profile.nickname, avatarURL: profile.avatarURL)
+        }
+        return sessions
     }
 
     /// Messages exchanged with one user, oldest first.
     ///
     /// This is `msg/private/history`, not `msg/private`: the latter is not a
-    /// route on the platform, so it answered with a redirect page that decoded
-    /// to nothing.
+    /// route on the platform.
     func dmMessages(userID: Int64, limit: Int = 30, offset: Int = 0) async throws -> [OnlineDMMessage] {
         let data = try await weapiData("msg/private/history", body: [
             "userId": userID,
@@ -89,50 +111,42 @@ extension NeteaseMusicProvider {
     // shape instead of by a strict `Decodable`: one unexpected field used to
     // throw and leave the whole screen empty.
 
-    private static func parseDMSessions(from data: Data) -> [OnlineDMSession] {
+    private static func parseDMSessions(from data: Data, myUserID: Int64) -> [OnlineDMSession] {
         let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let rows = arrays(in: root, keys: ["msgs", "sessions", "data", "recentContact"])
         var sessions: [OnlineDMSession] = []
         var seen = Set<Int64>()
 
         for raw in rows {
-            // The other participant is sometimes nested under a key, sometimes
-            // flattened onto the row itself.
-            var nested: [String: Any]?
-            for key in ["user", "fromUser", "toUser", "lastMsgUser", "contact"] {
-                if let value = raw[key] as? [String: Any] {
-                    nested = value
-                    break
-                }
-            }
-
-            let user = nested ?? raw
-            guard let uid = int64(user["userId"])
-                    ?? int64(user["uid"])
-                    ?? int64(raw["userId"])
-                    ?? int64(raw["uid"]),
-                  uid > 0,
+            // Older payloads nest the other side under `user`; the current one
+            // uses `user` / `fromUser` / `toUser` as plain uids.
+            let nested = ["user", "fromUser", "toUser", "lastMsgUser", "contact"]
+                .compactMap { raw[$0] as? [String: Any] }
+                .first
+            guard let uid = counterpartID(raw: raw, nested: nested, myUserID: myUserID),
                   !seen.contains(uid) else { continue }
             seen.insert(uid)
 
             sessions.append(
                 OnlineDMSession(
                     userID: uid,
-                    nickname: string(user["nickname"])
-                        ?? string(user["userName"])
-                        ?? string(raw["nickname"])
-                        ?? "",
-                    avatarURL: string(user["avatarUrl"])
-                        ?? string(user["avatar"])
+                    nickname: string(nested?["nickname"]) ?? string(raw["nickname"]) ?? "",
+                    avatarURL: string(nested?["avatarUrl"])
+                        ?? string(nested?["avatar"])
                         ?? string(raw["avatarUrl"]),
                     lastMessage: lastMessageText(raw),
                     updatedAt: milliseconds(
-                        double(raw["time"])
-                            ?? double(raw["lastMsgTime"])
+                        double(raw["lastMsgTime"])
+                            ?? double(raw["time"])
                             ?? double(raw["latestMsgTime"])
                             ?? double(raw["updateTime"])
                     ),
-                    unreadCount: Int(int64(raw["unreadCount"]) ?? int64(raw["unread"]) ?? 0)
+                    unreadCount: Int(
+                        int64(raw["newMsgCount"])
+                            ?? int64(raw["unreadCount"])
+                            ?? int64(raw["unread"])
+                            ?? 0
+                    )
                 )
             )
         }
@@ -141,6 +155,29 @@ extension NeteaseMusicProvider {
             AppLog.log("DM session rows did not match any known shape; keys: \(rows.first?.keys.joined(separator: ",") ?? "-")")
         }
         return sessions.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    /// The uid of the *other* participant in one session row.
+    private static func counterpartID(
+        raw: [String: Any],
+        nested: [String: Any]?,
+        myUserID: Int64
+    ) -> Int64? {
+        if let nested,
+           let uid = int64(nested["userId"]) ?? int64(nested["uid"]) ?? int64(nested["id"]),
+           uid > 0 {
+            return uid
+        }
+        let candidates = [
+            int64(raw["user"]),
+            int64(raw["fromUser"]),
+            int64(raw["toUser"]),
+            int64(raw["lastMsgUserId"])
+        ]
+        let others = candidates.compactMap { $0 }.filter { $0 > 0 && $0 != myUserID }
+        // `user` is the contact on the current payload, so it comes first; the
+        // other keys only fill the gap when it is missing.
+        return others.first
     }
 
     private static func parseDMMessages(from data: Data) -> [OnlineDMMessage] {
@@ -157,14 +194,12 @@ extension NeteaseMusicProvider {
                 ?? int64((raw["fromUser"] as? [String: Any])?["userId"])
                 ?? int64((raw["user"] as? [String: Any])?["userId"])
                 ?? 0
-            let id = int64(raw["id"])
-                ?? int64(raw["msgId"])
-                ?? Int64(time)
-            guard !seen.contains(id) else { continue }
-            seen.insert(id)
+            let rawID = int64(raw["id"]) ?? int64(raw["msgId"])
+            if let rawID, seen.contains(rawID) { continue }
+            if let rawID { seen.insert(rawID) }
             messages.append(
                 OnlineDMMessage(
-                    messageID: id,
+                    messageID: rawID ?? Int64((time * 1000).rounded()),
                     fromUserID: from,
                     content: content,
                     time: time
@@ -264,7 +299,7 @@ extension OnlineMusicService {
     /// indistinguishable from a broken build.
     func dmSessions() async throws -> [OnlineDMSession] {
         guard let contentAPI else { throw OnlineMusicError.notConfigured }
-        return try await contentAPI.dmSessions()
+        return try await contentAPI.dmSessions(myUserID: contentAccount?.userID ?? 0)
     }
 
     func dmMessages(userID: Int64) async throws -> [OnlineDMMessage] {

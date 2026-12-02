@@ -1003,6 +1003,13 @@ final class LibraryStore {
                     matched = true
                 } else if byLooseKey[looseMatchKey(title: song.title, artist: song.artist)] != nil {
                     matched = true
+                } else if tracks.contains(where: {
+                    sameRecording(song.title, song.duration, $0.title, $0.duration)
+                }) {
+                    // The same recording under different tags: another device's
+                    // copy may spell the artist or the album differently, which
+                    // used to make this look like a song that is missing.
+                    matched = true
                 }
                 guard matched else { continue }
                 if !song.isFavorite {
@@ -1016,12 +1023,23 @@ final class LibraryStore {
             //
             // One recording can appear in the cloud list under several ids (the
             // single, the album cut, a remaster). Those used to become one row
-            // each — same song, different cover, several times. When a row for
-            // the same title+artist already exists (locally or created earlier in
-            // this loop), the id is folded into it instead of making a new song.
+            // each — same song, different cover, several times. A row is only
+            // created when neither a title+artist nor a title+length match
+            // exists, so two ids of one recording collapse into one row.
             var representedKeys = Set(all.map { looseMatchKey(title: $0.title, artist: $0.artist) })
+            var created: [Song] = []
             for externalID in wanted.subtracting(present) {
                 guard importedOnlineSongs[externalID] == nil, let track = metadata[externalID] else { continue }
+                if let existing = (created + all).first(where: {
+                    sameRecording($0.title, $0.duration, track.title, track.duration)
+                }) {
+                    if !existing.isFavorite {
+                        existing.isFavorite = true
+                        changed += 1
+                    }
+                    present.insert(externalID)
+                    continue
+                }
                 let key = looseMatchKey(title: track.title, artist: track.displayArtist)
                 guard !representedKeys.contains(key) else { continue }
                 representedKeys.insert(key)
@@ -1039,6 +1057,7 @@ final class LibraryStore {
                 context.insert(song)
                 importedOnlineSongs[externalID] = song
                 song.isFavorite = true
+                created.append(song)
                 changed += 1
             }
             if changed > 0 {
@@ -1907,10 +1926,23 @@ final class LibraryStore {
         }
 
         var matched: [Song] = []
+        var known = songs
         for track in tracks {
             let exactKey = portableMatchKey(track)
             if let song = exact[exactKey] ?? loose[looseMatchKey(title: track.title, artist: track.artist)] {
                 matched.append(song)
+                continue
+            }
+            // Same recording, different tags. The other device may spell the
+            // artist or the album differently (a local rip versus a tagged
+            // import), and requiring both to be equal used to add the same
+            // song a second time. Title plus length is what survives that.
+            if let song = known.first(where: {
+                sameRecording($0.title, $0.duration, track.title, track.duration)
+            }) {
+                matched.append(song)
+                exact[song.matchKey] = song
+                loose[looseMatchKey(title: song.title, artist: song.artist)] = song
                 continue
             }
             // Not on this device. An online song can be rebuilt from its provider
@@ -1919,6 +1951,7 @@ final class LibraryStore {
             if let recreated = makeOnlineSong(from: track) {
                 exact[recreated.matchKey] = recreated
                 loose[looseMatchKey(title: recreated.title, artist: recreated.artist)] = recreated
+                known.append(recreated)
                 matched.append(recreated)
             }
         }
@@ -1975,6 +2008,33 @@ final class LibraryStore {
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return "\(normalizedTitle)|\(normalizedArtist)"
+    }
+
+    /// Whether two rows are the same recording under different tags.
+    ///
+    /// Title (case and whitespace insensitive) plus a length within two
+    /// seconds. Artist and album are deliberately ignored: they are exactly
+    /// what differs between a device's own rip and an imported or cloud copy,
+    /// and requiring them is what used to add the same song twice.
+    private func sameRecording(
+        _ titleA: String,
+        _ durationA: Double,
+        _ titleB: String,
+        _ durationB: Double
+    ) -> Bool {
+        let a = normalizedForMatch(titleA)
+        let b = normalizedForMatch(titleB)
+        guard !a.isEmpty, a == b else { return false }
+        // A missing length cannot prove anything; fall back to the artist-keyed
+        // match above rather than merging unrelated songs.
+        guard durationA > 0, durationB > 0 else { return false }
+        return abs(durationA - durationB) <= 2
+    }
+
+    private func normalizedForMatch(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .joined()
     }
 
     private func normalizePlaylistName(_ rawName: String) -> String {

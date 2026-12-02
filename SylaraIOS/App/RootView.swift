@@ -249,7 +249,10 @@ struct RootView: View {
     /// keeps the picture and leaves it the same weight as the other four
     /// symbols.
     private static func circular(_ image: UIImage) -> UIImage {
-        let side: CGFloat = 25
+        // A little larger than a symbol's 25 pt optical box: a photo in a circle
+        // reads smaller than a glyph at the same size, and the bar has room for
+        // it without touching its neighbours.
+        let side: CGFloat = 28
         let size = CGSize(width: side, height: side)
         let format = UIGraphicsImageRendererFormat.default()
         format.opaque = false

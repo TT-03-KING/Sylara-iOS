@@ -31,6 +31,11 @@ struct PlaybackQueueContent: View {
     @State private var dragOrigin: Int?
     @State private var dragTarget: Int?
     @State private var dragTranslation: CGFloat = 0
+    /// Mirrors whether the drag gesture is live. It is owned by the gesture, so
+    /// SwiftUI clears it whenever the gesture ends **or is cancelled** — the
+    /// state above is reset from this, which is what keeps a cancelled drag
+    /// from leaving the list scroll-disabled for the rest of the session.
+    @GestureState private var dragInProgress = false
 
     /// Rows are one fixed height, which is what makes the drag arithmetic and
     /// the gap-opening exact — no measuring, no per-row offsets to reconcile.
@@ -72,7 +77,14 @@ struct PlaybackQueueContent: View {
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
         // The page must not scroll under the finger that is reordering a row.
+        // Turning this on is only safe because the gesture state above clears
+        // the flag on cancellation as well as on release.
         .scrollDisabled(draggingID != nil)
+        .onChange(of: dragInProgress) { _, active in
+            guard !active, draggingID != nil else { return }
+            resetDrag()
+        }
+        .onDisappear { resetDrag() }
     }
 
     @ViewBuilder
@@ -159,7 +171,6 @@ struct PlaybackQueueContent: View {
         .zIndex(isDragging ? 1 : 0)
         .contentShape(Rectangle())
         .gesture(dragGesture(entry: entry, index: index, count: count))
-        .animation(isDragging ? nil : .spring(response: 0.3, dampingFraction: 0.86), value: dragTarget)
     }
 
     private func dragGesture(entry: QueueEntry, index: Int, count: Int) -> some Gesture {
@@ -168,16 +179,30 @@ struct PlaybackQueueContent: View {
                 minimumDistance: 0,
                 coordinateSpace: .named(Self.dragSpace)
             ))
+            .updating($dragInProgress) { value, state, _ in
+                if case .second(true, _) = value { state = true }
+            }
             .onChanged { value in
                 switch value {
                 case .first(true):
-                    beginDrag(entry: entry, index: index)
+                    // Holding without moving does nothing: the row only lifts
+                    // when the drag actually starts, which also means a plain
+                    // long press cannot leave the list in a dragged state.
+                    break
                 case .second(true, let drag):
                     beginDrag(entry: entry, index: index)
                     guard let drag else { return }
                     dragTranslation = drag.translation.height
                     let steps = Int((drag.translation.height / Self.rowHeight).rounded())
-                    dragTarget = min(max(index + steps, 0), max(count - 1, 0))
+                    let target = min(max(index + steps, 0), max(count - 1, 0))
+                    guard target != dragTarget else { return }
+                    // Only the neighbours' shift is animated. The dragged row
+                    // follows the finger frame by frame, and the commit on
+                    // release runs outside any animation so the list cannot
+                    // slide on for a beat after the drop.
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        dragTarget = target
+                    }
                 default:
                     break
                 }
