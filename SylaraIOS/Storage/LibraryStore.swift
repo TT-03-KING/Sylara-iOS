@@ -1001,6 +1001,61 @@ final class LibraryStore {
         return Date().timeIntervalSince(at) < Self.suppressedLikeWindow
     }
 
+    /// Index behind `isFavorite(_:)`. Built once per favourite change: a
+    /// context menu is built for every row it belongs to, and a fetch per row
+    /// is not affordable on a list of several hundred.
+    @ObservationIgnored private var favoriteIndex: (ids: Set<String>, pairs: Set<String>)?
+
+    /// Whether this online track is already one of 我喜欢的音乐.
+    ///
+    /// The heart lives on the local row (a like is written through to the cloud
+    /// from there), so a provider id that matches a favourited row answers the
+    /// question. A local copy without an id is matched by title + artist, which
+    /// is how the store itself treats the same recording.
+    func isFavorite(_ track: OnlineTrack) -> Bool {
+        let index = favoriteIndexSnapshot()
+        if !track.externalID.isEmpty, index.ids.contains(track.externalID) { return true }
+        return index.pairs.contains("\(track.title)|\(track.displayArtist)")
+    }
+
+    private func favoriteIndexSnapshot() -> (ids: Set<String>, pairs: Set<String>) {
+        if let favoriteIndex { return favoriteIndex }
+        let songs = (try? fetchSongs()) ?? []
+        let favorites = songs.filter(\.isFavorite)
+        let value = (
+            ids: Set(favorites.compactMap { $0.externalID }),
+            pairs: Set(favorites.map { "\($0.title)|\($0.artist)" })
+        )
+        favoriteIndex = value
+        return value
+    }
+
+    private func invalidateFavoriteIndex() {
+        favoriteIndex = nil
+    }
+
+    /// Mirrors a like/unlike that was made through the online route.
+    ///
+    /// `OnlinePlayback.setLiked` changes the cloud only; without this the local
+    /// row kept its old heart, so the menu still offered "取消收藏" after the
+    /// song had just been un-collected.
+    func applyOnlineLike(_ liked: Bool, externalID: String) {
+        guard !externalID.isEmpty, let songs = try? fetchSongs() else { return }
+        var changed = 0
+        for song in songs where song.externalID == externalID && song.isFavorite != liked {
+            song.isFavorite = liked
+            if liked {
+                clearSuppressedOnlineLike(song)
+            } else {
+                suppressOnlineLike(song)
+            }
+            changed += 1
+        }
+        guard changed > 0 else { return }
+        persist("保存收藏失败")
+        notifyFavoriteStateChanged(for: songs.filter { $0.externalID == externalID })
+    }
+
     func toggleFavorite(_ song: Song) {
         song.isFavorite.toggle()
         persist("保存收藏失败")
@@ -1582,6 +1637,7 @@ final class LibraryStore {
         for song in songs where song.isFavorite {
             suppressOnlineLike(song)
         }
+        invalidateFavoriteIndex()
 
         // Files are noted now and removed after the rows are persisted. The other
         // order is how a failed save left the app with songs whose audio was
@@ -2127,6 +2183,7 @@ final class LibraryStore {
     }
 
     private func notifyFavoriteStateChanged(for songs: [Song]) {
+        invalidateFavoriteIndex()
         let songIDs = songs.map(\.id)
         guard !songIDs.isEmpty else { return }
         NotificationCenter.default.post(

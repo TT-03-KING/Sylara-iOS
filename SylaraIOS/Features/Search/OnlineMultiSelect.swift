@@ -93,6 +93,7 @@ enum OnlineBatchAdd {
         for track in tracks {
             do {
                 try await online.setLiked(true, track: track)
+                library.applyOnlineLike(true, externalID: track.externalID)
                 done += 1
             } catch {
                 AppLog.log("Batch like failed for \(track.externalID): \(error.localizedDescription)")

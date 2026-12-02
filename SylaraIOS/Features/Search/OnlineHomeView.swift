@@ -264,6 +264,7 @@ struct OnlineHomeView: View {
                 // 每日推荐之后固定再取八个：加上每日推荐刚好一屏三行，再多
                 // 就该去歌单页看了。
                 ForEach(online.recommendedPlaylists.prefix(8)) { playlist in
+                    let collected = online.myPlaylists.contains { $0.id == playlist.id }
                     NavigationLink {
                         OnlinePlaylistDetailView(playlist: playlist)
                     } label: {
@@ -276,12 +277,23 @@ struct OnlineHomeView: View {
                     // 长按弹菜单：和长按歌曲的交互一致，收藏是菜单里的一项，
                     // 而不是长按直接收藏。contextMenu 原生就是长按触发，且
                     // 不影响点击进入歌单详情。
+                    //
+                    // 已经收藏的歌单只给"取消收藏"——同一张卡上再给一次"收藏"
+                    // 既做不到，也让人以为没收藏成功。
                     .contextMenu {
                         if online.session.isLoggedIn {
-                            Button {
-                                subscribe(playlist)
-                            } label: {
-                                Label("收藏歌单", systemImage: "plus.square.on.square")
+                            if collected {
+                                Button(role: .destructive) {
+                                    unsubscribe(playlist)
+                                } label: {
+                                    Label("取消收藏", systemImage: "bookmark.slash")
+                                }
+                            } else {
+                                Button {
+                                    subscribe(playlist)
+                                } label: {
+                                    Label("收藏歌单", systemImage: "plus.square.on.square")
+                                }
                             }
                         } else {
                             Button {

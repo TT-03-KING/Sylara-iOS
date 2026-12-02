@@ -327,6 +327,10 @@ enum OnlinePlayback {
     ) async {
         do {
             try await service.setLiked(liked, track: track)
+            // The cloud is only half of the state: the library row is what the
+            // favourites list and every heart in the UI read, and it has to
+            // move with the menu entry that was just tapped.
+            library.applyOnlineLike(liked, externalID: track.externalID)
             library.notify(liked ? "已收藏到「我喜欢的音乐」" : "已取消收藏")
         } catch {
             library.errorPresentation = AppErrorPresentation(

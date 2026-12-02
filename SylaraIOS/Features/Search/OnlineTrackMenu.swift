@@ -83,10 +83,22 @@ struct OnlineTrackMenuItems: View {
 
     var body: some View {
         if online.session.isLoggedIn {
-            Button {
-                like()
-            } label: {
-                Label("收藏到我喜欢", systemImage: "heart")
+            // Inside 我喜欢的音乐 the destructive entry at the bottom already
+            // says 取消喜欢; a second "取消收藏" on top would be the same verb
+            // twice.
+            if playlist?.isLikedSongs != true {
+                Button {
+                    if isLiked {
+                        like(false)
+                    } else {
+                        like(true)
+                    }
+                } label: {
+                    Label(
+                        isLiked ? "取消收藏" : "收藏到我喜欢",
+                        systemImage: isLiked ? "heart.slash" : "heart"
+                    )
+                }
             }
             Button {
                 actions.sheet = .onlinePlaylist([track])
@@ -128,9 +140,15 @@ struct OnlineTrackMenuItems: View {
         }
     }
 
-    private func like() {
+    /// Whether this track is already in 我喜欢的音乐. Read from the library row,
+    /// which is the same state every heart in the app shows.
+    private var isLiked: Bool {
+        library.isFavorite(track)
+    }
+
+    private func like(_ liked: Bool) {
         Task { @MainActor in
-            await OnlinePlayback.setLiked(true, track: track, service: online, library: library)
+            await OnlinePlayback.setLiked(liked, track: track, service: online, library: library)
         }
     }
 

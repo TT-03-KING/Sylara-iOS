@@ -244,6 +244,7 @@ struct OnlinePlaylistDetailView: View {
         Task { @MainActor in
             do {
                 try await online.setLiked(false, track: track)
+                library.applyOnlineLike(false, externalID: track.externalID)
                 tracks.removeAll { $0.externalID == track.externalID }
                 library.notify("已取消喜欢")
             } catch {
