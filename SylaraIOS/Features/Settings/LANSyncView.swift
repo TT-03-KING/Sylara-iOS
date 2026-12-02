@@ -38,7 +38,7 @@ struct LANSyncView: View {
             }
 
             if !lanSync.trustedKeys.isEmpty {
-                Section("已信任设备") {
+                Section {
                     ForEach(sortedTrustedKeys, id: \.self) { key in
                         HStack {
                             Label(
@@ -53,6 +53,8 @@ struct LANSyncView: View {
                             .font(.footnote)
                         }
                     }
+                } header: {
+                    Text("已信任设备")
                 } footer: {
                     Text("移除后，这台设备不再自动同步，需要重新手动配对。")
                 }

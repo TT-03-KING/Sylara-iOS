@@ -107,6 +107,7 @@ final class LANSyncService: NSObject {
         advertiser = nil
         browser = nil
         session = nil
+        discoveredPeersByKey = [:]
         peers = []
         status = .idle
     }
@@ -115,7 +116,7 @@ final class LANSyncService: NSObject {
         let configured = defaults.string(forKey: SettingKey.deviceName.rawValue) ?? ""
         let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
-        return Host.current().localizedName ?? UIDevice.current.model
+        return UIDevice.current.model
     }
 
     // MARK: - 手动配对
@@ -125,7 +126,9 @@ final class LANSyncService: NSObject {
     func pair(with key: String) {
         guard let peer = peers.first(where: { $0.key == key }) else { return }
         guard let session, let browser else { return }
-        guard let target = browser.nearbyPeer(byKey: key) else {
+        // iOS 的 `MCNearbyServiceBrowser` 没有可查询的已发现列表，发现结果
+        // 全靠 delegate 逐个上报——这里用的是我们自己维护的那份。
+        guard let target = discoveredPeersByKey[key] else {
             status = .failed("对方已离开，刷新后重试")
             return
         }
@@ -165,10 +168,14 @@ final class LANSyncService: NSObject {
         return peerID.displayName
     }
 
+    /// Peers seen via the browser delegate, keyed by their announced key. iOS
+    /// has no queryable "discovered peers" list, so the delegate callbacks are
+    /// the only source.
+    @ObservationIgnored private var discoveredPeersByKey: [String: MCPeerID] = [:]
+
     private func rebuildPeerList() {
-        guard let browser else { return }
-        let discovered = browser.discoveredPeers.compactMap { peerID -> Peer? in
-            guard let key = peerKey(of: peerID), key != selfKey else { return nil }
+        let discovered = discoveredPeersByKey.compactMap { key, peerID -> Peer? in
+            guard key != selfKey else { return nil }
             let connected = session?.connectedPeers.contains(peerID) ?? false
             return Peer(key: key, name: peerName(of: peerID), isTrusted: trustedKeys.contains(key), isConnected: connected)
         }
@@ -196,13 +203,6 @@ final class LANSyncService: NSObject {
         } catch {
             status = .failed("发送失败：\(error.localizedDescription)")
         }
-    }
-}
-
-private extension MCNearbyServiceBrowser {
-    /// The discovered peer whose display name carries this key.
-    func nearbyPeer(byKey key: String) -> MCPeerID? {
-        discoveredPeers.first { $0.displayName.hasPrefix("\(key)|") || $0.displayName == key }
     }
 }
 
@@ -274,7 +274,6 @@ extension LANSyncService: MCNearbyServiceAdvertiserDelegate {
     nonisolated func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didReceiveInvitationFromPeer peerID: MCPeerID, withContext context: Data?, invitationHandler: @escaping (Bool, MCSession?) -> Void) {
         Task { @MainActor in
             let key = peerKey(of: peerID)
-            let name = peerName(of: peerID)
             // Trusted peers are accepted straight away — that is the auto sync.
             // Unknown peers are accepted only when the user tapped them in the
             // pairing list, i.e. `pair(with:)` is waiting for this exact key.
@@ -295,6 +294,11 @@ extension LANSyncService: MCNearbyServiceAdvertiserDelegate {
 extension LANSyncService: MCNearbyServiceBrowserDelegate {
     nonisolated func browser(_ browser: MCNearbyServiceBrowser, foundPeer peerID: MCPeerID, withDiscoveryInfo info: [String: String]?) {
         Task { @MainActor in
+            // Record the peer first: iOS keeps no discoverable list, this dict
+            // is what the pairing screen and `pair(with:)` read.
+            if let key = peerKey(of: peerID) {
+                discoveredPeersByKey[key] = peerID
+            }
             rebuildPeerList()
             // Auto sync: a trusted peer just showed up on the network. Invite
             // it; the exchange happens in the session-connected callback.
@@ -306,6 +310,7 @@ extension LANSyncService: MCNearbyServiceBrowserDelegate {
 
     nonisolated func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {
         Task { @MainActor in
+            discoveredPeersByKey = discoveredPeersByKey.filter { $0.value != peerID }
             rebuildPeerList()
         }
     }
