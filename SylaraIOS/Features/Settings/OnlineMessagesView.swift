@@ -84,37 +84,119 @@ struct OnlineConversationView: View {
     @State private var messages: [OnlineDMMessage] = []
     @State private var errorMessage: String?
     @State private var isLoading = true
+    @State private var draft = ""
+    @State private var isSending = false
+    @State private var sendError: String?
 
     private var myUserID: Int64 {
         online.contentAccount?.userID ?? 0
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: Sp.s) {
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .padding(Sp.l)
-                } else if messages.isEmpty, !isLoading {
-                    Text("这段对话没有可显示的内容")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .padding(Sp.l)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: Sp.s) {
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(Sp.l)
+                    } else if messages.isEmpty, !isLoading {
+                        Text("这段对话没有可显示的内容")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(Sp.l)
+                    }
+                    ForEach(messages) { message in
+                        bubble(message)
+                            .id(message.id)
+                    }
+                    Color.clear
+                        .frame(height: 1)
+                        .id(DMBottomAnchor())
                 }
-                ForEach(messages) { message in
-                    bubble(message)
-                }
+                .padding(.horizontal, Sp.playerGutter)
+                .padding(.vertical, Sp.m)
             }
-            .padding(.horizontal, Sp.playerGutter)
-            .padding(.vertical, Sp.m)
+            .onChange(of: messages.count) { _, _ in
+                proxy.scrollTo(DMBottomAnchor(), anchor: .bottom)
+            }
+            .task {
+                await load()
+                proxy.scrollTo(DMBottomAnchor(), anchor: .bottom)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !session.isNotice {
+                composer
+            }
         }
         .background { PageBackgroundLayer() }
         .pageNavigationBar()
         .navigationTitle(session.nickname.isEmpty ? "对话" : session.nickname)
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
+    }
+
+    /// 发送栏。文字输入 + 纸飞机；失败的消息从列表撤回并把草稿还回来。
+    private var composer: some View {
+        VStack(spacing: Sp.xs) {
+            if let sendError {
+                Text(sendError)
+                    .font(Ty.caption)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: Sp.s) {
+                TextField("发消息…", text: $draft, axis: .vertical)
+                    .font(.subheadline)
+                    .lineLimit(1...4)
+                Button {
+                    Task { await send() }
+                } label: {
+                    if isSending {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "paperplane.fill")
+                            .foregroundStyle(.tint)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending)
+            }
+            .padding(.horizontal, Sp.m)
+            .padding(.vertical, Sp.s)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Rd.card, style: .continuous))
+        }
+        .padding(.horizontal, Sp.playerGutter)
+        .padding(.top, Sp.xs)
+        .padding(.bottom, Sp.s)
+    }
+
+    private func send() async {
+        let content = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty, !isSending else { return }
+        // 乐观上屏：气泡先出现，服务器拒绝才撤回。私信不做自动重试。
+        let now = Date().timeIntervalSince1970 * 1000
+        let pending = OnlineDMMessage(
+            messageID: Int64(now),
+            fromUserID: myUserID,
+            content: content,
+            time: now
+        )
+        messages.append(pending)
+        draft = ""
+        sendError = nil
+        isSending = true
+        defer { isSending = false }
+        do {
+            try await online.sendDM(content, userID: session.userID)
+        } catch {
+            if let index = messages.firstIndex(where: { $0.id == pending.id }) {
+                messages.remove(at: index)
+            }
+            draft = content
+            sendError = "发送失败：\(error.localizedDescription)"
+        }
     }
 
     private func bubble(_ message: OnlineDMMessage) -> some View {
@@ -162,3 +244,6 @@ private extension View {
             .listRowInsets(EdgeInsets(top: Sp.xs, leading: Sp.gutter, bottom: Sp.xs, trailing: Sp.gutter))
     }
 }
+
+/// 会话底部的锚点：发消息/进页面后把滚动条拉到最新一条。
+private struct DMBottomAnchor: Hashable {}

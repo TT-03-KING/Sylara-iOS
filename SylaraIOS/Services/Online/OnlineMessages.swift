@@ -18,6 +18,9 @@ struct OnlineDMSession: Identifiable, Equatable {
     /// Milliseconds since 1970.
     let updatedAt: Double
     let unreadCount: Int
+    /// 系统通知折出来的"会话"没有发送通道（notice 不是私信），输入框只给
+    /// 真人私信开放。
+    var isNotice: Bool = false
 
     var id: Int64 { userID }
     var updatedDate: Date { Date(timeIntervalSince1970: updatedAt / 1000) }
@@ -102,6 +105,21 @@ extension NeteaseMusicProvider {
             "total": "true"
         ])
         return Self.parseDMMessages(from: data)
+    }
+
+    /// Sends a text private message to one user.
+    ///
+    /// weapi `msg/private/send`：`userIds` 是逗号分隔的 uid 字符串（这里只有
+    /// 一个），`type` 0 为文本。发送接口受账号风控影响（新号/频繁发送可能被
+    /// 拒），失败如实抛给调用方，不做静默重试——私信重发容易造成重复骚扰。
+    func sendDM(userID: Int64, content: String) async throws {
+        let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        _ = try await weapiData("msg/private/send", body: [
+            "type": "0",
+            "userIds": String(userID),
+            "msg": text
+        ])
     }
 
     /// 系统通知（云贝提醒、音乐人新歌、活动推送…）折成的会话。
@@ -248,7 +266,8 @@ extension NeteaseMusicProvider {
                     avatarURL: string(nested?["avatarUrl"]) ?? string(nested?["avatar"]),
                     lastMessage: text,
                     updatedAt: time,
-                    unreadCount: 0
+                    unreadCount: 0,
+                    isNotice: true
                 )
             )
         }
@@ -408,5 +427,11 @@ extension OnlineMusicService {
     func dmMessages(userID: Int64) async throws -> [OnlineDMMessage] {
         guard let contentAPI else { throw OnlineMusicError.notConfigured }
         return try await contentAPI.dmMessages(userID: userID)
+    }
+
+    /// 发送一条文本私信。真人私信会话才开放输入框；系统通知没有发送通道。
+    func sendDM(_ content: String, userID: Int64) async throws {
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        try await contentAPI.sendDM(userID: userID, content: content)
     }
 }
