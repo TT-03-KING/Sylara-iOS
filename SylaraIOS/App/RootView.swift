@@ -114,15 +114,14 @@ struct RootView: View {
                     miniPlayer
                 }
                 .tabItem {
-                    if let profileAvatar {
-                        Label {
-                            Text("我的")
-                        } icon: {
+                    Label {
+                        Text("我的")
+                    } icon: {
+                        if let profileAvatar {
                             Image(uiImage: profileAvatar)
-                                .renderingMode(.original)
+                        } else {
+                            Image(systemName: "person.crop.circle")
                         }
-                    } else {
-                        Label("我的", systemImage: "person.crop.circle")
                     }
                 }
                 .tag(AppTab.profile)
@@ -237,10 +236,19 @@ struct RootView: View {
         profileAvatar = Self.circular(image)
     }
 
+    /// Builds the tab icon at the size the bar actually draws it.
+    ///
+    /// The image used to be rendered at 60 pt and then handed to the tab bar,
+    /// which drew it at its own size *and* applied the accent tint — the fifth
+    /// item came out as an oversized red disc. A 25 pt, `.alwaysOriginal` copy
+    /// keeps the picture and leaves it the same weight as the other four
+    /// symbols.
     private static func circular(_ image: UIImage) -> UIImage {
-        let side: CGFloat = 60
+        let side: CGFloat = 25
         let size = CGSize(width: side, height: side)
-        return UIGraphicsImageRenderer(size: size).image { context in
+        let format = UIGraphicsImageRendererFormat.default()
+        format.opaque = false
+        let rendered = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).addClip()
             let ratio = max(side / image.size.width, side / image.size.height)
             let drawSize = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
@@ -250,8 +258,8 @@ struct RootView: View {
                 width: drawSize.width,
                 height: drawSize.height
             ))
-            _ = context
         }
+        return rendered.withRenderingMode(.alwaysOriginal)
     }
 
     @ViewBuilder

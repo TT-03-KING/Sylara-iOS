@@ -43,6 +43,9 @@ struct NowPlayingView: View {
     /// pattern as everywhere else — stacked `.sheet` modifiers on one view are
     /// the trap that makes buttons look dead.
     @State private var sheet: NowPlayingSheet?
+    /// True while a local file is being matched to its provider copy, before
+    /// the comment sheet can open.
+    @State private var resolvingComments = false
 
     init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
@@ -779,26 +782,14 @@ struct NowPlayingView: View {
 
     private var actionRow: some View {
         HStack(spacing: Sp.xxl) {
-            // 在线歌曲（含“在线歌曲但本地有同款、实际播的是本地文件”的情况）：
-            // 第一位是评论区入口；歌词改从封面点进。id 通过 service 从在线列表
-            // 缓存里反查，所以本地副本也能评论。真正的本地歌曲没有对应 id，
-            // 保留原来的歌词按钮。
-            if let song = player.currentSong, let trackID = online.externalID(matching: song) {
-                NowPlayingActionButton(
-                    systemImage: "quote.bubble",
-                    accessibilityLabel: "评论",
-                    isActive: false
-                ) {
-                    sheet = .comments(trackID)
-                }
-            } else {
-                NowPlayingActionButton(
-                    systemImage: "quote.bubble",
-                    accessibilityLabel: "歌词",
-                    isActive: activePanel == .lyrics
-                ) {
-                    togglePanel(.lyrics)
-                }
+            // 每首歌都有评论区：在线歌曲带 id，本地文件先按歌名/歌手/时长在
+            // 在线库里找到同一个录音，再打开它的评论。歌词统一从封面点进。
+            NowPlayingActionButton(
+                systemImage: "quote.bubble",
+                accessibilityLabel: "评论",
+                isActive: resolvingComments
+            ) {
+                Task { await openComments() }
             }
 
             RoutePickerButton()
@@ -812,6 +803,28 @@ struct NowPlayingView: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    /// Opens the comment sheet for whatever is playing.
+    ///
+    /// An online song answers with its own id. A local file has none, so the
+    /// provider is searched for the same recording (title, artist, length) and
+    /// that thread is used — a rip and the streamed copy are one song, and the
+    /// comments belong to the song, not to the file.
+    private func openComments() async {
+        guard let song = player.currentSong else { return }
+        if let trackID = online.externalID(matching: song) {
+            sheet = .comments(trackID)
+            return
+        }
+        guard !resolvingComments else { return }
+        resolvingComments = true
+        defer { resolvingComments = false }
+        if let trackID = await online.commentTrackID(matching: song) {
+            sheet = .comments(trackID)
+        } else {
+            library.notify("没有找到这首本地歌曲的在线版本，暂时看不到评论。")
+        }
     }
 
     private func togglePanel(_ panel: NowPlayingPanel) {

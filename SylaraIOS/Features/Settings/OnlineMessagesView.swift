@@ -19,7 +19,7 @@ struct OnlineMessagesView: View {
                 Text(errorMessage)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .pageRow()
+                    .plainRow()
             }
             ForEach(sessions) { session in
                 NavigationLink {
@@ -44,21 +44,23 @@ struct OnlineMessagesView: View {
                         }
                     }
                 }
-                .pageRow()
+                .plainRow()
             }
             if sessions.isEmpty, !isLoading, errorMessage == nil {
                 Text("还没有私信")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .plainRow()
             }
-            Section {
-                Text("只能查看，暂不支持发送：网易云的发送接口需要额外验证，接入会变成点了没反应的按钮。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .pageRow()
+            // The read-only note is a caption, not a card: a translucent panel
+            // here read as another conversation row.
+            Text("只能查看，暂不支持发送：网易云的发送接口需要额外验证，接入会变成点了没反应的按钮。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .plainRow()
+                .padding(.top, Sp.s)
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background { PageBackgroundLayer() }
         .pageNavigationBar()
@@ -148,13 +150,22 @@ struct OnlineConversationView: View {
         isLoading = true
         errorMessage = nil
         do {
-            // The endpoint answers newest first; the transcript reads oldest
-            // first, so the list is reversed once here.
-            let rows = try await online.dmMessages(userID: session.userID)
-            messages = rows.reversed()
+            // The parser hands back oldest first, which is the order a
+            // transcript reads in.
+            messages = try await online.dmMessages(userID: session.userID)
         } catch {
             errorMessage = "消息读取失败：\(error.localizedDescription)"
         }
         isLoading = false
+    }
+}
+
+private extension View {
+    /// A row with no card behind it: this screen sits on the page background,
+    /// and a translucent white pill per row broke it into floating fragments.
+    func plainRow() -> some View {
+        listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: Sp.xs, leading: Sp.gutter, bottom: Sp.xs, trailing: Sp.gutter))
     }
 }

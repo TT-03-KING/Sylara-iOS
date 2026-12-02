@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Full-page song comments: hot/latest, like, post, reply, author profiles.
 ///
@@ -53,6 +54,14 @@ struct SongCommentsView: View {
                             .font(.system(size: 15, weight: .semibold))
                     }
                     .accessibilityLabel("关闭")
+                }
+                // 多行输入框的回车是换行，键盘没有自带「完成」；不给一个收起的
+                // 入口，输入法只能靠下滑关掉。
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") {
+                        composerFocused = false
+                    }
                 }
             }
             .task { await reload() }
@@ -119,8 +128,21 @@ struct SongCommentsView: View {
             }
             .padding(.horizontal, Sp.playerGutter)
             .padding(.bottom, Sp.l)
+            // 点列表空白处收起输入法。输入框在底部，键盘一升起就盖住了列表，
+            // 手机上没有别的「点外面」可用。
+            .contentShape(Rectangle())
+            .onTapGesture {
+                composerFocused = false
+            }
         }
         .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        // 评论少的时候列表下方全是空白，那一片也要能收键盘。
+        .background {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { composerFocused = false }
+        }
     }
 
     private func commentRow(_ comment: OnlineComment) -> some View {
@@ -166,9 +188,15 @@ struct SongCommentsView: View {
                 .font(.subheadline)
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
-                // Long-press to copy. Comments are read-only text, and a
-                // comment worth keeping is exactly the thing people copy.
-                .textSelection(.enabled)
+                // 长按只给「复制」。系统自带的文本选择菜单会多出一个分享项，
+                // 分享一条别人的评论没有意义，而且菜单语言跟着系统走。
+                .contextMenu {
+                    Button {
+                        copy(comment.content)
+                    } label: {
+                        Label("复制", systemImage: "doc.on.doc")
+                    }
+                }
 
             ForEach(Array(comment.replies.enumerated()), id: \.offset) { _, reply in
                 Text("\(reply.nickname)：\(reply.content)")
@@ -178,7 +206,13 @@ struct SongCommentsView: View {
                     .padding(.vertical, Sp.xs)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: Rd.card))
-                    .textSelection(.enabled)
+                    .contextMenu {
+                        Button {
+                            copy(reply.content)
+                        } label: {
+                            Label("复制", systemImage: "doc.on.doc")
+                        }
+                    }
             }
 
             HStack {
@@ -240,6 +274,11 @@ struct SongCommentsView: View {
     }
 
     // MARK: - 数据
+
+    private func copy(_ text: String) {
+        UIPasteboard.general.string = text
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
 
     private func reload() async {
         isLoading = true

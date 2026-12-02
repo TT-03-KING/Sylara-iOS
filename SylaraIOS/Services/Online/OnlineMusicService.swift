@@ -923,6 +923,88 @@ final class OnlineMusicService {
         }?.externalID
     }
 
+    /// Cache for the local→online match used by the comment sheet.
+    @ObservationIgnored private var commentTrackCache: [String: String] = [:]
+    /// Songs that were searched for and genuinely have no counterpart. Kept
+    /// separate from the cache so a miss is not retried on every tap.
+    @ObservationIgnored private var commentLookupMisses: Set<String> = []
+
+    /// The provider id to load comments for, including for a local file.
+    ///
+    /// `externalID(matching:)` only answers for songs the online lists have
+    /// already shown. A local rip never appears there, so it is matched by
+    /// searching the provider for "title artist" and keeping the closest row:
+    /// same title, and either the same artist or a length within a few seconds.
+    /// A cover or a live version with a different length is rejected, because
+    /// showing somebody else's thread is worse than showing none.
+    func commentTrackID(matching song: Song) async -> String? {
+        if let externalID = externalID(matching: song) { return externalID }
+        let key = Self.commentMatchKey(for: song)
+        if let cached = commentTrackCache[key] { return cached }
+        if commentLookupMisses.contains(key) { return nil }
+        guard isEnabled, let provider else { return nil }
+
+        let query = "\(song.title) \(song.artist)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        do {
+            let page = try await provider.search(query: query, limit: 20, offset: 0)
+            guard let match = Self.bestCommentMatch(for: song, in: page.tracks) else {
+                commentLookupMisses.insert(key)
+                AppLog.log("No online counterpart for local song '\(song.title)'")
+                return nil
+            }
+            commentTrackCache[key] = match.externalID
+            AppLog.log("Local '\(song.title)' mapped to online id \(match.externalID) for comments")
+            return match.externalID
+        } catch {
+            // A failed search is not proof that the song is missing, so it is
+            // not remembered as a miss.
+            AppLog.log("Comment track lookup failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private static func commentMatchKey(for song: Song) -> String {
+        "\(song.title)|\(song.artist)|\(Int(song.duration.rounded()))"
+    }
+
+    private static func bestCommentMatch(for song: Song, in tracks: [OnlineTrack]) -> OnlineTrack? {
+        let title = normalizedSongText(song.title)
+        guard !title.isEmpty else { return nil }
+        let artist = normalizedSongText(song.artist)
+
+        func score(_ track: OnlineTrack) -> Int {
+            guard normalizedSongText(track.title) == title else { return -1 }
+            var score = 0
+            let delta = abs(track.duration - song.duration)
+            if delta <= 3 { score += 4 } else if delta <= 8 { score += 2 }
+            let trackArtist = normalizedSongText(track.displayArtist)
+            if !artist.isEmpty, !trackArtist.isEmpty,
+               trackArtist.contains(artist) || artist.contains(trackArtist) {
+                score += 3
+            }
+            return score
+        }
+
+        // 3 means "artist agrees, length does not" — the same song, a different
+        // master. Anything less is a title collision and is not used.
+        return tracks
+            .map { (track: $0, score: score($0)) }
+            .filter { $0.score >= 3 }
+            .max { $0.score < $1.score }?
+            .track
+    }
+
+    /// Lower-cased, whitespace-free, and without a bracketed tail: "夜曲 (Live)"
+    /// and "夜曲" are the same song to a listener looking for comments.
+    private static func normalizedSongText(_ text: String) -> String {
+        var value = text.lowercased()
+        if let cut = value.firstIndex(where: { $0 == "(" || $0 == "（" }) {
+            value = String(value[..<cut])
+        }
+        return value.components(separatedBy: .whitespacesAndNewlines).joined()
+    }
+
     /// The account's 我喜欢的音乐, when the server listed it.
     var likedPlaylist: NeteasePlaylist? {
         myPlaylists.first(where: \.isLikedSongs)

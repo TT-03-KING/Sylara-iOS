@@ -180,6 +180,7 @@ struct OnlineProfileView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .listRowBackground(Color.clear)
         }
     }
 
