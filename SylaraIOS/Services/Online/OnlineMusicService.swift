@@ -988,11 +988,10 @@ final class OnlineMusicService {
 
         // 3 means "artist agrees, length does not" — the same song, a different
         // master. Anything less is a title collision and is not used.
-        return tracks
-            .map { (track: $0, score: score($0)) }
-            .filter { $0.score >= 3 }
-            .max { $0.score < $1.score }?
-            .track
+        let scored: [(track: OnlineTrack, score: Int)] = tracks.map { track in
+            (track: track, score: score(track))
+        }
+        return scored.filter { $0.score >= 3 }.max { $0.score < $1.score }?.track
     }
 
     /// Lower-cased, whitespace-free, and without a bracketed tail: "夜曲 (Live)"
