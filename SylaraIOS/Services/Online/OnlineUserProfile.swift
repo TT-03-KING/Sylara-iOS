@@ -149,7 +149,7 @@ extension NeteaseMusicProvider {
                 AppLog.log("Follow route \(path) failed: \(error.localizedDescription)")
             }
         }
-        throw lastError ?? OnlineMusicError.providerRejected
+        throw lastError ?? OnlineMusicError.providerRejected(-1)
     }
 }
 
