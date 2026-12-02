@@ -1085,15 +1085,24 @@ final class LibraryStore {
         }
     }
 
-    /// Merges the cloud "我喜欢的音乐" into the local favorites list.
+    /// Merges the cloud "我喜欢的音乐" into the local favourites list.
     ///
-    /// The pull half of favorite sync: another device (the computer) liked a
-    /// song, the cloud knows it, this device's favorites list did not. Every
-    /// track in the list becomes a favorite here — matched against existing
-    /// rows by provider id, and inserted with full metadata for the ones this
-    /// device has never seen. Nothing is ever *un*-liked by this path: a cloud
-    /// list that omits a local favorite (e.g. the user liked it while offline)
-    /// stays. Returns how many rows were newly marked or created, for the toast.
+    /// The pull half of favourite sync: the cloud knows a song, this device's
+    /// favourites did not. The rule the user asked for and the old code broke —
+    /// **one cloud song becomes one favourite row**:
+    ///
+    /// 1. The cloud list is folded first, so the same song liked under several
+    ///    ids (album cut, single, compilation) is one entry here.
+    /// 2. Each of those entries is matched to **at most one** local row — the
+    ///    exact provider id when a row carries it, otherwise the same title
+    ///    with the closest length. Four local rips of one song used to all be
+    ///    swept into 我喜欢 because each of them matched the same cloud entry
+    ///    by name.
+    /// 3. Entries with no row here are created fresh with full metadata.
+    ///
+    /// Nothing is ever *un*-liked by this path: a cloud list that omits a local
+    /// favourite (e.g. the user liked it while offline) stays. Returns how many
+    /// rows were newly marked or created.
     @discardableResult
     func mergeOnlineLiked(tracks: [OnlineTrack]) -> Int {
         guard !tracks.isEmpty else { return 0 }
@@ -1101,103 +1110,103 @@ final class LibraryStore {
         // Songs the user removed on this device stay removed: the cloud list
         // can lag behind an unlike for a while, and a deleted row was never
         // pushed at all, so without this the same songs reappear on the next
-        // pull ("deleted three duplicates, synced, they came back").
+        // pull.
         pruneSuppressedOnlineLikes()
         // Renamed rather than shadowed: a local `let tracks` would be an
         // invalid redeclaration of the parameter.
         let usableTracks = tracks.filter { !isSuppressedOnlineLike($0.externalID) }
-        guard !usableTracks.isEmpty else { return 0 }
 
-        let wanted = Set(usableTracks.map { $0.externalID }.filter { !$0.isEmpty })
-        guard !wanted.isEmpty else { return 0 }
+        // Fold the cloud list to one entry per song before anything else. The
+        // length matters: two different tracks of one artist share a title all
+        // the time ("Intro", "Outro"), and those are two songs the user liked
+        // on purpose — only releases of the *same* recording (length within
+        // fifteen seconds) collapse.
+        var uniqueTracks: [OnlineTrack] = []
+        for track in usableTracks {
+            guard !track.externalID.isEmpty else { continue }
+            let duplicate = uniqueTracks.contains {
+                sameSong($0.title, $0.displayArtist, track.title, track.displayArtist)
+                    && abs($0.duration - track.duration) <= 15
+            }
+            if duplicate { continue }
+            uniqueTracks.append(track)
+        }
 
         var changed = 0
         do {
             let all = try fetchSongs()
-            let metadata = Dictionary(uniqueKeysWithValues: usableTracks.map { ($0.externalID, $0) })
-            // A liked song may exist here as a local file (no provider id), so
-            // matching is not id-only: title+artist is the fallback the
-            // transfer import already uses.
-            let byLooseKey = Dictionary(
-                usableTracks.map { (looseMatchKey(title: $0.title, artist: $0.displayArtist), $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            var present: Set<String> = []
+            var remaining = uniqueTracks
+
             for song in all {
-                var matched = false
-                if let externalID = song.externalID, wanted.contains(externalID) {
-                    present.insert(externalID)
-                    matched = true
-                } else if byLooseKey[looseMatchKey(title: song.title, artist: song.artist)] != nil {
-                    matched = true
-                } else if usableTracks.contains(where: {
-                    sameSong(song.title, song.artist, $0.title, $0.displayArtist)
-                }) {
-                    // The same song under different tags: another device's copy
-                    // may spell the artist or the album differently, and a hit
-                    // can be liked under several ids (album cut, single,
-                    // compilation). Title + a compatible artist is what makes
-                    // those one favourite instead of four.
-                    matched = true
-                }
-                guard matched else { continue }
+                guard !remaining.isEmpty else { break }
+                guard let index = bestLikedMatchIndex(for: song, in: remaining) else { continue }
+                let track = remaining.remove(at: index)
                 if !song.isFavorite {
                     song.isFavorite = true
                     changed += 1
                 }
             }
-            // Songs the cloud likes but this device never imported: recreate
-            // them with real metadata, which is what makes the merge meaningful
-            // across devices rather than a no-op on a fresh install.
-            //
-            // One song can appear in the cloud list under several ids (the
-            // album cut, the single, a compilation, a live version). Those used
-            // to become one row each — "four BAD BOYs after every sync". A row
-            // is only created when no row for that title (and a compatible
-            // artist) exists yet, so every id of one song folds into the first.
-            var representedKeys = Set(all.map { looseMatchKey(title: $0.title, artist: $0.artist) })
+
+            // Whatever is left has no row on this device: recreate it with real
+            // metadata, which is what makes the sync meaningful across devices
+            // rather than a no-op on a fresh install.
             var created: [Song] = []
-            for externalID in wanted.subtracting(present) {
-                guard importedOnlineSongs[externalID] == nil, let track = metadata[externalID] else { continue }
-                if let existing = (created + all).first(where: {
+            for track in remaining {
+                guard importedOnlineSongs[track.externalID] == nil else { continue }
+                guard !created.contains(where: {
                     sameSong($0.title, $0.artist, track.title, track.displayArtist)
-                }) {
-                    if !existing.isFavorite {
-                        existing.isFavorite = true
-                        changed += 1
-                    }
-                    present.insert(externalID)
-                    continue
-                }
-                let key = looseMatchKey(title: track.title, artist: track.displayArtist)
-                guard !representedKeys.contains(key) else { continue }
-                representedKeys.insert(key)
+                }) else { continue }
                 let song = Song(
                     title: track.title.isEmpty ? "未知歌曲" : track.title,
                     artist: track.displayArtist,
                     album: track.displayAlbum,
                     duration: track.duration,
                     source: .online,
-                    externalID: externalID,
+                    externalID: track.externalID,
                     onlineProviderID: track.providerID,
                     onlineArtworkURL: track.artworkURL?.absoluteString,
                     dateAdded: importTimestamp(sequence: importedOnlineSongs.count)
                 )
                 context.insert(song)
-                importedOnlineSongs[externalID] = song
+                importedOnlineSongs[track.externalID] = song
                 song.isFavorite = true
                 created.append(song)
                 changed += 1
             }
+
             if changed > 0 {
                 persist("保存收藏失败")
                 notifyFavoriteStateChanged(for: all.filter { $0.isFavorite })
             }
-            AppLog.log("Online liked merge: \(changed) rows changed, cloud had \(wanted.count)")
+            AppLog.log(
+                "Online liked merge: \(changed) rows changed, cloud had \(usableTracks.count) entries / \(uniqueTracks.count) songs, matched \(uniqueTracks.count - remaining.count), created \(created.count)"
+            )
         } catch {
             AppLog.log("Online liked merge failed: \(error.localizedDescription)")
         }
         return changed
+    }
+
+    /// Index of the cloud entry this row represents, or nil when the row is
+    /// nothing in the cloud list.
+    ///
+    /// An exact provider id wins outright. Otherwise every entry with the same
+    /// title and a compatible artist is a candidate, and the one whose length
+    /// is closest to the row's is taken — that is what picks the album cut the
+    /// user actually plays instead of a random release.
+    private func bestLikedMatchIndex(for song: Song, in tracks: [OnlineTrack]) -> Int? {
+        if let externalID = song.externalID, !externalID.isEmpty,
+           let index = tracks.firstIndex(where: { $0.externalID == externalID }) {
+            return index
+        }
+        let candidates = tracks.indices.filter {
+            sameSong(song.title, song.artist, tracks[$0].title, tracks[$0].displayArtist)
+        }
+        guard !candidates.isEmpty else { return nil }
+        guard song.duration > 0 else { return candidates.first }
+        return candidates.min { a, b in
+            abs(tracks[a].duration - song.duration) < abs(tracks[b].duration - song.duration)
+        }
     }
 
     @discardableResult
