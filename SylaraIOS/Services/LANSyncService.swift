@@ -1,5 +1,6 @@
 import Foundation
 import MultipeerConnectivity
+import UIKit
 import Observation
 
 /// LAN sync over MultipeerConnectivity.
@@ -125,7 +126,7 @@ final class LANSyncService: NSObject {
     /// collections once, and each side trusts the other from then on.
     func pair(with key: String) {
         guard let peer = peers.first(where: { $0.key == key }) else { return }
-        guard let session, let browser else { return }
+        guard let session else { return }
         // iOS 的 `MCNearbyServiceBrowser` 没有可查询的已发现列表，发现结果
         // 全靠 delegate 逐个上报——这里用的是我们自己维护的那份。
         guard let target = discoveredPeersByKey[key] else {
