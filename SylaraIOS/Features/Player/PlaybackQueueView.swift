@@ -32,15 +32,10 @@ struct PlaybackQueueContent: View {
     @State private var dragOrigin: Int?
     @State private var dragTarget: Int?
     @State private var dragTranslation: CGFloat = 0
-    /// Owned by the drag gesture, so SwiftUI clears it whenever the gesture
-    /// ends **or is cancelled**. A cancelled drag used to leave `draggingID`
-    /// set, which kept the list scroll-disabled for the rest of the session.
-    @GestureState private var touchingContent = false
 
     /// Rows are one fixed height, which is what makes the drag arithmetic and
     /// the gap-opening exact — no measuring, no per-row offsets to reconcile.
     private static let rowHeight: CGFloat = 56
-    private static let dragSpace = "queueRows"
 
     /// Text colour for this panel. It follows the user's player colour setting so
     /// changing it also applies here, instead of the panel hard-coding white.
@@ -54,12 +49,14 @@ struct PlaybackQueueContent: View {
         // platter behind the row while it was dragged — none of which can be
         // turned off through the `List` API.
         //
-        // Scrolling and reordering are deliberately two different gestures on
-        // two different views. Rows carry only a *long press* (a press
-        // recogniser does not block the scroll view's pan, so the list scrolls
-        // exactly like it did before). The movement is tracked by one drag
-        // gesture on the content, which does nothing unless a row has been
-        // lifted by that long press.
+        // There is deliberately **no gesture attached to the scroll view or to
+        // its rows**. Any SwiftUI gesture inside a `ScrollView` competes with
+        // the scroll view's pan, and three attempts with long-press/sequenced
+        // gestures all ended with a list that would not scroll. The long press
+        // that starts a reorder is a UIKit recogniser placed over the rows
+        // (see `QueueReorderGesture`): a press recogniser leaves the pan alone
+        // and is cancelled by it when the finger moves, which is exactly the
+        // behaviour wanted.
         ScrollView {
             VStack(spacing: 0) {
                 if showsNowPlayingHeader {
@@ -72,54 +69,10 @@ struct PlaybackQueueContent: View {
             }
             .padding(.horizontal, Sp.playerGutter - Sp.xs)
             .padding(.bottom, Sp.xxl)
-            .coordinateSpace(name: Self.dragSpace)
-            .simultaneousGesture(reorderGesture)
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
-        // Only locked once a row is actually held, and `touchingContent` below
-        // is what guarantees it is unlocked again even if the drag is cancelled.
-        .scrollDisabled(draggingID != nil)
-        .onChange(of: touchingContent) { _, touching in
-            guard !touching, draggingID != nil else { return }
-            // `endDrag` rather than a bare reset: if the gesture was cancelled
-            // before `onEnded` ran, the move the user made still gets committed
-            // instead of being thrown away.
-            endDrag()
-        }
         .onDisappear { resetDrag() }
-    }
-
-    /// Tracks the finger for the row that a long press lifted.
-    ///
-    /// Attached to the scroll content, not to a row, so it cannot compete with
-    /// the scroll view for a normal swipe. `minimumDistance: 0` means it is
-    /// already following the touch by the time the long press fires.
-    private var reorderGesture: some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.dragSpace))
-            .updating($touchingContent) { _, state, _ in
-                state = true
-            }
-            .onChanged { value in
-                guard draggingID != nil, let origin = dragOrigin else { return }
-                let count = upcoming.count
-                guard count > 0 else { return }
-                dragTranslation = value.translation.height
-                let steps = Int((value.translation.height / Self.rowHeight).rounded())
-                let target = min(max(origin + steps, 0), count - 1)
-                guard target != dragTarget else { return }
-                // Only the neighbours' shift is animated. The dragged row
-                // follows the finger frame by frame, and the commit on release
-                // runs outside any animation so the list cannot slide on for a
-                // beat after the drop.
-                withAnimation(.easeOut(duration: 0.16)) {
-                    dragTarget = target
-                }
-            }
-            .onEnded { _ in
-                guard draggingID != nil else { return }
-                endDrag()
-            }
     }
 
     @ViewBuilder
@@ -168,6 +121,15 @@ struct PlaybackQueueContent: View {
                         row(entries[index], index: index)
                     }
                 }
+                .overlay {
+                    QueueReorderGesture(
+                        rowCount: entries.count,
+                        rowHeight: Self.rowHeight,
+                        onBegin: { beginDrag(at: $0, entries: entries) },
+                        onMove: { moveDrag(translation: $0) },
+                        onEnd: { endDrag() }
+                    )
+                }
             }
         }
     }
@@ -204,26 +166,33 @@ struct PlaybackQueueContent: View {
         }
         .offset(y: verticalOffset(index: index, id: entry.id))
         .zIndex(isDragging ? 1 : 0)
-        .contentShape(Rectangle())
-        // A hold lifts the row; movement is handled by `reorderGesture` on the
-        // content. Keeping the press and the drag apart is what lets a normal
-        // swipe scroll the list.
-        .onLongPressGesture(minimumDuration: 0.32) {
-            beginDrag(entry: entry, index: index)
-        }
     }
 
-    private func beginDrag(entry: QueueEntry, index: Int) {
-        // One row at a time: a second finger must not take the drag over. A
-        // cancelled drag is cleared by `touchingContent`, so this cannot wedge.
-        guard draggingID == nil else { return }
-        draggingID = entry.id
+    private func beginDrag(at index: Int, entries: [QueueEntry]) {
+        guard entries.indices.contains(index), draggingID == nil else { return }
+        draggingID = entries[index].id
         dragOrigin = index
         dragTarget = index
         dragTranslation = 0
         // The one piece of feedback that says "this row is now held, you can
         // move it" — without it the lift is easy to miss on a dark panel.
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    private func moveDrag(translation: CGFloat) {
+        guard let origin = dragOrigin else { return }
+        let count = upcoming.count
+        guard count > 0 else { return }
+        dragTranslation = translation
+        let steps = Int((translation / Self.rowHeight).rounded())
+        let target = min(max(origin + steps, 0), count - 1)
+        guard target != dragTarget else { return }
+        // Only the neighbours' shift is animated. The dragged row follows the
+        // finger frame by frame, and the commit on release runs outside any
+        // animation so the list cannot slide on for a beat after the drop.
+        withAnimation(.easeOut(duration: 0.16)) {
+            dragTarget = target
+        }
     }
 
     private func endDrag() {
@@ -365,6 +334,102 @@ struct PlaybackQueueContent: View {
             in: RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
         )
         .contentShape(Rectangle())
+    }
+}
+
+/// The long press that lifts a queue row, as a UIKit recogniser.
+///
+/// A SwiftUI long-press gesture in this position makes the whole list stop
+/// scrolling: it sits in the same gesture arena as the scroll view's pan and
+/// wins it. `UILongPressGestureRecognizer` loses to the pan as soon as the
+/// finger moves, so a normal swipe still scrolls — and once it does begin, the
+/// scroll view is switched off for the duration of the drag so the row can be
+/// positioned under the finger.
+private struct QueueReorderGesture: UIViewRepresentable {
+    let rowCount: Int
+    let rowHeight: CGFloat
+    let onBegin: (Int) -> Void
+    let onMove: (CGFloat) -> Void
+    let onEnd: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        let press = UILongPressGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.pressed(_:))
+        )
+        press.minimumPressDuration = 0.3
+        // More than the system's 10 pt: the row is small and the finger often
+        // settles a little while holding. A real swipe moves further than this
+        // and cancels the press, which is what keeps scrolling working.
+        press.allowableMovement = 18
+        // The rows underneath still need their taps, and the scroll view's pan
+        // must keep observing this touch.
+        press.cancelsTouchesInView = false
+        press.delegate = context.coordinator
+        view.addGestureRecognizer(press)
+        context.coordinator.press = press
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: QueueReorderGesture
+        weak var press: UILongPressGestureRecognizer?
+        private var startY: CGFloat = 0
+        private var isActive = false
+
+        init(_ parent: QueueReorderGesture) {
+            self.parent = parent
+        }
+
+        @objc func pressed(_ gesture: UILongPressGestureRecognizer) {
+            let location = gesture.location(in: gesture.view)
+            switch gesture.state {
+            case .began:
+                guard parent.rowCount > 0 else { return }
+                let index = min(max(Int(location.y / parent.rowHeight), 0), parent.rowCount - 1)
+                startY = location.y
+                isActive = true
+                enclosingScrollView(gesture.view)?.isScrollEnabled = false
+                parent.onBegin(index)
+            case .changed:
+                guard isActive else { return }
+                parent.onMove(location.y - startY)
+            case .ended, .cancelled, .failed:
+                guard isActive else { return }
+                isActive = false
+                enclosingScrollView(gesture.view)?.isScrollEnabled = true
+                parent.onEnd()
+            default:
+                break
+            }
+        }
+
+        /// Let the press run alongside the scroll view's pan; the pan wins the
+        /// moment the finger travels, which is the behaviour a list needs.
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+
+        private func enclosingScrollView(_ view: UIView?) -> UIScrollView? {
+            var current = view?.superview
+            while let candidate = current {
+                if let scroll = candidate as? UIScrollView { return scroll }
+                current = candidate.superview
+            }
+            return nil
+        }
     }
 }
 
