@@ -188,9 +188,11 @@ struct SongCommentsView: View {
 
     private var composer: some View {
         VStack(spacing: Sp.xs) {
-            if let replyTarget {
+            if let target = replyTarget {
+                // The shadow (`target`) is for display only; the clear button
+                // assigns the real @State, so it must not be named the same.
                 HStack {
-                    Text("回复 \(replyTarget.nickname)")
+                    Text("回复 \(target.nickname)")
                         .font(.caption)
                         .foregroundStyle(textColor.opacity(0.6))
                     Spacer()

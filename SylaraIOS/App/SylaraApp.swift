@@ -56,7 +56,11 @@ struct SylaraApp: App {
             library?.importLibraryCollections(from: data)
         }
         lanSync.exportCollections = { [weak library] in
-            try library.exportLibraryCollections()
+            guard let library else {
+                throw NSError(domain: "SylaraLANSync", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "资料库不可用"])
+            }
+            return try library.exportLibraryCollections()
         }
 
         _settings = State(initialValue: settings)

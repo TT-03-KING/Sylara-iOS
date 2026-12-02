@@ -137,6 +137,6 @@ enum SongSorting {
         if lhs.externalID != rhs.externalID {
             return lhs.externalID ?? "" < rhs.externalID ?? ""
         }
-        lhs.id.uuidString < rhs.id.uuidString
+        return lhs.id.uuidString < rhs.id.uuidString
     }
 }
