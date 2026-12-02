@@ -23,6 +23,7 @@ struct LANSyncView: View {
             } footer: {
                 Text("在同一个 Wi-Fi 下，已配对的设备会自动互相同步喜爱和歌单。首次同步需要手动配对。")
             }
+            .pageRow()
 
             Section {
                 ForEach(lanSync.peers) { peer in
@@ -70,6 +71,7 @@ struct LANSyncView: View {
         }
         .navigationTitle("局域网同步")
         .navigationBarTitleDisplayMode(.inline)
+        .pageSurface()
         .onAppear {
             if settings.lanSyncEnabled { lanSync.start() }
         }

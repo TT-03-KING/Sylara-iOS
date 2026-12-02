@@ -1,29 +1,21 @@
 import SwiftUI
 
-/// The signed-in content account's homepage: stats, follow lists, playlists.
+/// A user's homepage: profile stats, follow lists and playlists.
 ///
-/// 私信 is deliberately a placeholder: the cloud DM routes are undocumented,
-/// risk being risk-controlled, and the desktop build never shipped them. The
-/// row explains that instead of pretending to be a feature.
+/// Works for the signed-in content account (`isSelf`) and for anyone else —
+/// comment authors and follow-list rows push this same screen with their own
+/// id. Everything is pushed onto the enclosing navigation stack, so "back"
+/// always returns to the previous screen rather than jumping out to a tab.
 struct OnlineProfileView: View {
     let userID: Int64
+    var isSelf: Bool = true
 
     @Environment(OnlineMusicService.self) private var online
 
     @State private var profile: OnlineUserProfile?
+    @State private var playlists: [NeteasePlaylist] = []
     @State private var errorMessage: String?
-    /// Which follow list is open, if any. One enum instead of two booleans so
-    /// the two sheets cannot both be asked for at once.
-    @State private var followList: FollowList?
-
-    private enum FollowList: String, Identifiable {
-        case follows
-        case followers
-
-        var id: String { rawValue }
-        var title: String { self == .follows ? "关注" : "粉丝" }
-        var isFollows: Bool { self == .follows }
-    }
+    @State private var isLoading = false
 
     var body: some View {
         List {
@@ -31,63 +23,100 @@ struct OnlineProfileView: View {
             actionSection
             playlistsSection
         }
-        .navigationTitle("个人主页")
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background { PageBackgroundLayer() }
+        .navigationTitle(isSelf ? "个人主页" : displayName)
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
-        .refreshable { await load() }
-        .sheet(item: $followList) { list in
-            NavigationStack {
-                OnlineFollowListView(userID: userID, isFollows: list.isFollows)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { followList = nil }
-                        }
-                    }
-            }
+        .task {
+            // Show whatever is already known immediately; the network refresh
+            // only fills in the numbers, so entering the page never flashes a
+            // blank header or a loading state.
+            seedFromCache()
+            await load()
         }
+        .refreshable { await load() }
+    }
+
+    // MARK: - 头部
+
+    /// The name and avatar already stored on the session — available before
+    /// the detail request answers.
+    private var cachedAccount: OnlineAccount? {
+        isSelf ? online.contentAccount : nil
+    }
+
+    private var displayName: String {
+        profile?.nickname ?? cachedAccount?.displayName ?? "用户"
+    }
+
+    private var avatarString: String? {
+        profile?.avatarURL ?? cachedAccount?.avatarURLString
+    }
+
+    private var vipLevel: NeteaseVipLevel? {
+        isSelf ? cachedAccount?.vipLevel : nil
+    }
+
+    private var signatureText: String {
+        if let signature = profile?.signature, !signature.isEmpty { return signature }
+        return isSelf ? "暂无个性标签" : "这个人很懒，什么都没写"
+    }
+
+    private func seedFromCache() {
+        guard isSelf, profile == nil, let account = online.contentAccount else { return }
+        profile = OnlineUserProfile(
+            userID: account.userID,
+            nickname: account.nickname,
+            avatarURL: account.avatarURLString,
+            signature: nil,
+            level: nil,
+            listenSongs: nil,
+            followsCount: nil,
+            followersCount: nil,
+            playlistCount: nil
+        )
+        playlists = online.myPlaylists
     }
 
     private var headerSection: some View {
         Section {
             HStack(spacing: Sp.m) {
-                if let urlString = profile?.avatarURL ?? online.contentAccount?.avatarURLString,
-                   let url = URL(string: urlString)?.upgradedToHTTPS {
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        Circle().fill(.quaternary)
-                    }
-                    .frame(width: 64, height: 64)
-                    .clipShape(Circle())
-                } else {
-                    Image(systemName: "person.circle.fill")
-                        .font(.system(size: 56))
-                        .foregroundStyle(.secondary)
-                }
+                RemoteAvatar(urlString: avatarString, side: 64)
 
                 VStack(alignment: .leading, spacing: Sp.xs) {
-                    Text(profile?.nickname ?? online.contentAccount?.displayName ?? "未登录")
-                        .font(.title3.weight(.bold))
-                    if let signature = profile?.signature, !signature.isEmpty {
-                        Text(signature)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                    HStack(spacing: Sp.s) {
+                        Text(displayName)
+                            .font(.title3.weight(.bold))
+                            .lineLimit(1)
+                        if let vipLevel, vipLevel != .none {
+                            VipBadge(level: vipLevel)
+                        }
                     }
+                    Text(signatureText)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
                 Spacer()
             }
             .padding(.vertical, Sp.xs)
 
-            if let profile {
-                HStack {
-                    stat("等级", "\(profile.level ?? 0)")
-                    stat("听歌", "\(profile.listenSongs ?? 0)")
-                    Button { followList = .follows } label: { stat("关注", "\(profile.followsCount ?? 0)") }
-                        .buttonStyle(.plain)
-                    Button { followList = .followers } label: { stat("粉丝", "\(profile.followersCount ?? 0)") }
-                        .buttonStyle(.plain)
+            HStack {
+                stat("等级", "\(profile?.level ?? 0)")
+                stat("听歌", "\(profile?.listenSongs ?? 0)")
+                NavigationLink {
+                    OnlineFollowListView(userID: userID, isFollows: true)
+                } label: {
+                    stat("关注", "\(profile?.followsCount ?? 0)")
                 }
+                .buttonStyle(.plain)
+                NavigationLink {
+                    OnlineFollowListView(userID: userID, isFollows: false)
+                } label: {
+                    stat("粉丝", "\(profile?.followersCount ?? 0)")
+                }
+                .buttonStyle(.plain)
             }
 
             if let errorMessage {
@@ -96,6 +125,7 @@ struct OnlineProfileView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .pageRow()
     }
 
     private func stat(_ title: String, _ value: String) -> some View {
@@ -107,6 +137,7 @@ struct OnlineProfileView: View {
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
     }
 
     private var actionSection: some View {
@@ -116,46 +147,64 @@ struct OnlineProfileView: View {
             Label("私信（暂未开放）", systemImage: "bubble.right")
                 .foregroundStyle(.secondary)
         }
+        .pageRow()
     }
+
+    // MARK: - 歌单
 
     private var playlistsSection: some View {
         Section("歌单") {
-            let playlists = online.myPlaylists
             if playlists.isEmpty {
-                Text(online.isLoadingHome ? "加载中…" : "暂无歌单")
+                Text(isLoading ? "加载中…" : "暂无歌单")
                     .foregroundStyle(.secondary)
                     .font(.footnote)
             } else {
                 ForEach(playlists) { playlist in
-                    HStack(spacing: Sp.s) {
-                        Image(systemName: "music.note.list")
-                            .foregroundStyle(.secondary)
-                        Text(playlist.name)
-                            .lineLimit(1)
-                        Spacer()
-                        Text("\(playlist.trackCount)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    NavigationLink {
+                        OnlinePlaylistDetailView(playlist: playlist)
+                    } label: {
+                        HStack(spacing: Sp.s) {
+                            RemoteAvatar(
+                                urlString: playlist.coverURL?.absoluteString,
+                                side: 44,
+                                cornerRadius: 9
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(playlist.displayName)
+                                    .lineLimit(1)
+                                Text("\(playlist.trackCount) 首")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
             }
         }
+        .pageRow()
     }
 
     private func load() async {
+        isLoading = true
         errorMessage = nil
         do {
-            profile = try await online.currentUserDetail()
-            if online.myPlaylists.isEmpty {
-                await online.loadHome()
+            profile = try await online.userDetail(userID: userID)
+            if isSelf {
+                playlists = online.myPlaylists
+                if playlists.isEmpty {
+                    playlists = (try? await online.playlists(userID: userID)) ?? []
+                }
+            } else {
+                playlists = (try? await online.playlists(userID: userID)) ?? []
             }
         } catch {
             errorMessage = "主页信息加载失败：\(error.localizedDescription)"
         }
+        isLoading = false
     }
 }
 
-/// Follow / fan list, pushed from the profile's stats row.
+/// Follow / fan list. Pushed (not presented), so back returns to the profile.
 struct OnlineFollowListView: View {
     let userID: Int64
     /// `true` for the accounts this user follows, `false` for the fans.
@@ -174,35 +223,29 @@ struct OnlineFollowListView: View {
                 Text(errorMessage ?? "暂无记录")
                     .foregroundStyle(.secondary)
                     .font(.footnote)
+                    .pageRow()
             }
             ForEach(users) { user in
-                HStack(spacing: Sp.s) {
-                    if let urlString = user.avatarURL, let url = URL(string: urlString)?.upgradedToHTTPS {
-                        AsyncImage(url: url) { image in
-                            image.resizable().scaledToFill()
-                        } placeholder: {
-                            Circle().fill(.quaternary)
-                        }
-                        .frame(width: 40, height: 40)
-                        .clipShape(Circle())
-                    } else {
-                        Image(systemName: "person.circle.fill")
-                            .font(.system(size: 34))
-                            .foregroundStyle(.secondary)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(user.nickname.isEmpty ? "网易云用户" : user.nickname)
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                        if let signature = user.signature, !signature.isEmpty {
-                            Text(signature)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                NavigationLink {
+                    OnlineProfileView(userID: user.userID, isSelf: false)
+                } label: {
+                    HStack(spacing: Sp.s) {
+                        RemoteAvatar(urlString: user.avatarURL, side: 40)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(user.nickname.isEmpty ? "网易云用户" : user.nickname)
+                                .font(.subheadline.weight(.medium))
                                 .lineLimit(1)
+                            if let signature = user.signature, !signature.isEmpty {
+                                Text(signature)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
+                        Spacer()
                     }
-                    Spacer()
                 }
+                .pageRow()
             }
             if hasMore {
                 ProgressView()
@@ -210,6 +253,9 @@ struct OnlineFollowListView: View {
                     .task { await loadMore() }
             }
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background { PageBackgroundLayer() }
         .navigationTitle(isFollows ? "关注" : "粉丝")
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadMore() }

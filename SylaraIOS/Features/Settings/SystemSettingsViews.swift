@@ -660,17 +660,12 @@ struct AboutView: View {
                     .pageRow()
                 }
 
-                Section("本地") {
-                    bullet("导入本地音频、同步系统媒体库，自动读取封面与内嵌歌词")
-                    bullet("逐字歌词、翻译对照、卡拉 OK 高亮，可手动微调偏移")
-                    bullet("五种播放方式：顺序、真随机、固定随机、列表循环、单曲循环")
-                    bullet("收藏与自定义歌单，可整体导入导出")
-                }
-
-                Section("在线") {
-                    bullet("在线搜索与流式播放，不占用设备存储")
-                    bullet("登录后可看每日推荐、我的歌单与最近播放，音质最高 320K")
-                    bullet("在线歌单可增删歌曲，歌词自动缓存到本地")
+                Section("能力") {
+                    bullet("本地与系统媒体库导入、逐字歌词、收藏与歌单")
+                    bullet("在线搜索与流式播放、每日推荐、评论与个人主页")
+                    bullet("双账号：内容账号浏览收藏，会员账号负责播放")
+                    bullet("局域网同步：配对一次后，同网自动同步喜爱与歌单")
+                    bullet("定时停止在本曲播完后生效，队列可拖动排序")
                 }
 
                 Section("作者") {
@@ -691,7 +686,6 @@ struct AboutView: View {
 
                 Section("环境") {
                     SettingsRow(title: "系统要求", text: "iOS 17 或更高版本")
-                    SettingsRow(title: "锁屏全屏特效", text: "iOS 26 或更高版本")
                 }
             }
             .pageRow()

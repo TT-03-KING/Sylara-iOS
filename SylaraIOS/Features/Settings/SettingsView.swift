@@ -59,54 +59,65 @@ struct SettingsView: View {
         .onChange(of: settings.onlineAPIBaseURL) { _, _ in
             online.clearHome()
         }
-        // Landing on Settings also validates the content account, which is
-        // what keeps the header's avatar and name fresh — and, as a side
-        // effect, runs the throttled liked-list pull.
+        // Landing on Settings refreshes the account (name/avatar/会员) and
+        // pulls the cloud "我喜欢的音乐" — the old path piggy-backed on the
+        // online home having been loaded, so opening Settings first never
+        // synced likes.
         .task {
-            if online.isEnabled { await online.refreshAccountIfLoaded() }
+            guard online.isEnabled else { return }
+            await online.refreshAccount()
+            await online.pullOnlineLiked()
         }
     }
 
     // MARK: - 账号
 
     /// The content account's avatar and name at the very top of Settings;
-    /// tapping it opens the profile homepage. Hidden entirely when the online
-    /// source is off or nobody is signed in, so the section costs nothing for
-    /// offline users.
+    /// tapping it opens the profile homepage. Hidden entirely when nobody is
+    /// signed in, so the section costs nothing for offline users.
+    ///
+    /// The avatar uses the shared cache: `AsyncImage` refetched on every
+    /// appearance and flashed its placeholder, which is the "avatar blinks when
+    /// switching to Settings" the user reported.
     @ViewBuilder
     private var accountSection: some View {
-        if online.isEnabled, let account = online.contentAccount {
+        if let account = online.contentAccount {
             Section {
                 NavigationLink {
                     OnlineProfileView(userID: account.userID)
                 } label: {
                     HStack(spacing: Sp.m) {
-                        if let urlString = account.avatarURLString,
-                           let url = URL(string: urlString)?.upgradedToHTTPS {
-                            AsyncImage(url: url) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                Circle().fill(.quaternary)
-                            }
-                            .frame(width: 44, height: 44)
-                            .clipShape(Circle())
-                        } else {
-                            Image(systemName: "person.circle.fill")
-                                .font(.system(size: 40))
-                                .foregroundStyle(.secondary)
-                        }
+                        RemoteAvatar(urlString: account.avatarURLString, side: 44)
+
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(account.displayName)
-                                .font(.body.weight(.semibold))
-                            Text("查看个人主页")
+                            HStack(spacing: Sp.xs + 2) {
+                                Text(account.displayName)
+                                    .font(.body.weight(.semibold))
+                                    .lineLimit(1)
+                                if account.vipLevel != .none {
+                                    VipBadge(level: account.vipLevel)
+                                }
+                            }
+                            Text(signatureLine(for: account))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                     .padding(.vertical, Sp.xs)
                 }
             }
+            .pageRow()
         }
+    }
+
+    /// The line under the name: the account's own 个性标签 when known, and a
+    /// neutral hint otherwise.
+    private func signatureLine(for account: OnlineAccount) -> String {
+        if let signature = online.contentAccountSignature, !signature.isEmpty {
+            return signature
+        }
+        return "查看个人主页"
     }
 
     // MARK: - 播放
@@ -330,6 +341,20 @@ struct SettingsView: View {
                     summary: settings.lanSyncEnabled ? "已开启" : "未开启"
                 )
             }
+            .pageRow()
+
+            // Manual pull: the automatic one is throttled and silent, so a
+            // user who just liked a song on the computer needs a way to see it
+            // now.
+            Button {
+                Task { await online.pullOnlineLiked(force: true) }
+            } label: {
+                SettingsLinkRow(
+                    title: "立即同步在线喜欢",
+                    summary: "从网易云「我喜欢的音乐」拉取最新收藏"
+                )
+            }
+            .buttonStyle(.plain)
             .pageRow()
         }
     }

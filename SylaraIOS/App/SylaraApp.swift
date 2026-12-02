@@ -85,10 +85,10 @@ struct SylaraApp: App {
         if settings.onlineSearchEnabled {
             Task { @MainActor in
                 await onlineService.loadHome()
-                // Also pull cloud likes right away: the computer may have
-                // favorited songs since the last launch, and the merge should
-                // not wait for the user to open the online tab.
-                await onlineService.refreshAccountIfLoaded()
+                // Pull cloud likes explicitly: they belong to the favorites
+                // list, not to the home shelf, and must not depend on whether
+                // the home has finished loading.
+                await onlineService.pullOnlineLiked()
             }
         }
 

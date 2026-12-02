@@ -167,8 +167,25 @@ struct PlaylistsView: View {
                 // panel, no colour of their own. The cover is the visual anchor,
                 // and a slab behind it only ever competed with the picture.
                 .listRowBackground(Color.clear)
+                // Long-press menu and swipe actions both delete. The menu was
+                // there, but on a List row wrapped in a NavigationLink it often
+                // did not fire, which read as "can't delete my playlists".
                 .contextMenu {
                     playlistMenu(playlist)
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) {
+                        playlistToDelete = playlist
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                    Button {
+                        playlistToRename = playlist
+                        renameText = playlist.name
+                    } label: {
+                        Label("重命名", systemImage: "pencil")
+                    }
+                    .tint(.blue)
                 }
             }
             .listStyle(.plain)

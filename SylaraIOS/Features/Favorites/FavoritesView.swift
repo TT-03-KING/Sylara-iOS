@@ -33,6 +33,7 @@ struct FavoritesView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
     @Environment(AudioPlayerService.self) private var player
+    @Environment(OnlineMusicService.self) private var online
     @Query private var songs: [Song]
 
     @State private var searchText = ""
@@ -168,6 +169,10 @@ struct FavoritesView: View {
         }
         .searchable(text: $searchText, prompt: "在喜爱中搜索")
         .dismissesKeyboardOnInteraction()
+        // Opening 喜爱 pulls 网易云「我喜欢的音乐」: a song liked on the
+        // computer belongs in this list, and waiting for a song change to
+        // notice it read as "the sync does not work". Throttled upstream.
+        .task { await online.pullOnlineLiked() }
         // 浮层而不是 safeAreaInset：条子和播放条一样是浮在内容上的，用浮层才能
         // 保证它落在播放条上方、而不是被播放条盖住。
         .overlay(alignment: .bottom) {

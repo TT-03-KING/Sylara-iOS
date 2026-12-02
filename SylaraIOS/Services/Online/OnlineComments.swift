@@ -30,13 +30,28 @@ struct OnlineComment: Identifiable, Equatable, Decodable {
     let content: String
     /// Milliseconds since 1970, as the endpoint reports.
     let time: Double
-    let likedCount: Int
-    let liked: Bool
+    /// Mutable so the like button can bump the count on screen immediately.
+    var likedCount: Int
+    var liked: Bool
     /// The short quoted replies shown under a comment, newest first.
     let replies: [OnlineCommentReply]
 
     var id: Int { commentID }
     var date: Date { Date(timeIntervalSince1970: time / 1000) }
+
+    /// Chinese date, e.g. "2024年10月17日". Formatted explicitly instead of
+    /// `.formatted(.dateTime...)`, which followed the device locale and printed
+    /// English ("Oct 17, 2024") on an English-configured phone.
+    var dateText: String {
+        Self.dateFormatter.string(from: date)
+    }
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年M月d日"
+        return formatter
+    }()
 }
 
 struct OnlineCommentReply: Equatable {

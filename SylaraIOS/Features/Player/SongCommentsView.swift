@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Song comments for an online track: hot/latest list, like, post, reply.
+/// Full-page song comments: hot/latest, like, post, reply, author profiles.
 ///
-/// Read-only for offline use — the routes key on the provider id, which local
-/// songs do not have, and the sheet is only offered for online songs anyway.
+/// Presented as a full-screen cover from the player (not a half sheet), so the
+/// page has its own navigation stack and a close button instead of a "完成"
+/// button that never explained what it completed.
 struct SongCommentsView: View {
     let song: Song
 
@@ -22,14 +23,8 @@ struct SongCommentsView: View {
     @State private var replyTarget: OnlineComment?
     @State private var isSending = false
     @State private var actionError: String?
-    @State private var likedIDs: Set<Int> = []
     @FocusState private var composerFocused: Bool
 
-    private var textColor: Color { settings.playerTextColor }
-
-    /// A plain `guard let` rather than `total.map { ... } ?? "评论"`: in a
-    /// SwiftUI file the optional's `map` also matches the `Optional: Gesture`
-    /// overload, which fails to compile with a baffling error.
     private var navTitle: String {
         guard let total else { return "评论" }
         return "评论 \(total)"
@@ -42,17 +37,21 @@ struct SongCommentsView: View {
                 commentList
                 composer
             }
-            .background(.ultraThinMaterial)
+            .background { PageBackgroundLayer() }
             .navigationTitle(navTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .accessibilityLabel("关闭")
                 }
             }
-            .task {
-                await reload()
-            }
+            .task { await reload() }
             .alert("操作失败", isPresented: Binding(
                 get: { actionError != nil },
                 set: { if !$0 { actionError = nil } }
@@ -61,7 +60,6 @@ struct SongCommentsView: View {
             } message: {
                 Text(actionError ?? "")
             }
-            .preferredColorScheme(.dark)
         }
     }
 
@@ -88,29 +86,27 @@ struct SongCommentsView: View {
                 if comments.isEmpty {
                     if isLoading {
                         ProgressView()
-                            .tint(textColor)
-                            .frame(maxWidth: .infinity, minHeight: 140)
+                            .frame(maxWidth: .infinity, minHeight: 160)
                     } else if let errorMessage {
                         VStack(spacing: Sp.s) {
                             Text(errorMessage)
                                 .font(.subheadline)
-                                .foregroundStyle(textColor.opacity(0.7))
+                                .foregroundStyle(.secondary)
                             Button("重新加载") { Task { await reload() } }
                                 .buttonStyle(.bordered)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 140)
+                        .frame(maxWidth: .infinity, minHeight: 160)
                     } else {
                         Text("还没有评论")
                             .font(.subheadline)
-                            .foregroundStyle(textColor.opacity(0.6))
-                            .frame(maxWidth: .infinity, minHeight: 140)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 160)
                     }
                 } else {
                     ForEach(comments) { comment in
                         commentRow(comment)
                         if hasMore, comment.id == comments.last?.id {
                             ProgressView()
-                                .tint(textColor)
                                 .frame(maxWidth: .infinity)
                                 .task { await loadMore() }
                         }
@@ -126,60 +122,64 @@ struct SongCommentsView: View {
     private func commentRow(_ comment: OnlineComment) -> some View {
         VStack(alignment: .leading, spacing: Sp.xs) {
             HStack(spacing: Sp.s) {
-                AsyncImage(url: comment.avatarURL.flatMap { URL(string: $0)?.upgradedToHTTPS }) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Circle().fill(textColor.opacity(0.12))
+                // Tapping the author opens their profile. A navigation link
+                // inside the comments page's own stack keeps "back" going to
+                // the comment list, not out of the page.
+                NavigationLink {
+                    OnlineProfileView(userID: Int64(comment.userID), isSelf: false)
+                } label: {
+                    HStack(spacing: Sp.s) {
+                        RemoteAvatar(urlString: comment.avatarURL, side: 32)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(comment.nickname)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(comment.dateText)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                .frame(width: 32, height: 32)
-                .clipShape(Circle())
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(comment.nickname)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(textColor.opacity(0.85))
-                        .lineLimit(1)
-                    Text(comment.date.formatted(.dateTime.year().month().day()))
-                        .font(.caption2)
-                        .foregroundStyle(textColor.opacity(0.5))
-                }
+                .buttonStyle(.plain)
 
                 Spacer()
 
-                // Like toggle. The local flag flips at once; the server answer
-                // only updates the count when it comes back.
                 Button {
                     toggleLike(comment)
                 } label: {
                     HStack(spacing: 3) {
-                        Image(systemName: likedIDs.contains(comment.id) ? "hand.thumbsup.fill" : "hand.thumbsup")
+                        Image(systemName: comment.liked ? "hand.thumbsup.fill" : "hand.thumbsup")
                         Text("\(comment.likedCount)")
                     }
                     .font(.caption)
-                    .foregroundStyle(likedIDs.contains(comment.id) ? settings.tintColor : textColor.opacity(0.55))
+                    .foregroundStyle(comment.liked ? settings.tintColor : Color.secondary)
                 }
                 .buttonStyle(.plain)
             }
 
             Text(comment.content)
                 .font(.subheadline)
-                .foregroundStyle(textColor.opacity(0.9))
+                .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
 
             ForEach(Array(comment.replies.enumerated()), id: \.offset) { _, reply in
                 Text("\(reply.nickname)：\(reply.content)")
                     .font(.caption)
-                    .foregroundStyle(textColor.opacity(0.6))
+                    .foregroundStyle(.secondary)
                     .padding(.horizontal, Sp.s)
                     .padding(.vertical, Sp.xs)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(textColor.opacity(0.06), in: RoundedRectangle(cornerRadius: Rd.card))
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: Rd.card))
             }
 
             HStack {
-                Button("回复") { replyTarget = comment; composerFocused = true }
-                    .font(.caption)
-                    .foregroundStyle(textColor.opacity(0.55))
+                Button("回复") {
+                    replyTarget = comment
+                    composerFocused = true
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 Spacer()
             }
         }
@@ -189,18 +189,16 @@ struct SongCommentsView: View {
     private var composer: some View {
         VStack(spacing: Sp.xs) {
             if let target = replyTarget {
-                // The shadow (`target`) is for display only; the clear button
-                // assigns the real @State, so it must not be named the same.
                 HStack {
                     Text("回复 \(target.nickname)")
                         .font(.caption)
-                        .foregroundStyle(textColor.opacity(0.6))
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Button {
                         replyTarget = nil
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(textColor.opacity(0.5))
+                            .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -210,13 +208,12 @@ struct SongCommentsView: View {
                     .font(.subheadline)
                     .lineLimit(1...4)
                     .focused($composerFocused)
-                    .foregroundStyle(textColor)
 
                 Button {
                     Task { await send() }
                 } label: {
                     if isSending {
-                        ProgressView().tint(textColor)
+                        ProgressView()
                     } else {
                         Image(systemName: "paperplane.fill")
                     }
@@ -227,7 +224,7 @@ struct SongCommentsView: View {
             }
             .padding(.horizontal, Sp.m)
             .padding(.vertical, Sp.s)
-            .background(textColor.opacity(0.08), in: RoundedRectangle(cornerRadius: Rd.card, style: .continuous))
+            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: Rd.card, style: .continuous))
         }
         .padding(.horizontal, Sp.playerGutter)
         .padding(.top, Sp.xs)
@@ -245,7 +242,6 @@ struct SongCommentsView: View {
             total = page.total
             hasMore = page.hasMore
             nextBeforeTime = comments.last?.time ?? 0
-            likedIDs = Set(comments.filter(\.liked).map(\.id))
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -265,22 +261,21 @@ struct SongCommentsView: View {
         }
     }
 
+    /// Flips the like optimistically, count included: the number must move on
+    /// the same frame as the tint, otherwise the button reads as "selected but
+    /// did not register". A server rejection rolls both back.
     private func toggleLike(_ comment: OnlineComment) {
-        let liking = !likedIDs.contains(comment.id)
-        if liking {
-            likedIDs.insert(comment.id)
-        } else {
-            likedIDs.remove(comment.id)
-        }
+        guard let index = comments.firstIndex(where: { $0.id == comment.id }) else { return }
+        let liking = !comments[index].liked
+        comments[index].liked = liking
+        comments[index].likedCount = max(0, comments[index].likedCount + (liking ? 1 : -1))
         Task {
             do {
                 try await online.likeComment(liking, song: song, commentID: comment.id)
             } catch {
-                // Undo the optimistic flip and explain.
-                if liking {
-                    likedIDs.remove(comment.id)
-                } else {
-                    likedIDs.insert(comment.id)
+                if let rollback = comments.firstIndex(where: { $0.id == comment.id }) {
+                    comments[rollback].liked = !liking
+                    comments[rollback].likedCount = max(0, comments[rollback].likedCount + (liking ? -1 : 1))
                 }
                 actionError = error.localizedDescription
             }

@@ -988,10 +988,23 @@ final class LibraryStore {
         do {
             let all = try fetchSongs()
             let metadata = Dictionary(uniqueKeysWithValues: tracks.map { ($0.externalID, $0) })
+            // A liked song may exist here as a local file (no provider id), so
+            // matching is not id-only: title+artist is the fallback the
+            // transfer import already uses.
+            let byLooseKey = Dictionary(
+                tracks.map { (looseMatchKey(title: $0.title, artist: $0.displayArtist), $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
             var present: Set<String> = []
             for song in all {
-                guard let externalID = song.externalID, song.source == .online, wanted.contains(externalID) else { continue }
-                present.insert(externalID)
+                var matched = false
+                if let externalID = song.externalID, wanted.contains(externalID) {
+                    present.insert(externalID)
+                    matched = true
+                } else if byLooseKey[looseMatchKey(title: song.title, artist: song.artist)] != nil {
+                    matched = true
+                }
+                guard matched else { continue }
                 if !song.isFavorite {
                     song.isFavorite = true
                     changed += 1

@@ -77,11 +77,28 @@ extension NeteaseMusicProvider {
     }
 
     private func followList(path: String, userID: Int64, limit: Int, offset: Int) async throws -> [OnlineUserSummary] {
-        let data = try await weapiData(path, body: [
+        let body: [String: Any] = [
+            // The relationship routes disagree on the parameter name across
+            // builds (`uid` vs `userId`); sending both is harmless and avoids a
+            // "code 400" that reads as a load failure.
+            "uid": userID,
             "userId": userID,
             "limit": limit,
-            "offset": offset
-        ])
+            "offset": offset,
+            // The web client always sends `order`; some mirror builds reject
+            // the route without it.
+            "order": true
+        ]
+        // Mirrors differ on whether these relationship routes need the `w/`
+        // prefix (the account route does). Try the plain form, then the
+        // prefixed one, and only then surface the original error.
+        let data: Data
+        do {
+            data = try await weapiData(path, body: body)
+        } catch {
+            AppLog.log("Follow list \(path) failed, retrying with w/ prefix: \(error.localizedDescription)")
+            data = try await weapiData("w/\(path)", body: body)
+        }
         let response = try decode(FollowListResponse.self, from: data)
         // `(response.follow ?? [])` rather than `response.follow.map`: the
         // optional's `map` also resolves against SwiftUI's `Optional: Gesture`
@@ -128,6 +145,20 @@ extension OnlineMusicService {
         let userID = session.contentAccount?.userID ?? account?.userID ?? 0
         guard userID > 0 else { throw OnlineMusicError.notConfigured }
         return try await contentAPI.userDetail(userID: userID)
+    }
+
+    /// Any user's profile — used by the profile screen for comment authors and
+    /// follow-list rows, not just the signed-in account.
+    func userDetail(userID: Int64) async throws -> OnlineUserProfile {
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        guard userID > 0 else { throw OnlineMusicError.notConfigured }
+        return try await contentAPI.userDetail(userID: userID)
+    }
+
+    /// A user's playlists (created and collected), for the profile screen.
+    func playlists(userID: Int64) async throws -> [NeteasePlaylist] {
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        return try await contentAPI.userPlaylists(userID: userID)
     }
 
     func follows(userID: Int64, offset: Int) async throws -> [OnlineUserSummary] {

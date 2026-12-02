@@ -534,6 +534,16 @@ final class OnlineMusicService {
                 if let profile = try await contentAPI.accountProfile() {
                     account = profile.account
                     session.updateProfile(slot: slot, profile: profile)
+                    // The settings header's "个性标签" comes from the user
+                    // detail route, which is a separate request: refreshed at
+                    // most every ten minutes so landing on Settings does not
+                    // fire it every time.
+                    if lastSignatureAt == nil || Date().timeIntervalSince(lastSignatureAt!) > 600 {
+                        lastSignatureAt = Date()
+                        if let detail = try? await contentAPI.userDetail(userID: profile.account.userID) {
+                            contentAccountSignature = detail.signature
+                        }
+                    }
                 }
             } catch {
                 // A failed refresh keeps the cached account; nothing on screen
@@ -542,22 +552,33 @@ final class OnlineMusicService {
             }
         }
         await verifyPlaybackAccount()
-
-        // Pull half of favorite sync: whatever other devices liked recently is
-        // merged into this device's favorites list. Throttled to once every
-        // ten minutes — the refresh runs on every home appearance, and each
-        // pull is two network round trips nobody wants behind their taps.
-        if let last = lastLikedPullAt, Date().timeIntervalSince(last) < 600 { return }
-        lastLikedPullAt = Date()
-        if let liked = await fetchOnlineLikedTracks() {
-            onOnlineLikedFetched?(liked)
-        }
     }
 
     /// Invoked with the cloud likes after each successful pull. The app wires
     /// this to `LibraryStore.mergeOnlineLiked(tracks:)`.
     @ObservationIgnored var onOnlineLikedFetched: (([OnlineTrack]) -> Void)?
     @ObservationIgnored private var lastLikedPullAt: Date?
+    /// The content account's 个性标签, refreshed alongside the profile.
+    private(set) var contentAccountSignature: String?
+    @ObservationIgnored private var lastSignatureAt: Date?
+
+    /// Pulls 我喜欢的音乐 from the cloud and hands it to the merge hook.
+    ///
+    /// Called from launch, the favorites screen and Settings, so a like made on
+    /// the computer appears here without waiting for a song change. Throttled
+    /// (ten minutes) unless `force` — the favorites screen reappears often, and
+    /// each pull is two round trips.
+    ///
+    /// Kept separate from `refreshAccount`: the old version piggy-backed on the
+    /// home refresh, which only runs once the online home has loaded — opening
+    /// Settings directly meant no pull ever happened.
+    func pullOnlineLiked(force: Bool = false) async {
+        guard isEnabled, session.isLoggedIn else { return }
+        if !force, let last = lastLikedPullAt, Date().timeIntervalSince(last) < 600 { return }
+        lastLikedPullAt = Date()
+        guard let liked = await fetchOnlineLikedTracks() else { return }
+        onOnlineLikedFetched?(liked)
+    }
 
     // MARK: - 评论
 
