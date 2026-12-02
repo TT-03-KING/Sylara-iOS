@@ -23,6 +23,13 @@
 workflows:
   ios-unsigned:
     name: Sylara unsigned IPA
+    # Push to main now triggers the build automatically (no manual "Start new build").
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+        - pattern: 'sync*'
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:

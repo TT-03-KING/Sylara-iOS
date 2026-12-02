@@ -9,6 +9,11 @@ struct LyricsView: View {
     /// offset editor. It used to float inside this view and overlapped the
     /// header's dismiss button.
     @Binding var showsOffsetEditor: Bool
+    /// Tapping the lyric area goes back to the cover — the cover tap is what
+    /// opened the lyrics, and tapping the lyrics returns, so the two states
+    /// alternate with one gesture. `nil` (the default) keeps the old behaviour
+    /// for any caller that has no cover to return to.
+    var onReturnToCover: (() -> Void)? = nil
 
     var body: some View {
         Group {
@@ -22,6 +27,8 @@ struct LyricsView: View {
                 lyricList
             }
         }
+        .contentShape(Rectangle())
+        .onTapGesture { onReturnToCover?() }
         // The offset control lives in the player's compact header, next to the
         // dismiss button. Keeping it here as a floating overlay put it on top of
         // that button.

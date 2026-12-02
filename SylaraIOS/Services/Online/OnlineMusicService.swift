@@ -82,6 +82,9 @@ final class OnlineMusicService {
 
     var providerName: String { provider?.displayName ?? "在线音源" }
 
+    /// The signed-in content account, for the settings header and profile screen.
+    var contentAccount: OnlineAccount? { session.contentAccount }
+
     // MARK: - 身份路由
 
     /// The validated source address, or `nil` when it cannot be used.
@@ -538,6 +541,50 @@ final class OnlineMusicService {
             }
         }
         await verifyPlaybackAccount()
+
+        // Pull half of favorite sync: whatever other devices liked recently is
+        // merged into this device's favorites list. Throttled to once every
+        // ten minutes — the refresh runs on every home appearance, and each
+        // pull is two network round trips nobody wants behind their taps.
+        if let last = lastLikedPullAt, Date().timeIntervalSince(last) < 600 { return }
+        lastLikedPullAt = Date()
+        if let liked = await fetchOnlineLikedTracks() {
+            onOnlineLikedFetched?(liked)
+        }
+    }
+
+    /// Invoked with the cloud likes after each successful pull. The app wires
+    /// this to `LibraryStore.mergeOnlineLiked(tracks:)`.
+    @ObservationIgnored var onOnlineLikedFetched: (([OnlineTrack]) -> Void)?
+    @ObservationIgnored private var lastLikedPullAt: Date?
+
+    // MARK: - 评论
+
+    /// Comments under a song, hot or latest. Only online songs carry a
+    /// provider id, which is what the comment routes key on.
+    func comments(
+        for song: Song,
+        sort: OnlineCommentSort,
+        offset: Int = 0,
+        beforeTime: Double = 0
+    ) async throws -> OnlineCommentsPage {
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        return try await contentAPI.comments(
+            trackID: song.externalID ?? "",
+            sort: sort,
+            offset: offset,
+            beforeTime: beforeTime
+        )
+    }
+
+    func likeComment(_ like: Bool, song: Song, commentID: Int) async throws {
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        try await contentAPI.likeComment(trackID: song.externalID ?? "", commentID: commentID, like: like)
+    }
+
+    func sendComment(_ content: String, song: Song, replyingTo commentID: Int? = nil) async throws {
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        try await contentAPI.sendComment(trackID: song.externalID ?? "", content: content, replyingTo: commentID)
     }
 
     /// Re-verifies the entitlement account, at most once every few minutes.
@@ -824,6 +871,37 @@ final class OnlineMusicService {
             playlistTrackCache[likedPlaylist.id] = nil
         }
         AppLog.log("Online like=\(liked) id=\(track.externalID)")
+    }
+
+    /// The content account's liked tracks with full metadata, for the pull half
+    /// of favorite sync. Push half is `setLiked`; this reads what another device
+    /// wrote into the cloud so the local favorites list can be merged with it.
+    ///
+    /// `nil` on any failure (not signed in, offline, endpoint changed): a pull
+    /// that cannot run must not look like an empty likes list, which would be
+    /// mistaken for "unlike everything locally".
+    func fetchOnlineLikedTracks() async -> [OnlineTrack]? {
+        guard isEnabled, let api = contentAPI else { return nil }
+        do {
+            let profile = try await api.accountProfile()
+            guard let userID = profile?.account.userID, userID > 0 else { return nil }
+            let ids = try await api.likedTrackIDs(userID: userID)
+            guard !ids.isEmpty else { return [] }
+            // Detail lookups are chunked: one request with a thousand ids has
+            // been seen failing on the mirror, the same list in slices passes.
+            var tracks: [OnlineTrack] = []
+            var index = ids.startIndex
+            while index < ids.endIndex {
+                let end = ids.index(index, offsetBy: 200, limitedBy: ids.endIndex) ?? ids.endIndex
+                let chunk = Array(ids[index..<end])
+                tracks.append(contentsOf: try await api.trackDetails(externalIDs: chunk))
+                index = end
+            }
+            return tracks
+        } catch {
+            AppLog.log("Fetching online liked tracks failed: \(error.localizedDescription)")
+            return nil
+        }
     }
 
     /// Creates an empty playlist on the account and returns it.

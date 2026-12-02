@@ -180,6 +180,11 @@ final class AudioPlayerService {
     private(set) var rate: Double = 1.0
     /// Sleep timer, when one is armed.
     private(set) var sleepTimerEndDate: Date?
+    /// Set when the sleep timer fires while playing: the current song is allowed
+    /// to finish and the pause happens at the next track transition. Cleared by
+    /// the track-end handler, by arming a new timer, and by any manual song
+    /// choice (which expresses a fresh intent to keep listening).
+    private(set) var stopAfterCurrentTrack = false
     @ObservationIgnored private var sleepTimer: Timer?
 
     /// Identifies the seek in flight, so the completion of a seek the user has
@@ -401,13 +406,17 @@ final class AudioPlayerService {
         updateNowPlaying()
     }
 
-    /// Arms (or clears, with `nil`) the sleep timer. When it fires the player
-    /// pauses and the timer disarms itself.
+    /// Arms (or clears, with `nil`) the sleep timer. When it fires, a player
+    /// that is still playing does not stop at once: it sets
+    /// `stopAfterCurrentTrack` so the current song finishes naturally, and the
+    /// pause happens at the track transition. A paused player still pauses
+    /// straight away (nothing would "finish").
     func setSleepTimer(minutes: Int?) {
         sleepTimer?.invalidate()
         sleepTimer = nil
         guard let minutes, minutes > 0 else {
             sleepTimerEndDate = nil
+            stopAfterCurrentTrack = false
             return
         }
         let end = Date().addingTimeInterval(TimeInterval(minutes * 60))
@@ -417,7 +426,12 @@ final class AudioPlayerService {
                 guard let self else { return }
                 self.sleepTimer = nil
                 self.sleepTimerEndDate = nil
-                self.pause(recordPlayed: false)
+                if self.isPlaying {
+                    AppLog.log("Sleep timer fired; stopping after the current track finishes")
+                    self.stopAfterCurrentTrack = true
+                } else {
+                    self.pause(recordPlayed: false)
+                }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -437,11 +451,15 @@ final class AudioPlayerService {
         guard let end = sleepTimerEndDate else { return }
         let remaining = end.timeIntervalSinceNow
         if remaining <= 0 {
-            AppLog.log("Sleep timer expired while suspended; pausing now")
+            AppLog.log("Sleep timer expired while suspended; stopping after the current track")
             sleepTimer?.invalidate()
             sleepTimer = nil
             sleepTimerEndDate = nil
-            pause(recordPlayed: false)
+            if isPlaying {
+                stopAfterCurrentTrack = true
+            } else {
+                pause(recordPlayed: false)
+            }
         } else if sleepTimer == nil || abs((sleepTimer?.fireDate.timeIntervalSinceNow ?? 0) - remaining) > 1 {
             setSleepTimer(minutes: max(1, Int(remaining / 60)))
         }
@@ -479,6 +497,8 @@ final class AudioPlayerService {
     }
 
     func next() {
+        // A manual skip is a fresh intent to keep listening.
+        stopAfterCurrentTrack = false
         guard !queue.isEmpty else { return }
         guard let next = resolvedNextIndex() else {
             pause()
@@ -496,15 +516,44 @@ final class AudioPlayerService {
             seek(to: 0)
             return
         }
+        stopAfterCurrentTrack = false
         guard !queue.isEmpty, let previousIndex = resolvedPreviousIndex() else { return }
         playQueueIndex(previousIndex)
     }
 
     func playQueueIndex(_ index: Int) {
         guard queue.indices.contains(index) else { return }
+        // The user just chose a song by hand: a pending sleep-timer stop was
+        // armed against the *previous* song's natural end and no longer
+        // describes their intent.
+        stopAfterCurrentTrack = false
         currentIndex = index
         queueRevision += 1
         playCurrent(startAt: 0, autoplay: true)
+    }
+
+    /// Reorders the queue after a drag in the queue panel.
+    ///
+    /// `from`/`to` are indices into `queue` itself (the values carried by
+    /// `QueueEntry.index`), not positions inside the "接下来" list, which wraps
+    /// around in list repeat. The current song never leaves the queue, so its
+    /// index is recomputed rather than preserved. `pendingNext`/`pendingPrevious`
+    /// hold indices from the old order and are invalidated automatically by the
+    /// `queueRevision` bump.
+    func moveQueueSong(from: Int, to: Int) {
+        guard queue.indices.contains(from),
+              (0..<queue.count).contains(to),
+              from != to else { return }
+        let song = queue.remove(at: from)
+        queue.insert(song, at: to)
+        if let currentID = currentSong?.id,
+           let newIndex = queue.firstIndex(where: { $0.id == currentID }) {
+            currentIndex = newIndex
+        } else if !(0..<queue.count).contains(currentIndex ?? -1) {
+            currentIndex = queue.isEmpty ? nil : 0
+        }
+        queueRevision += 1
+        persistQueueContext()
     }
 
     /// The progress bar is being dragged: the position on screen is the finger's,
@@ -924,30 +973,16 @@ final class AudioPlayerService {
 
     func toggleCurrentFavorite() {
         guard let song = currentSong else { return }
+        // The online-like mirror happens through `library.onFavoriteToggled`
+        // (wired in the app entry), which every favorite path shares. This
+        // method used to run its own duplicate sync on top of that.
         library.toggleFavorite(song)
-        syncFavoriteToOnlineLiked(song)
         updateNowPlaying()
     }
 
-    /// 播放页的收藏（含锁屏收藏键）同时写入网易云「我喜欢的音乐」。
-    ///
-    /// 一个动作、两处生效：本地收藏是主体（离线也立即可见），在线喜欢是跟随。
-    /// 这个联动现在是**恒开**的，设置里那个开关已经去掉——它原本只是让用户把
-    /// 本地收藏退回纯本地，而两台设备的收藏本来就靠在线喜欢对齐，关掉只会让
-    /// 同步看起来时好时坏。
-    ///
-    /// 失败只记日志、不打断——在线写的成败不该决定一次本地收藏的成败，用户在
-    /// 锁屏上按收藏键时也无法看到或处理一个弹出的错误。
-    private func syncFavoriteToOnlineLiked(_ song: Song) {
-        guard let track = onlineService.track(for: song) else { return }
-        Task { @MainActor [weak self] in
-            do {
-                try await self?.onlineService.setLiked(song.isFavorite, track: track)
-            } catch {
-                AppLog.log("Online like sync failed (\(song.isFavorite)): \(error.localizedDescription)")
-            }
-        }
-    }
+    /// (Removed) the player used to run its own online-like sync here; the
+    /// shared `library.onFavoriteToggled` hook in the app entry covers every
+    /// favorite path, so this private copy would have double-written the like.
 
     func persistCurrentState() {
         markCurrentSongPlayed()
@@ -1959,6 +1994,15 @@ final class AudioPlayerService {
         lastTrackEndHandled = (song.id, now)
 
         library.updatePlaybackState(for: song, completed: true)
+
+        // The sleep timer fired mid-song: this natural ending is the stop it
+        // was waiting for. Checked before repeat-one so the timer still wins.
+        if stopAfterCurrentTrack {
+            stopAfterCurrentTrack = false
+            AppLog.log("Track ended; sleep timer stops playback now")
+            pause(recordPlayed: false)
+            return
+        }
 
         if repeatMode == .one {
             restartCurrentSong()

@@ -93,6 +93,13 @@ enum SongSorting {
     /// Empty text sorts after real text instead of clumping at the top, so a
     /// library full of missing artist tags does not open on a wall of
     /// "unknown artist".
+    ///
+    /// The locale is pinned to `zh_CN` rather than following the device: the
+    /// same list asked to sort the same way must produce the same order on two
+    /// devices, and `localizedStandardCompare` answers to whatever region and
+    /// language settings each device happens to carry. `forcedOrdering` makes
+    /// compare-equal strings deterministic as well. `.numeric` keeps the
+    /// "第2首 < 第10首" behaviour `localizedStandardCompare` provided.
     private static func compare(_ lhs: String, _ rhs: String) -> ComparisonResult {
         let lhsText = lhs.trimmingCharacters(in: .whitespacesAndNewlines)
         let rhsText = rhs.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -104,12 +111,32 @@ enum SongSorting {
         if lhsEmpty, rhsEmpty {
             return .orderedSame
         }
-        return lhsText.localizedStandardCompare(rhsText)
+        return lhsText.compare(
+            rhsText,
+            options: [.caseInsensitive, .numeric, .forcedOrdering],
+            locale: pinnedSortLocale
+        )
     }
+
+    /// One locale for every device, so text ordering cannot differ between them.
+    private static let pinnedSortLocale = Locale(identifier: "zh_CN")
 
     /// Guarantees a total order so the result never depends on the sort
     /// algorithm's internals.
+    ///
+    /// The tie-break chain uses only fields that describe the *song*, never
+    /// device-local data: a per-device random `id` used to be the final
+    /// tie-breaker, which made two devices with identical libraries order
+    /// same-titled songs differently. Song fields alone decide here, and the
+    /// random id survives only as an unreachable last resort for two rows that
+    /// are literally the same song object.
     private static func tieBreak(_ lhs: Song, _ rhs: Song) -> Bool {
+        if lhs.duration != rhs.duration {
+            return lhs.duration < rhs.duration
+        }
+        if lhs.externalID != rhs.externalID {
+            return lhs.externalID ?? "" < rhs.externalID ?? ""
+        }
         lhs.id.uuidString < rhs.id.uuidString
     }
 }

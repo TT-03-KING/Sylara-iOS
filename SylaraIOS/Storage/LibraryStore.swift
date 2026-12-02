@@ -943,10 +943,17 @@ final class LibraryStore {
         }
     }
 
+    /// Called after any favorite change that came from a UI action (row swipe,
+    /// heart button, batch selection). The app wires this to the online-like
+    /// sync, so every favorite entry point — not only the player's — writes
+    /// 网易云「我喜欢的音乐」at the same time.
+    @ObservationIgnored var onFavoriteToggled: ((Song) -> Void)?
+
     func toggleFavorite(_ song: Song) {
         song.isFavorite.toggle()
         persist("保存收藏失败")
         notifyFavoriteStateChanged(for: [song])
+        onFavoriteToggled?(song)
     }
 
     func setFavorite(_ songs: [Song], favorite: Bool) {
@@ -956,6 +963,70 @@ final class LibraryStore {
         }
         persist("保存收藏失败")
         notifyFavoriteStateChanged(for: uniqueSongs)
+        for song in uniqueSongs {
+            onFavoriteToggled?(song)
+        }
+    }
+
+    /// Merges the cloud "我喜欢的音乐" into the local favorites list.
+    ///
+    /// The pull half of favorite sync: another device (the computer) liked a
+    /// song, the cloud knows it, this device's favorites list did not. Every
+    /// track in the list becomes a favorite here — matched against existing
+    /// rows by provider id, and inserted with full metadata for the ones this
+    /// device has never seen. Nothing is ever *un*-liked by this path: a cloud
+    /// list that omits a local favorite (e.g. the user liked it while offline)
+    /// stays. Returns how many rows were newly marked or created, for the toast.
+    @discardableResult
+    func mergeOnlineLiked(tracks: [OnlineTrack]) -> Int {
+        guard !tracks.isEmpty else { return 0 }
+
+        let wanted = Set(tracks.map { $0.externalID }.filter { !$0.isEmpty })
+        guard !wanted.isEmpty else { return 0 }
+
+        var changed = 0
+        do {
+            let all = try fetchSongs()
+            let metadata = Dictionary(uniqueKeysWithValues: tracks.map { ($0.externalID, $0) })
+            var present: Set<String> = []
+            for song in all {
+                guard let externalID = song.externalID, song.source == .online, wanted.contains(externalID) else { continue }
+                present.insert(externalID)
+                if !song.isFavorite {
+                    song.isFavorite = true
+                    changed += 1
+                }
+            }
+            // Songs the cloud likes but this device never imported: recreate
+            // them with real metadata, which is what makes the merge meaningful
+            // across devices rather than a no-op on a fresh install.
+            for externalID in wanted.subtracting(present) {
+                guard importedOnlineSongs[externalID] == nil, let track = metadata[externalID] else { continue }
+                let song = Song(
+                    title: track.title.isEmpty ? "未知歌曲" : track.title,
+                    artist: track.displayArtist,
+                    album: track.displayAlbum,
+                    duration: track.duration,
+                    source: .online,
+                    externalID: externalID,
+                    onlineProviderID: track.providerID,
+                    onlineArtworkURL: track.artworkURL?.absoluteString,
+                    dateAdded: importTimestamp(sequence: importedOnlineSongs.count)
+                )
+                context.insert(song)
+                importedOnlineSongs[externalID] = song
+                song.isFavorite = true
+                changed += 1
+            }
+            if changed > 0 {
+                persist("保存收藏失败")
+                notifyFavoriteStateChanged(for: all.filter { $0.isFavorite })
+            }
+            AppLog.log("Online liked merge: \(changed) rows changed, cloud had \(wanted.count)")
+        } catch {
+            AppLog.log("Online liked merge failed: \(error.localizedDescription)")
+        }
+        return changed
     }
 
     @discardableResult
@@ -1848,6 +1919,12 @@ final class LibraryStore {
             onlineProviderID: provider,
             onlineArtworkURL: track.artworkURL
         )
+        // Keep the exporting device's "recently added" timestamp, so the
+        // 同一列表同一排序 shows the same order on both devices. Missing (old
+        // export) falls back to the Song default.
+        if let addedAt = track.addedAt {
+            song.dateAdded = addedAt
+        }
         context.insert(song)
         importedOnlineSongs[externalID] = song
         return song

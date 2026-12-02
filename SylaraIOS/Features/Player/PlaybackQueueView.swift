@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct PlaybackQueueView: View {
     @Environment(\.dismiss) private var dismiss
@@ -200,6 +201,21 @@ struct PlaybackQueueContent: View {
                         // in list repeat the list wraps, so position and queue
                         // index part ways after the last song.
                         queueRow(entry.song, index: entry.index)
+                            .onDrag {
+                                // The payload is the dragged song's stable ID,
+                                // not its index: the live reorder in
+                                // `dropEntered` shifts indices constantly, so
+                                // an index captured at drag start would go
+                                // stale on the second hover.
+                                NSItemProvider(object: entry.song.id.uuidString as NSString)
+                            }
+                            .onDrop(
+                                of: [.text],
+                                delegate: QueueRowDropDelegate(
+                                    targetIndex: entry.index,
+                                    player: player
+                                )
+                            )
                     }
                 }
             }
@@ -237,6 +253,44 @@ struct PlaybackQueueContent: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Drop target for a queue row: dropping a dragged row onto this row moves the
+/// dragged song to this row's position in the queue.
+///
+/// `onDrag`/`onDrop` are used instead of a `List` with `onMove` because the
+/// panel is a `ScrollView` + `LazyVStack` with a custom header, and moving it
+/// to `List` would rewrite the whole visual style. The provider carries the
+/// dragged song's ID; its current queue index is looked up at drop time, which
+/// survives the index shifts caused by the live reorder itself.
+private struct QueueRowDropDelegate: DropDelegate {
+    let targetIndex: Int
+    let player: AudioPlayerService
+
+    func dropEntered(info: DropInfo) {
+        // Live reorder while hovering, like List's built-in behaviour, so the
+        // rows visibly make room for the dragged one instead of waiting for
+        // the release.
+        guard let provider = info.itemProviders(for: [.text]).first else { return }
+        provider.loadObject(ofClass: NSString.self) { object, _ in
+            guard let text = object as? String, let songID = UUID(uuidString: text) else { return }
+            Task { @MainActor in
+                guard let from = player.queue.firstIndex(where: { $0.id == songID }),
+                      from != targetIndex else { return }
+                player.moveQueueSong(from: from, to: targetIndex)
+            }
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        // The reorder already happened in `dropEntered`; accept the drop so the
+        // system cancels the drag cleanly.
+        return true
     }
 }
 

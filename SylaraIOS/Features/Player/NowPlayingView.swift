@@ -9,6 +9,7 @@ private enum NowPlayingSheet: Identifiable {
     // 单首只是长度为 1 的批次。
     case localPlaylist([Song])
     case onlinePlaylist([OnlineTrack])
+    case comments(Song)
 
     var id: String {
         switch self {
@@ -16,6 +17,8 @@ private enum NowPlayingSheet: Identifiable {
             return "local-" + songs.map(\.id.uuidString).joined(separator: ",")
         case .onlinePlaylist(let tracks):
             return "online-" + tracks.map(\.externalID).joined(separator: ",")
+        case .comments(let song):
+            return "comments-" + song.id.uuidString
         }
     }
 }
@@ -86,6 +89,8 @@ struct NowPlayingView: View {
                 PlaylistPickerSheet(songs: songs)
             case .onlinePlaylist(let tracks):
                 OnlinePlaylistPickerSheet(tracks: tracks)
+            case .comments(let song):
+                SongCommentsView(song: song)
             }
         }
         .onAppear {
@@ -280,6 +285,15 @@ struct NowPlayingView: View {
     /// row, which has no room left.
     private var optionsMenu: some View {
         Menu {
+            // Comments key on the provider id, so only online songs offer them.
+            if let song = player.currentSong, song.externalID != nil {
+                Button {
+                    sheet = .comments(song)
+                } label: {
+                    Label("查看评论", systemImage: "bubble.left.and.bubble.right")
+                }
+            }
+
             Section("播放速度") {
                 ForEach(Self.playbackRates, id: \.self) { value in
                     Button {
@@ -301,6 +315,13 @@ struct NowPlayingView: View {
                     }
                 }
                 if player.sleepTimerEndDate != nil {
+                    // The timer has fired mid-song: playback stops when this
+                    // track ends, so say that instead of implying an instant stop.
+                    if player.stopAfterCurrentTrack {
+                        Label("本曲播完后停止", systemImage: "moon.zzz.fill")
+                            .foregroundStyle(.secondary)
+                            .font(.footnote)
+                    }
                     Button("取消定时", role: .destructive) {
                         player.cancelSleepTimer()
                     }
@@ -442,7 +463,12 @@ struct NowPlayingView: View {
         Group {
             switch activePanel {
             case .lyrics:
-                LyricsView(showsOffsetEditor: $showsOffsetEditor)
+                LyricsView(
+                    showsOffsetEditor: $showsOffsetEditor,
+                    onReturnToCover: {
+                        withAnimation(Motion.panel) { activePanel = .none }
+                    }
+                )
             case .queue:
                 PlaybackQueueContent(showsNowPlayingHeader: false)
             case .none:
@@ -751,12 +777,25 @@ struct NowPlayingView: View {
 
     private var actionRow: some View {
         HStack(spacing: Sp.xxl) {
-            NowPlayingActionButton(
-                systemImage: "quote.bubble",
-                accessibilityLabel: "歌词",
-                isActive: activePanel == .lyrics
-            ) {
-                togglePanel(.lyrics)
+            // 在线歌曲：第一位是评论区入口；歌词改从封面点进（见 largeArtwork
+            // 的 onTapGesture）。本地歌曲没有 provider id，评论无从谈起，
+            // 保留原来的歌词按钮。两种按钮占同一个位置，位置感不变。
+            if let song = player.currentSong, song.externalID != nil {
+                NowPlayingActionButton(
+                    systemImage: "bubble.left.and.text.bubble.right",
+                    accessibilityLabel: "评论",
+                    isActive: false
+                ) {
+                    sheet = .comments(song)
+                }
+            } else {
+                NowPlayingActionButton(
+                    systemImage: "quote.bubble",
+                    accessibilityLabel: "歌词",
+                    isActive: activePanel == .lyrics
+                ) {
+                    togglePanel(.lyrics)
+                }
             }
 
             RoutePickerButton()

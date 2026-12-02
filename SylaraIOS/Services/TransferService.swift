@@ -16,6 +16,15 @@ struct PortableTrack: Codable, Hashable {
     var externalID: String?
     var provider: String?
     var artworkURL: String?
+    /// When the song entered the exporting device's collection. Optional so
+    /// files exported before this field existed still decode.
+    ///
+    /// Carried across so that the "最近添加" sort — which reads this timestamp —
+    /// orders an identical library the same way on two devices instead of
+    /// showing each device's own import time. The file's own `modifiedAt` is
+    /// not carried: it describes the source file on disk, and a fresh import
+    /// keeps whatever its new copy says.
+    var addedAt: Date?
 
     init(song: Song) {
         title = song.title
@@ -25,6 +34,7 @@ struct PortableTrack: Codable, Hashable {
         externalID = song.source == .online ? song.externalID : nil
         provider = song.source == .online ? (song.onlineProviderID ?? "netease") : nil
         artworkURL = song.source == .online ? song.onlineArtworkURL : nil
+        addedAt = song.dateAdded
     }
 }
 

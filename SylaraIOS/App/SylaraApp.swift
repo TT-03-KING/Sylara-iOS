@@ -8,6 +8,7 @@ struct SylaraApp: App {
     @State private var lyricsService: LyricsService
     @State private var onlineService: OnlineMusicService
     @State private var player: AudioPlayerService
+    @State private var lanSync: LANSyncService
 
     private let container: ModelContainer
 
@@ -28,12 +29,42 @@ struct SylaraApp: App {
         library.onMediaLibrarySongsDeleted = { [weak player] songs in
             player?.handleDeletedSongs(songs)
         }
+        // Every favorite entry point (row swipe, batch select, player heart,
+        // lock-screen like) funnels through LibraryStore; this hook mirrors the
+        // change into 网易云「我喜欢的音乐」so 本地收藏与在线喜欢 always move
+        // together. Failures log inside the service and never block the tap.
+        // Pull half of favorite sync: merge the cloud 我喜欢的音乐 into the
+        // local favorites list on launch and after every account refresh.
+        library.onFavoriteToggled = { [weak onlineService] song in
+            guard let onlineService, let track = onlineService.track(for: song) else { return }
+            Task { @MainActor in
+                do {
+                    try await onlineService.setLiked(song.isFavorite, track: track)
+                } catch {
+                    AppLog.log("Online like sync failed (\(song.isFavorite)): \(error.localizedDescription)")
+                }
+            }
+        }
+        onlineService.onOnlineLikedFetched = { [weak library] tracks in
+            library?.mergeOnlineLiked(tracks: tracks)
+        }
+        // LAN sync exchanges the same envelope the manual file transfer does.
+        // Only created here so the closure wiring exists whether or not the
+        // user ever opens the screen.
+        let lanSync = LANSyncService()
+        lanSync.importCollections = { [weak library] data in
+            library?.importLibraryCollections(from: data)
+        }
+        lanSync.exportCollections = { [weak library] in
+            try library.exportLibraryCollections()
+        }
 
         _settings = State(initialValue: settings)
         _library = State(initialValue: library)
         _lyricsService = State(initialValue: lyricsService)
         _onlineService = State(initialValue: onlineService)
         _player = State(initialValue: player)
+        _lanSync = State(initialValue: lanSync)
         self.container = container
 
         library.prepare()
@@ -50,6 +81,10 @@ struct SylaraApp: App {
         if settings.onlineSearchEnabled {
             Task { @MainActor in
                 await onlineService.loadHome()
+                // Also pull cloud likes right away: the computer may have
+                // favorited songs since the last launch, and the merge should
+                // not wait for the user to open the online tab.
+                await onlineService.refreshAccountIfLoaded()
             }
         }
 
@@ -79,6 +114,7 @@ struct SylaraApp: App {
                 .environment(lyricsService)
                 .environment(onlineService)
                 .environment(player)
+                .environment(lanSync)
                 .modelContainer(container)
                 .preferredColorScheme(settings.appearance.colorScheme)
                 .tint(settings.tintColor)

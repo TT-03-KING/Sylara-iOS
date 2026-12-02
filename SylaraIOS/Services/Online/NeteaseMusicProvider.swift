@@ -654,6 +654,31 @@ extension NeteaseMusicProvider {
         )
     }
 
+    /// The ids of every track the account has marked as liked ("我喜欢的音乐").
+    ///
+    /// The pull half of favorite sync: the push half (`setLiked`) writes a local
+    /// favorite into the cloud, this reads cloud likes another device made so
+    /// they can be merged into this device's favorites list. Same route the
+    /// desktop client uses; it answers `{"code":200,"ids":[...]}`.
+    func likedTrackIDs(userID: Int64) async throws -> [String] {
+        let data = try await eapiData("song/like/get", body: ["uid": userID])
+        let response = try decode(LikedIDsResponse.self, from: data)
+        return (response.ids ?? []).map(String.init)
+    }
+
+    private struct LikedIDsResponse: Decodable {
+        let ids: [Int]?
+    }
+
+    /// Full metadata for known provider ids. The pull half of favorite sync
+    /// uses it so a song another device liked is recreated here with its real
+    /// title, artist and cover instead of a bare "未知歌曲" row.
+    func trackDetails(externalIDs: [String]) async throws -> [OnlineTrack] {
+        let ids = externalIDs.compactMap { Int($0) }
+        guard !ids.isEmpty else { return [] }
+        return try await songDetails(ids: ids)
+    }
+
     /// Creates an empty playlist on the account and returns its id.
     func createPlaylist(name: String) async throws -> String {
         let data = try await weapiData(
@@ -776,7 +801,7 @@ extension NeteaseMusicProvider {
      * 平台会交叉核对这两份——所以任何"要求出现在校验块里"的字段都得改这里，
      * 而不是加一个普通 HTTP 头。
      */
-    private func eapiData(_ uri: String, body: [String: Any]) async throws -> Data {
+    func eapiData(_ uri: String, body: [String: Any]) async throws -> Data {
         // The signature covers the `/api/...` path; the request itself goes to
         // `/eapi/...` on the host above.
         // The same header block goes into the signed payload and into the Cookie
@@ -836,7 +861,7 @@ extension NeteaseMusicProvider {
         return data
     }
 
-    private func weapiData(
+    func weapiData(
         _ path: String,
         body: [String: Any],
         cacheBust: Bool = false
@@ -895,7 +920,7 @@ extension NeteaseMusicProvider {
         }
     }
 
-    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+    func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         do {
             return try JSONDecoder().decode(type, from: data)
         } catch {
