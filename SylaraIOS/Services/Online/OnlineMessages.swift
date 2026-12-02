@@ -164,7 +164,15 @@ extension NeteaseMusicProvider {
         myUserID: Int64
     ) -> Int64? {
         if let nested,
-           let uid = int64(nested["userId"]) ?? int64(nested["uid"]) ?? int64(nested["id"]),
+           let uid = int64(nested["userId"]) ?? int64(nested["uid"]),
+           uid > 0 {
+            return uid
+        }
+        // A nested object that only carries `id` is a user object too, but only
+        // when it also looks like one — otherwise `id` is a message id.
+        if let nested,
+           nested["nickname"] != nil || nested["avatarUrl"] != nil,
+           let uid = int64(nested["id"]),
            uid > 0 {
             return uid
         }
