@@ -949,10 +949,67 @@ final class LibraryStore {
     /// 网易云「我喜欢的音乐」at the same time.
     @ObservationIgnored var onFavoriteToggled: ((Song) -> Void)?
 
+    /// Songs the user unliked — or deleted while they were favourited — inside
+    /// the last day, keyed by provider id.
+    ///
+    /// The cloud list lags behind a local unlike, and a deleted row is never
+    /// pushed at all, so the favourite pull used to bring the same songs
+    /// straight back ("deleted three duplicates, synced, they returned"). A
+    /// local removal now wins for a day; liking the song again clears the
+    /// entry immediately.
+    @ObservationIgnored private var suppressedOnlineLikes: [String: Date] = {
+        let raw = UserDefaults.standard.dictionary(forKey: LibraryStore.suppressedLikesKey) ?? [:]
+        return raw.compactMapValues { value in
+            (value as? Double).map { Date(timeIntervalSince1970: $0) }
+        }
+    }()
+
+    private static let suppressedLikesKey = "suppressedOnlineLikes"
+    private static let suppressedLikeWindow: TimeInterval = 24 * 60 * 60
+
+    private func suppressOnlineLike(_ song: Song) {
+        guard let externalID = song.externalID, !externalID.isEmpty else { return }
+        suppressedOnlineLikes[externalID] = Date()
+        persistSuppressedOnlineLikes()
+    }
+
+    private func clearSuppressedOnlineLike(_ song: Song) {
+        guard let externalID = song.externalID,
+              suppressedOnlineLikes.removeValue(forKey: externalID) != nil else { return }
+        persistSuppressedOnlineLikes()
+    }
+
+    private func persistSuppressedOnlineLikes() {
+        UserDefaults.standard.set(
+            suppressedOnlineLikes.mapValues { $0.timeIntervalSince1970 },
+            forKey: Self.suppressedLikesKey
+        )
+    }
+
+    /// Drops expired entries. Without this the dictionary grows for the life of
+    /// the install with ids that no longer mean anything.
+    private func pruneSuppressedOnlineLikes() {
+        let cutoff = Date().addingTimeInterval(-Self.suppressedLikeWindow)
+        let kept = suppressedOnlineLikes.filter { $0.value > cutoff }
+        guard kept.count != suppressedOnlineLikes.count else { return }
+        suppressedOnlineLikes = kept
+        persistSuppressedOnlineLikes()
+    }
+
+    private func isSuppressedOnlineLike(_ externalID: String) -> Bool {
+        guard let at = suppressedOnlineLikes[externalID] else { return false }
+        return Date().timeIntervalSince(at) < Self.suppressedLikeWindow
+    }
+
     func toggleFavorite(_ song: Song) {
         song.isFavorite.toggle()
         persist("保存收藏失败")
         notifyFavoriteStateChanged(for: [song])
+        if song.isFavorite {
+            clearSuppressedOnlineLike(song)
+        } else {
+            suppressOnlineLike(song)
+        }
         onFavoriteToggled?(song)
     }
 
@@ -960,6 +1017,11 @@ final class LibraryStore {
         let uniqueSongs = Song.uniqueList(songs)
         for song in uniqueSongs {
             song.isFavorite = favorite
+            if favorite {
+                clearSuppressedOnlineLike(song)
+            } else {
+                suppressOnlineLike(song)
+            }
         }
         persist("保存收藏失败")
         notifyFavoriteStateChanged(for: uniqueSongs)
@@ -981,18 +1043,28 @@ final class LibraryStore {
     func mergeOnlineLiked(tracks: [OnlineTrack]) -> Int {
         guard !tracks.isEmpty else { return 0 }
 
-        let wanted = Set(tracks.map { $0.externalID }.filter { !$0.isEmpty })
+        // Songs the user removed on this device stay removed: the cloud list
+        // can lag behind an unlike for a while, and a deleted row was never
+        // pushed at all, so without this the same songs reappear on the next
+        // pull ("deleted three duplicates, synced, they came back").
+        pruneSuppressedOnlineLikes()
+        // Renamed rather than shadowed: a local `let tracks` would be an
+        // invalid redeclaration of the parameter.
+        let usableTracks = tracks.filter { !isSuppressedOnlineLike($0.externalID) }
+        guard !usableTracks.isEmpty else { return 0 }
+
+        let wanted = Set(usableTracks.map { $0.externalID }.filter { !$0.isEmpty })
         guard !wanted.isEmpty else { return 0 }
 
         var changed = 0
         do {
             let all = try fetchSongs()
-            let metadata = Dictionary(uniqueKeysWithValues: tracks.map { ($0.externalID, $0) })
+            let metadata = Dictionary(uniqueKeysWithValues: usableTracks.map { ($0.externalID, $0) })
             // A liked song may exist here as a local file (no provider id), so
             // matching is not id-only: title+artist is the fallback the
             // transfer import already uses.
             let byLooseKey = Dictionary(
-                tracks.map { (looseMatchKey(title: $0.title, artist: $0.displayArtist), $0) },
+                usableTracks.map { (looseMatchKey(title: $0.title, artist: $0.displayArtist), $0) },
                 uniquingKeysWith: { first, _ in first }
             )
             var present: Set<String> = []
@@ -1003,7 +1075,7 @@ final class LibraryStore {
                     matched = true
                 } else if byLooseKey[looseMatchKey(title: song.title, artist: song.artist)] != nil {
                     matched = true
-                } else if tracks.contains(where: {
+                } else if usableTracks.contains(where: {
                     sameRecording(song.title, song.duration, $0.title, $0.duration)
                 }) {
                     // The same recording under different tags: another device's
@@ -1501,6 +1573,13 @@ final class LibraryStore {
     func deleteSongs(_ songs: [Song]) {
         let playlists = (try? fetchPlaylists()) ?? []
         let ids = Set(songs.map(\.id))
+
+        // A deleted favourite must not be pulled back from the cloud. Deleting
+        // is not an "unlike" as far as the server is concerned, so the id is
+        // remembered here instead of being pushed.
+        for song in songs where song.isFavorite {
+            suppressOnlineLike(song)
+        }
 
         // Files are noted now and removed after the rows are persisted. The other
         // order is how a failed save left the app with songs whose audio was

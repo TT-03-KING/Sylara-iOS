@@ -32,11 +32,10 @@ struct PlaybackQueueContent: View {
     @State private var dragOrigin: Int?
     @State private var dragTarget: Int?
     @State private var dragTranslation: CGFloat = 0
-    /// Mirrors whether the drag gesture is live. It is owned by the gesture, so
-    /// SwiftUI clears it whenever the gesture ends **or is cancelled** — the
-    /// state above is reset from this, which is what keeps a cancelled drag
-    /// from leaving the list scroll-disabled for the rest of the session.
-    @GestureState private var dragInProgress = false
+    /// Owned by the drag gesture, so SwiftUI clears it whenever the gesture
+    /// ends **or is cancelled**. A cancelled drag used to leave `draggingID`
+    /// set, which kept the list scroll-disabled for the rest of the session.
+    @GestureState private var touchingContent = false
 
     /// Rows are one fixed height, which is what makes the drag arithmetic and
     /// the gap-opening exact — no measuring, no per-row offsets to reconcile.
@@ -50,17 +49,17 @@ struct PlaybackQueueContent: View {
 
     var body: some View {
         // A plain scroll view with fixed-height rows instead of a `List` in
-        // edit mode.
+        // edit mode: the system list brought an 11 pt inset above and below
+        // every row, a reorder handle on the trailing edge, and an opaque white
+        // platter behind the row while it was dragged — none of which can be
+        // turned off through the `List` API.
         //
-        // The system list brought three things this panel does not want: an
-        // 11 pt inset above and below every row (the "接下来" list read as
-        // double-spaced), a reorder handle on the trailing edge, and an opaque
-        // white platter behind the row while it was being dragged. None of the
-        // three can be turned off through the `List` API, so the drag is done
-        // here: neighbours slide by one row height while the finger is down,
-        // and the move is committed once on release. Committing at the end is
-        // deliberate — mutating the queue mid-drag rebuilds every row's
-        // identity and the animation stutters.
+        // Scrolling and reordering are deliberately two different gestures on
+        // two different views. Rows carry only a *long press* (a press
+        // recogniser does not block the scroll view's pan, so the list scrolls
+        // exactly like it did before). The movement is tracked by one drag
+        // gesture on the content, which does nothing unless a row has been
+        // lifted by that long press.
         ScrollView {
             VStack(spacing: 0) {
                 if showsNowPlayingHeader {
@@ -74,18 +73,53 @@ struct PlaybackQueueContent: View {
             .padding(.horizontal, Sp.playerGutter - Sp.xs)
             .padding(.bottom, Sp.xxl)
             .coordinateSpace(name: Self.dragSpace)
+            .simultaneousGesture(reorderGesture)
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
-        // The page must not scroll under the finger that is reordering a row.
-        // Turning this on is only safe because the gesture state above clears
-        // the flag on cancellation as well as on release.
+        // Only locked once a row is actually held, and `touchingContent` below
+        // is what guarantees it is unlocked again even if the drag is cancelled.
         .scrollDisabled(draggingID != nil)
-        .onChange(of: dragInProgress) { _, active in
-            guard !active, draggingID != nil else { return }
-            resetDrag()
+        .onChange(of: touchingContent) { _, touching in
+            guard !touching, draggingID != nil else { return }
+            // `endDrag` rather than a bare reset: if the gesture was cancelled
+            // before `onEnded` ran, the move the user made still gets committed
+            // instead of being thrown away.
+            endDrag()
         }
         .onDisappear { resetDrag() }
+    }
+
+    /// Tracks the finger for the row that a long press lifted.
+    ///
+    /// Attached to the scroll content, not to a row, so it cannot compete with
+    /// the scroll view for a normal swipe. `minimumDistance: 0` means it is
+    /// already following the touch by the time the long press fires.
+    private var reorderGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.dragSpace))
+            .updating($touchingContent) { _, state, _ in
+                state = true
+            }
+            .onChanged { value in
+                guard draggingID != nil, let origin = dragOrigin else { return }
+                let count = upcoming.count
+                guard count > 0 else { return }
+                dragTranslation = value.translation.height
+                let steps = Int((value.translation.height / Self.rowHeight).rounded())
+                let target = min(max(origin + steps, 0), count - 1)
+                guard target != dragTarget else { return }
+                // Only the neighbours' shift is animated. The dragged row
+                // follows the finger frame by frame, and the commit on release
+                // runs outside any animation so the list cannot slide on for a
+                // beat after the drop.
+                withAnimation(.easeOut(duration: 0.16)) {
+                    dragTarget = target
+                }
+            }
+            .onEnded { _ in
+                guard draggingID != nil else { return }
+                endDrag()
+            }
     }
 
     @ViewBuilder
@@ -131,7 +165,7 @@ struct PlaybackQueueContent: View {
                 let entries = upcoming
                 VStack(spacing: 0) {
                     ForEach(Array(entries.indices), id: \.self) { index in
-                        row(entries[index], index: index, count: entries.count)
+                        row(entries[index], index: index)
                     }
                 }
             }
@@ -140,7 +174,7 @@ struct PlaybackQueueContent: View {
 
     /// A row in "接下来". It renders only songs still to come — the current
     /// song has its own header above.
-    private func row(_ entry: QueueEntry, index: Int, count: Int) -> some View {
+    private func row(_ entry: QueueEntry, index: Int) -> some View {
         let isDragging = draggingID == entry.id
         return HStack(spacing: LayoutMetrics.songRowSpacing) {
             ArtworkView(song: entry.song, cornerRadius: 9)
@@ -171,55 +205,18 @@ struct PlaybackQueueContent: View {
         .offset(y: verticalOffset(index: index, id: entry.id))
         .zIndex(isDragging ? 1 : 0)
         .contentShape(Rectangle())
-        .gesture(dragGesture(entry: entry, index: index, count: count))
-    }
-
-    private func dragGesture(entry: QueueEntry, index: Int, count: Int) -> some Gesture {
-        // A hold is required before anything moves: a plain swipe has to scroll
-        // the list, not reorder it. The row only lifts when the press has been
-        // held, and the lift is what fires the haptic.
-        LongPressGesture(minimumDuration: 0.32, maximumDistance: 10)
-            .sequenced(before: DragGesture(
-                minimumDistance: 0,
-                coordinateSpace: .named(Self.dragSpace)
-            ))
-            .updating($dragInProgress) { value, state, _ in
-                switch value {
-                case .first(true), .second(true, _):
-                    state = true
-                default:
-                    break
-                }
-            }
-            .onChanged { value in
-                switch value {
-                case .first(true):
-                    beginDrag(entry: entry, index: index)
-                case .second(true, let drag):
-                    beginDrag(entry: entry, index: index)
-                    guard let drag else { return }
-                    dragTranslation = drag.translation.height
-                    let steps = Int((drag.translation.height / Self.rowHeight).rounded())
-                    let target = min(max(index + steps, 0), max(count - 1, 0))
-                    guard target != dragTarget else { return }
-                    // Only the neighbours' shift is animated. The dragged row
-                    // follows the finger frame by frame, and the commit on
-                    // release runs outside any animation so the list cannot
-                    // slide on for a beat after the drop.
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        dragTarget = target
-                    }
-                default:
-                    break
-                }
-            }
-            .onEnded { _ in
-                endDrag()
-            }
+        // A hold lifts the row; movement is handled by `reorderGesture` on the
+        // content. Keeping the press and the drag apart is what lets a normal
+        // swipe scroll the list.
+        .onLongPressGesture(minimumDuration: 0.32) {
+            beginDrag(entry: entry, index: index)
+        }
     }
 
     private func beginDrag(entry: QueueEntry, index: Int) {
-        guard draggingID != entry.id else { return }
+        // One row at a time: a second finger must not take the drag over. A
+        // cancelled drag is cleared by `touchingContent`, so this cannot wedge.
+        guard draggingID == nil else { return }
         draggingID = entry.id
         dragOrigin = index
         dragTarget = index
