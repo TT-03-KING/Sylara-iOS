@@ -93,7 +93,10 @@ struct LANSyncView: View {
     private func peerRow(_ peer: LANSyncService.Peer) -> some View {
         HStack(spacing: Sp.s) {
             Image(systemName: peer.isTrusted ? "checkmark.shield.fill" : "iphone")
-                .foregroundStyle(peer.isTrusted ? .green : .secondary)
+                // Both branches must be the same concrete style type: `.green`
+                // is a Color while `.secondary` is a hierarchical style, and a
+                // ternary mixing them does not compile.
+                .foregroundStyle(peer.isTrusted ? Color.green : Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(peer.name)
                     .font(.body)

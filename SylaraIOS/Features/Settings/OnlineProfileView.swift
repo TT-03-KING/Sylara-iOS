@@ -8,14 +8,22 @@ import SwiftUI
 struct OnlineProfileView: View {
     let userID: Int64
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(OnlineMusicService.self) private var online
-    @Environment(AppSettings.self) private var settings
 
     @State private var profile: OnlineUserProfile?
     @State private var errorMessage: String?
-    @State private var showFollows = false
-    @State private var showFollowers = false
+    /// Which follow list is open, if any. One enum instead of two booleans so
+    /// the two sheets cannot both be asked for at once.
+    @State private var followList: FollowList?
+
+    private enum FollowList: String, Identifiable {
+        case follows
+        case followers
+
+        var id: String { rawValue }
+        var title: String { self == .follows ? "关注" : "粉丝" }
+        var isFollows: Bool { self == .follows }
+    }
 
     var body: some View {
         List {
@@ -27,6 +35,16 @@ struct OnlineProfileView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+        .sheet(item: $followList) { list in
+            NavigationStack {
+                OnlineFollowListView(userID: userID, isFollows: list.isFollows)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { followList = nil }
+                        }
+                    }
+            }
+        }
     }
 
     private var headerSection: some View {
@@ -65,9 +83,9 @@ struct OnlineProfileView: View {
                 HStack {
                     stat("等级", "\(profile.level ?? 0)")
                     stat("听歌", "\(profile.listenSongs ?? 0)")
-                    Button { showFollows = true } label: { stat("关注", "\(profile.followsCount ?? 0)") }
+                    Button { followList = .follows } label: { stat("关注", "\(profile.followsCount ?? 0)") }
                         .buttonStyle(.plain)
-                    Button { showFollowers = true } label: { stat("粉丝", "\(profile.followersCount ?? 0)") }
+                    Button { followList = .followers } label: { stat("粉丝", "\(profile.followersCount ?? 0)") }
                         .buttonStyle(.plain)
                 }
             }
