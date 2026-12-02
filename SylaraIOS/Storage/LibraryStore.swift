@@ -1076,11 +1076,13 @@ final class LibraryStore {
                 } else if byLooseKey[looseMatchKey(title: song.title, artist: song.artist)] != nil {
                     matched = true
                 } else if usableTracks.contains(where: {
-                    sameRecording(song.title, song.duration, $0.title, $0.duration)
+                    sameSong(song.title, song.artist, $0.title, $0.displayArtist)
                 }) {
-                    // The same recording under different tags: another device's
-                    // copy may spell the artist or the album differently, which
-                    // used to make this look like a song that is missing.
+                    // The same song under different tags: another device's copy
+                    // may spell the artist or the album differently, and a hit
+                    // can be liked under several ids (album cut, single,
+                    // compilation). Title + a compatible artist is what makes
+                    // those one favourite instead of four.
                     matched = true
                 }
                 guard matched else { continue }
@@ -1093,17 +1095,17 @@ final class LibraryStore {
             // them with real metadata, which is what makes the merge meaningful
             // across devices rather than a no-op on a fresh install.
             //
-            // One recording can appear in the cloud list under several ids (the
-            // single, the album cut, a remaster). Those used to become one row
-            // each — same song, different cover, several times. A row is only
-            // created when neither a title+artist nor a title+length match
-            // exists, so two ids of one recording collapse into one row.
+            // One song can appear in the cloud list under several ids (the
+            // album cut, the single, a compilation, a live version). Those used
+            // to become one row each — "four BAD BOYs after every sync". A row
+            // is only created when no row for that title (and a compatible
+            // artist) exists yet, so every id of one song folds into the first.
             var representedKeys = Set(all.map { looseMatchKey(title: $0.title, artist: $0.artist) })
             var created: [Song] = []
             for externalID in wanted.subtracting(present) {
                 guard importedOnlineSongs[externalID] == nil, let track = metadata[externalID] else { continue }
                 if let existing = (created + all).first(where: {
-                    sameRecording($0.title, $0.duration, track.title, track.duration)
+                    sameSong($0.title, $0.artist, track.title, track.displayArtist)
                 }) {
                     if !existing.isFavorite {
                         existing.isFavorite = true
@@ -2017,7 +2019,7 @@ final class LibraryStore {
             // import), and requiring both to be equal used to add the same
             // song a second time. Title plus length is what survives that.
             if let song = known.first(where: {
-                sameRecording($0.title, $0.duration, track.title, track.duration)
+                sameSong($0.title, $0.artist, track.title, track.artist)
             }) {
                 matched.append(song)
                 exact[song.matchKey] = song
@@ -2089,25 +2091,21 @@ final class LibraryStore {
         return "\(normalizedTitle)|\(normalizedArtist)"
     }
 
-    /// Whether two rows are the same recording under different tags.
+    /// One row per song, regardless of which release it came from.
     ///
-    /// Title (case and whitespace insensitive) plus a length within two
-    /// seconds. Artist and album are deliberately ignored: they are exactly
-    /// what differs between a device's own rip and an imported or cloud copy,
-    /// and requiring them is what used to add the same song twice.
-    private func sameRecording(
-        _ titleA: String,
-        _ durationA: Double,
-        _ titleB: String,
-        _ durationB: Double
-    ) -> Bool {
+    /// Title must match; the artist must merely be compatible (one string
+    /// contains the other, or one side has no artist). Length and album are
+    /// ignored on purpose: a song liked on several releases arrives as several
+    /// ids with different lengths and albums, and all of them belong to the
+    /// single row the user expects to see.
+    private func sameSong(_ titleA: String, _ artistA: String, _ titleB: String, _ artistB: String) -> Bool {
         let a = normalizedForMatch(titleA)
         let b = normalizedForMatch(titleB)
         guard !a.isEmpty, a == b else { return false }
-        // A missing length cannot prove anything; fall back to the artist-keyed
-        // match above rather than merging unrelated songs.
-        guard durationA > 0, durationB > 0 else { return false }
-        return abs(durationA - durationB) <= 2
+        let firstName = normalizedForMatch(artistA)
+        let secondName = normalizedForMatch(artistB)
+        if firstName.isEmpty || secondName.isEmpty { return true }
+        return firstName.contains(secondName) || secondName.contains(firstName)
     }
 
     private func normalizedForMatch(_ text: String) -> String {

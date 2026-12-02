@@ -162,18 +162,29 @@ struct PlaybackQueueContent: View {
         // whole screen.
         .background {
             RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
-                .fill(isDragging ? Color.primary.opacity(0.12) : Color.clear)
+                .fill(isDragging ? Color.primary.opacity(0.14) : Color.clear)
         }
+        // The lift: a hair larger than the slot and floating above the list.
+        // Animated by the transaction that `beginDrag` opens; the commit on
+        // release resets it without animation, so nothing slides afterwards.
+        .scaleEffect(isDragging ? 1.02 : 1)
+        .shadow(
+            color: isDragging ? Color.black.opacity(0.28) : Color.clear,
+            radius: isDragging ? 14 : 0,
+            y: isDragging ? 6 : 0
+        )
         .offset(y: verticalOffset(index: index, id: entry.id))
         .zIndex(isDragging ? 1 : 0)
     }
 
     private func beginDrag(at index: Int, entries: [QueueEntry]) {
         guard entries.indices.contains(index), draggingID == nil else { return }
-        draggingID = entries[index].id
-        dragOrigin = index
-        dragTarget = index
-        dragTranslation = 0
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+            draggingID = entries[index].id
+            dragOrigin = index
+            dragTarget = index
+            dragTranslation = 0
+        }
         // The one piece of feedback that says "this row is now held, you can
         // move it" — without it the lift is easy to miss on a dark panel.
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -188,9 +199,9 @@ struct PlaybackQueueContent: View {
         let target = min(max(origin + steps, 0), count - 1)
         guard target != dragTarget else { return }
         // Only the neighbours' shift is animated. The dragged row follows the
-        // finger frame by frame, and the commit on release runs outside any
-        // animation so the list cannot slide on for a beat after the drop.
-        withAnimation(.easeOut(duration: 0.16)) {
+        // finger frame by frame (its offset is set outside this transaction),
+        // and the commit on release runs with no animation at all.
+        withAnimation(.interactiveSpring(response: 0.26, dampingFraction: 0.9, blendDuration: 0.15)) {
             dragTarget = target
         }
     }
