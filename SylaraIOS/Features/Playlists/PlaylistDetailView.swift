@@ -52,7 +52,22 @@ struct PlaylistDetailView: View {
     /// list, so the two are kept as separate properties rather than one being
     /// derived from the other.
     private var orderedSongs: [Song] {
-        SongSorting.sortPlaylist(playlist.orderedSongs, by: settings.playlistSort)
+        // 「最近添加」在这里的含义是最近**加入这个歌单**：`PlaylistItem.addedAt`
+        // 记录的就是那一刻。走通用的 `sortPlaylist` 会按歌曲进入资料库的时间排，
+        // 刚加进歌单的老歌沉底，读起来就像排序失效了。同批加入的条目 addedAt
+        // 相同，用 position 倒数决胜（越靠后加入得越晚）。
+        if settings.playlistSort == .recent {
+            return playlist.items
+                .filter { $0.song != nil }
+                .sorted { lhs, rhs in
+                    if lhs.addedAt != rhs.addedAt {
+                        return lhs.addedAt > rhs.addedAt
+                    }
+                    return lhs.position > rhs.position
+                }
+                .compactMap(\.song)
+        }
+        return SongSorting.sortPlaylist(playlist.orderedSongs, by: settings.playlistSort)
     }
 
     private var songs: [Song] {

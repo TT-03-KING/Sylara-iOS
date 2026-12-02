@@ -27,6 +27,20 @@ enum SongSorting {
         }
     }
 
+    /// Sorts the favourites list. Identical to `sort(_:by:)` except for
+    /// `.recent`, which means "recently **favourited**" here: a song favourited
+    /// a year after it entered the library should lead this list, not stay
+    /// buried at its library position. Every other criterion is about the song
+    /// itself, so they are unchanged.
+    static func sortFavorites(_ songs: [Song], by sort: LibrarySort) -> [Song] {
+        switch sort {
+        case .recent:
+            return songs.sorted(by: recentlyFavorited)
+        default:
+            return sort(songs, by: sort)
+        }
+    }
+
     /// Sorts a playlist's songs.
     ///
     /// Deliberately *not* an overload of `sort(_:by:)`: with two overloads taking
@@ -53,6 +67,22 @@ enum SongSorting {
     static func recentlyAdded(_ lhs: Song, _ rhs: Song) -> Bool {
         let lhsDate = addedDate(of: lhs)
         let rhsDate = addedDate(of: rhs)
+        if lhsDate != rhsDate {
+            return lhsDate > rhsDate
+        }
+        return tieBreak(lhs, rhs)
+    }
+
+    /// The moment the song was last favourited. Legacy rows carry no stamp and
+    /// fall back to the library-add time, so the initial order equals the old
+    /// behaviour until the user favourites something again.
+    static func favoritedDate(of song: Song) -> Date {
+        song.favoritedAt ?? song.dateAdded
+    }
+
+    static func recentlyFavorited(_ lhs: Song, _ rhs: Song) -> Bool {
+        let lhsDate = favoritedDate(of: lhs)
+        let rhsDate = favoritedDate(of: rhs)
         if lhsDate != rhsDate {
             return lhsDate > rhsDate
         }

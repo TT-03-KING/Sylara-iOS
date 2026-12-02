@@ -68,8 +68,9 @@ struct FavoritesView: View {
             }
         }
         // `.followLibrary` uses the library's own choice, which is what this tab
-        // used to do unconditionally.
-        let sorted = SongSorting.sort(source, by: resolvedSort)
+        // used to do unconditionally. `.recent` here means 最近**收藏**——
+        // 资料库的「最近添加」是按进库时间排的，照搬会让刚收藏的老歌沉底。
+        let sorted = SongSorting.sortFavorites(source, by: resolvedSort)
         if sorted.map(\.id) != displayedSongs.map(\.id) {
             displayedSongs = sorted
         }
@@ -400,7 +401,7 @@ struct FavoritesView: View {
 
     /// `favorites` in this tab's chosen order.
     private var sortedFavorites: [Song] {
-        SongSorting.sort(favorites, by: resolvedSort)
+        SongSorting.sortFavorites(favorites, by: resolvedSort)
     }
 
     private func exportFavorites() {

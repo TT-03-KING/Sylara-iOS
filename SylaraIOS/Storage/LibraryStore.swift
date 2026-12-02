@@ -240,7 +240,7 @@ final class LibraryStore {
     private static let textMigrationKey = "sylara.ios.textMigrationVersion"
     private static let textMigrationVersion = 1
     private static let sortMigrationKey = "sylara.ios.sortMigrationVersion"
-    private static let sortMigrationVersion = 1
+    private static let sortMigrationVersion = 2
 
     /// One-off repair of the timestamps behind the "recently added" sort.
     ///
@@ -253,6 +253,12 @@ final class LibraryStore {
     /// order becomes total.
     private func migrateSortTimestamps(in songs: [Song]) {
         var repairedFiles = 0
+        // 给升级前就已收藏的歌补上收藏时间：没有这一步，喜爱页的「最近收藏」
+        // 会全部回落到进库时间，整份列表看起来没变。回落值与旧排序完全一致，
+        // 所以升级当刻的顺序不变，之后收藏的歌才按真实时间浮上来。
+        for song in songs where song.isFavorite && song.favoritedAt == nil {
+            song.favoritedAt = SongSorting.addedDate(of: song)
+        }
         for song in songs {
             guard song.source == .imported,
                   let url = song.localURL,
@@ -696,6 +702,7 @@ final class LibraryStore {
                     }
                     sequence += 1
                     song.isFavorite = markFavorite
+                    song.favoritedAt = markFavorite ? song.dateAdded : nil
                     context.insert(song)
                     importedCount += 1
                 }
@@ -1044,6 +1051,7 @@ final class LibraryStore {
         var changed = 0
         for song in songs where song.externalID == externalID && song.isFavorite != liked {
             song.isFavorite = liked
+            song.favoritedAt = liked ? Date() : nil
             if liked {
                 clearSuppressedOnlineLike(song)
             } else {
@@ -1058,6 +1066,7 @@ final class LibraryStore {
 
     func toggleFavorite(_ song: Song) {
         song.isFavorite.toggle()
+        song.favoritedAt = song.isFavorite ? Date() : nil
         persist("保存收藏失败")
         notifyFavoriteStateChanged(for: [song])
         if song.isFavorite {
@@ -1070,8 +1079,10 @@ final class LibraryStore {
 
     func setFavorite(_ songs: [Song], favorite: Bool) {
         let uniqueSongs = Song.uniqueList(songs)
+        let now = Date()
         for song in uniqueSongs {
             song.isFavorite = favorite
+            song.favoritedAt = favorite ? now : nil
             if favorite {
                 clearSuppressedOnlineLike(song)
             } else {
@@ -1175,6 +1186,7 @@ final class LibraryStore {
                     claimed.insert(row.song.id)
                     if !row.song.isFavorite {
                         row.song.isFavorite = true
+                        row.song.favoritedAt = Date()
                         changed += 1
                     }
                     continue
@@ -1189,6 +1201,7 @@ final class LibraryStore {
                     claimed.insert(best.song.id)
                     if !best.song.isFavorite {
                         best.song.isFavorite = true
+                        best.song.favoritedAt = Date()
                         changed += 1
                     }
                     continue
@@ -1209,6 +1222,7 @@ final class LibraryStore {
                 if let existing = variant {
                     if !existing.isFavorite {
                         existing.isFavorite = true
+                        existing.favoritedAt = Date()
                         changed += 1
                     }
                     continue
@@ -1231,6 +1245,7 @@ final class LibraryStore {
                 context.insert(song)
                 importedOnlineSongs[representative.externalID] = song
                 song.isFavorite = true
+                song.favoritedAt = Date()
                 createdSongs.append(song)
                 changed += 1
             }

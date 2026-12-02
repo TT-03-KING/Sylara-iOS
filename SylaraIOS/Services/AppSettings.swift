@@ -562,7 +562,7 @@ enum FavoritesSort: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .followLibrary: return "跟随资料库"
-        case .recent: return "最近添加"
+        case .recent: return "最近收藏"
         case .title: return "歌曲名称"
         case .artist: return "歌手"
         case .album: return "专辑"

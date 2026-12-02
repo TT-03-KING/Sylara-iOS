@@ -53,6 +53,9 @@ final class Song {
     /// tag check runs once per song.
     var metadataCheckedAt: Date?
     var isFavorite: Bool
+    /// 最近一次被收藏的时间。喜爱页的「最近收藏」排序读它；没有值（旧数据、
+    /// 或从未收藏过）时回落到 `dateAdded`。取消收藏即清空。
+    var favoritedAt: Date?
     var playCount: Int
     var lastPlayedAt: Date?
     var lastPosition: Double
@@ -93,6 +96,7 @@ final class Song {
         self.modifiedAt = modifiedAt
         self.metadataCheckedAt = nil
         self.isFavorite = false
+        self.favoritedAt = nil
         self.playCount = 0
         self.lastPlayedAt = nil
         self.lastPosition = 0
