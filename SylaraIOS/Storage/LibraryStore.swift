@@ -1198,13 +1198,14 @@ final class LibraryStore {
                 // （同歌不同歌手拼写的变体）带进来了——无论那组是点亮了旧行
                 // 还是新建了行，这里都直接沿用，不再造出第二行同名不同专辑的
                 // 记录。
-                let variant = (rowsByTitle[groupTitleKey] ?? []).first {
+                let variantRow = (rowsByTitle[groupTitleKey] ?? []).first {
                     artistKeysCompatible($0.artistKey, groupArtistKey)
-                }?.song
+                }
+                let variant = variantRow?.song
                     ?? createdSongs.first {
                         normalizedForMatch($0.title) == groupTitleKey
                             && artistKeysCompatible(normalizedForMatch($0.artist), groupArtistKey)
-                    }?.song
+                    }
                 if let existing = variant {
                     if !existing.isFavorite {
                         existing.isFavorite = true
