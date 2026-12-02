@@ -27,6 +27,14 @@ struct SongCommentsView: View {
 
     private var textColor: Color { settings.playerTextColor }
 
+    /// A plain `guard let` rather than `total.map { ... } ?? "评论"`: in a
+    /// SwiftUI file the optional's `map` also matches the `Optional: Gesture`
+    /// overload, which fails to compile with a baffling error.
+    private var navTitle: String {
+        guard let total else { return "评论" }
+        return "评论 \(total)"
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -35,7 +43,7 @@ struct SongCommentsView: View {
                 composer
             }
             .background(.ultraThinMaterial)
-            .navigationTitle(total.map { "评论 \($0)" } ?? "评论")
+            .navigationTitle(navTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

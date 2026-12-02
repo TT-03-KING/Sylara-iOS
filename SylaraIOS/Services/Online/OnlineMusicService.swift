@@ -116,7 +116,8 @@ final class OnlineMusicService {
     }
 
     /// Reads and writes: playlists, daily picks, likes, recent plays.
-    private var contentAPI: NeteaseMusicProvider? {
+    /// Internal so the other Online/* extension files can route through it.
+    var contentAPI: NeteaseMusicProvider? {
         makeProvider(cookie: session.contentCookie)
     }
 

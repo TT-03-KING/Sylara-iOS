@@ -83,7 +83,12 @@ extension NeteaseMusicProvider {
             "offset": offset
         ])
         let response = try decode(FollowListResponse.self, from: data)
-        return response.follow.map {
+        // `(response.follow ?? [])` rather than `response.follow.map`: the
+        // optional's `map` also resolves against SwiftUI's `Optional: Gesture`
+        // overload in some compilation batches, and the wrong pick fails to
+        // compile. Coalescing first pins the stdlib meaning.
+        let items = response.follow ?? []
+        return items.map {
             OnlineUserSummary(
                 userID: $0.userId ?? 0,
                 nickname: $0.nickname ?? "",
