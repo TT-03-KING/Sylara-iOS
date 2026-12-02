@@ -333,6 +333,9 @@ enum OnlinePlayback {
             library.applyOnlineLike(liked, externalID: track.externalID)
             library.notify(liked ? "已收藏到「我喜欢的音乐」" : "已取消收藏")
         } catch {
+            // 本地行的状态不动（错误框本身就是"没成功"的说明），但这次写要进
+            // 补投队列，网络恢复后由下一次拉取带上去。
+            service.queuePendingLike(externalID: track.externalID, liked: liked)
             library.errorPresentation = AppErrorPresentation(
                 title: liked ? "收藏失败" : "取消收藏失败",
                 message: error.localizedDescription

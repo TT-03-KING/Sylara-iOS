@@ -97,6 +97,7 @@ enum OnlineBatchAdd {
                 done += 1
             } catch {
                 AppLog.log("Batch like failed for \(track.externalID): \(error.localizedDescription)")
+                online.queuePendingLike(externalID: track.externalID, liked: true)
             }
             await Task.yield()
         }

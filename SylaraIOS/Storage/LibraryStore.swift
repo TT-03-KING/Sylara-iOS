@@ -1091,14 +1091,21 @@ final class LibraryStore {
     /// favourites did not. The rule the user asked for and the old code broke —
     /// **one cloud song becomes one favourite row**:
     ///
-    /// 1. The cloud list is folded first, so the same song liked under several
-    ///    ids (album cut, single, compilation) is one entry here.
-    /// 2. Each of those entries is matched to **at most one** local row — the
-    ///    exact provider id when a row carries it, otherwise the same title
-    ///    with the closest length. Four local rips of one song used to all be
-    ///    swept into 我喜欢 because each of them matched the same cloud entry
-    ///    by name.
-    /// 3. Entries with no row here are created fresh with full metadata.
+    /// 1. The cloud list is folded into *groups* by title + artist first. The
+    ///    same recording liked under several ids (album cut, single, live,
+    ///    compilation) is one group, no matter how far apart the durations are —
+    ///    an album master and a remaster can differ by half a minute, and the
+    ///    15-second fold this replaces let the second version through, which
+    ///    then either claimed a second local row or created a duplicate one.
+    ///    That is exactly the "电脑收藏一首、手机冒出好几首同名不同专辑" bug.
+    /// 2. Each group claims **at most one** local row, in strict priority:
+    ///    provider id → same title/artist/album with the closest length → same
+    ///    title/artist with the closest length. A row claimed by one group can
+    ///    never be claimed again, so four local rips of one song no longer all
+    ///    get swept into 我喜欢.
+    /// 3. A group with no row here creates **one** row — but only after checking
+    ///    that another group (an artist-spelling variant of the same song) has
+    ///    not already brought the song in this pass, claimed or created.
     ///
     /// Nothing is ever *un*-liked by this path: a cloud list that omits a local
     /// favourite (e.g. the user liked it while offline) stays. Returns how many
@@ -1116,61 +1123,114 @@ final class LibraryStore {
         // invalid redeclaration of the parameter.
         let usableTracks = tracks.filter { !isSuppressedOnlineLike($0.externalID) }
 
-        // Fold the cloud list to one entry per song before anything else. The
-        // length matters: two different tracks of one artist share a title all
-        // the time ("Intro", "Outro"), and those are two songs the user liked
-        // on purpose — only releases of the *same* recording (length within
-        // fifteen seconds) collapse.
-        var uniqueTracks: [OnlineTrack] = []
+        // —— 第一步：把云端列表折叠成组。键是规范化的「标题|歌手」，O(n)。——
+        var groups: [LikedGroup] = []
+        var groupIndex: [String: Int] = [:]
         for track in usableTracks {
             guard !track.externalID.isEmpty else { continue }
-            let duplicate = uniqueTracks.contains {
-                sameSong($0.title, $0.displayArtist, track.title, track.displayArtist)
-                    && abs($0.duration - track.duration) <= 15
+            let key = likedGroupKey(title: track.title, artist: track.displayArtist)
+            if let index = groupIndex[key] {
+                groups[index].tracks.append(track)
+            } else {
+                groupIndex[key] = groups.count
+                groups.append(LikedGroup(tracks: [track]))
             }
-            if duplicate { continue }
-            uniqueTracks.append(track)
         }
 
         var changed = 0
         do {
             let all = try fetchSongs()
-            var remaining = uniqueTracks
-
+            // 规范化的键一次性算好：几千条云端 × 几千行本地，逐对调用
+            // `sameSong`（每次四次字符串折叠）会把主线程卡住好几秒。
+            var idToRow: [String: LocalLikeRow] = [:]
+            var rowsByTitle: [String: [LocalLikeRow]] = [:]
             for song in all {
-                guard !remaining.isEmpty else { break }
-                guard let index = bestLikedMatchIndex(for: song, in: remaining) else { continue }
-                let track = remaining.remove(at: index)
-                if !song.isFavorite {
-                    song.isFavorite = true
-                    changed += 1
+                let row = LocalLikeRow(
+                    song: song,
+                    titleKey: normalizedForMatch(song.title),
+                    artistKey: normalizedForMatch(song.artist),
+                    albumKey: normalizedForMatch(song.album)
+                )
+                if let externalID = song.externalID, !externalID.isEmpty {
+                    idToRow[externalID] = row
                 }
+                rowsByTitle[row.titleKey, default: []].append(row)
             }
 
-            // Whatever is left has no row on this device: recreate it with real
-            // metadata, which is what makes the sync meaningful across devices
-            // rather than a no-op on a fresh install.
-            var created: [Song] = []
-            for track in remaining {
-                guard importedOnlineSongs[track.externalID] == nil else { continue }
-                guard !created.contains(where: {
-                    sameSong($0.title, $0.artist, track.title, track.displayArtist)
-                }) else { continue }
+            // 已被认领的本地行：一行只能代表一组。同一首歌的几个版本各自成组
+            // 时（歌手拼写有差异），第二组也不许再把别的行拉进喜爱。
+            var claimed = Set<UUID>()
+            // 本次合并新建的行：后续组在决定"建不建"之前也要看见它们。
+            var createdSongs: [Song] = []
+
+            for group in groups {
+                let groupTitleKey = normalizedForMatch(group.title)
+                let groupArtistKey = normalizedForMatch(group.artist)
+
+                // 优先级 1：provider id 完全一致，最硬的证据。
+                let idMatch = group.tracks.lazy
+                    .compactMap { idToRow[$0.externalID] }
+                    .first { !claimed.contains($0.song.id) }
+                if let row = idMatch {
+                    claimed.insert(row.song.id)
+                    if !row.song.isFavorite {
+                        row.song.isFavorite = true
+                        changed += 1
+                    }
+                    continue
+                }
+
+                // 优先级 2 / 3：歌名 + 歌手一致（歌手必须成立，不再仅凭歌名），
+                // 专辑对上的优先，其次取时长最接近的。
+                let candidates = (rowsByTitle[groupTitleKey] ?? [])
+                    .filter { !claimed.contains($0.song.id) }
+                    .filter { artistKeysCompatible($0.artistKey, groupArtistKey) }
+                if let best = bestLikedRow(in: candidates, albumKey: normalizedForMatch(group.album), group: group) {
+                    claimed.insert(best.song.id)
+                    if !best.song.isFavorite {
+                        best.song.isFavorite = true
+                        changed += 1
+                    }
+                    continue
+                }
+
+                // 云端有、本机没有。但先别急着建：同一首歌可能已经由另一组
+                // （同歌不同歌手拼写的变体）带进来了——无论那组是点亮了旧行
+                // 还是新建了行，这里都直接沿用，不再造出第二行同名不同专辑的
+                // 记录。
+                let variant = (rowsByTitle[groupTitleKey] ?? []).first {
+                    artistKeysCompatible($0.artistKey, groupArtistKey)
+                }?.song
+                    ?? createdSongs.first {
+                        normalizedForMatch($0.title) == groupTitleKey
+                            && artistKeysCompatible(normalizedForMatch($0.artist), groupArtistKey)
+                    }?.song
+                if let existing = variant {
+                    if !existing.isFavorite {
+                        existing.isFavorite = true
+                        changed += 1
+                    }
+                    continue
+                }
+
+                // 彻底没有：按组的首个条目（最近收藏的那条）建一行。
+                let representative = group.tracks[0]
+                guard importedOnlineSongs[representative.externalID] == nil else { continue }
                 let song = Song(
-                    title: track.title.isEmpty ? "未知歌曲" : track.title,
-                    artist: track.displayArtist,
-                    album: track.displayAlbum,
-                    duration: track.duration,
+                    title: representative.title.isEmpty ? "未知歌曲" : representative.title,
+                    artist: representative.displayArtist,
+                    album: representative.displayAlbum,
+                    duration: representative.duration,
                     source: .online,
-                    externalID: track.externalID,
-                    onlineProviderID: track.providerID,
-                    onlineArtworkURL: track.artworkURL?.absoluteString,
+                    externalID: representative.externalID,
+                    onlineProviderID: representative.providerID,
+                    onlineArtworkURL: representative.artworkURL?.absoluteString,
                     dateAdded: importTimestamp(sequence: importedOnlineSongs.count)
                 )
                 context.insert(song)
-                importedOnlineSongs[track.externalID] = song
+                importedOnlineSongs[representative.externalID] = song
                 song.isFavorite = true
-                created.append(song)
+                createdSongs.append(song)
                 changed += 1
             }
 
@@ -1179,7 +1239,7 @@ final class LibraryStore {
                 notifyFavoriteStateChanged(for: all.filter { $0.isFavorite })
             }
             AppLog.log(
-                "Online liked merge: \(changed) rows changed, cloud had \(usableTracks.count) entries / \(uniqueTracks.count) songs, matched \(uniqueTracks.count - remaining.count), created \(created.count)"
+                "Online liked merge: \(changed) rows changed, cloud had \(usableTracks.count) entries in \(groups.count) groups, created \(createdSongs.count)"
             )
         } catch {
             AppLog.log("Online liked merge failed: \(error.localizedDescription)")
@@ -1187,25 +1247,66 @@ final class LibraryStore {
         return changed
     }
 
-    /// Index of the cloud entry this row represents, or nil when the row is
-    /// nothing in the cloud list.
-    ///
-    /// An exact provider id wins outright. Otherwise every entry with the same
-    /// title and a compatible artist is a candidate, and the one whose length
-    /// is closest to the row's is taken — that is what picks the album cut the
-    /// user actually plays instead of a random release.
-    private func bestLikedMatchIndex(for song: Song, in tracks: [OnlineTrack]) -> Int? {
-        if let externalID = song.externalID, !externalID.isEmpty,
-           let index = tracks.firstIndex(where: { $0.externalID == externalID }) {
-            return index
+    /// 本地行在匹配时用到的一次性规范化键。
+    private struct LocalLikeRow {
+        let song: Song
+        let titleKey: String
+        let artistKey: String
+        let albumKey: String
+    }
+
+    /// 云端喜欢列表折叠出的一组：同一首歌（同标题同歌手）的所有条目。
+    private struct LikedGroup {
+        var tracks: [OnlineTrack]
+
+        var title: String { tracks[0].title }
+        var artist: String { tracks[0].displayArtist }
+        var album: String { tracks[0].displayAlbum }
+    }
+
+    /// 规范化的分组键。与 `sameSong` 的模糊匹配不同，这里必须可哈希，才能把
+    /// 几千条的云端喜欢列表折成 O(n)。
+    private func likedGroupKey(title: String, artist: String) -> String {
+        normalizedForMatch(title) + "|" + normalizedForMatch(artist)
+    }
+
+    /// 收藏类合并（文件导入、局域网同步）进 `match` 之前的折叠：同一首歌
+    /// （同标题同歌手）只保留第一条。与 `mergeOnlineLiked` 的折叠是同一条规则——
+    /// 否则另一台设备导出的喜爱文件里，同一首歌的专辑版和单曲版会在本机各建
+    /// 一行。歌单不走这里：歌单允许 legitimately 收录同一首歌的两个版本。
+    private func foldPortableBySong(_ tracks: [PortableTrack]) -> [PortableTrack] {
+        var seen = Set<String>()
+        return tracks.filter { track in
+            seen.insert(likedGroupKey(title: track.title, artist: track.artist)).inserted
         }
-        let candidates = tracks.indices.filter {
-            sameSong(song.title, song.artist, tracks[$0].title, tracks[$0].displayArtist)
-        }
+    }
+
+    /// 歌手的兼容判断：一边为空算兼容，一边包含另一边算兼容（“周杰伦” 对
+    /// “周杰伦/王菲”）。与 `sameSong` 同一套规则，只是输入已规范化。
+    private func artistKeysCompatible(_ a: String, _ b: String) -> Bool {
+        if a.isEmpty || b.isEmpty { return true }
+        return a.contains(b) || b.contains(a)
+    }
+
+    /// 从候选行里挑出代表这一组的那一行：专辑一致者优先，其次时长最接近
+    /// 组内任意条目的那行。全都没有专辑信息时退化为纯时长比较。
+    private func bestLikedRow(
+        in candidates: [LocalLikeRow],
+        albumKey: String,
+        group: LikedGroup
+    ) -> LocalLikeRow? {
         guard !candidates.isEmpty else { return nil }
-        guard song.duration > 0 else { return candidates.first }
+        func albumRank(_ row: LocalLikeRow) -> Int {
+            (!albumKey.isEmpty && row.albumKey == albumKey) ? 0 : 1
+        }
+        func durationDistance(_ row: LocalLikeRow) -> Double {
+            guard row.song.duration > 0 else { return .infinity }
+            return group.tracks.map { abs($0.duration - row.song.duration) }.min() ?? .infinity
+        }
         return candidates.min { a, b in
-            abs(tracks[a].duration - song.duration) < abs(tracks[b].duration - song.duration)
+            let ra = albumRank(a), rb = albumRank(b)
+            if ra != rb { return ra < rb }
+            return durationDistance(a) < durationDistance(b)
         }
     }
 
@@ -1811,7 +1912,7 @@ final class LibraryStore {
         do {
             let envelope = try TransferService.decode(LibraryTransferEnvelope.self, from: data)
             let existingSongs = try fetchSongs()
-            let matched = match(tracks: envelope.favorites ?? [], in: existingSongs)
+            let matched = match(tracks: foldPortableBySong(envelope.favorites ?? []), in: existingSongs)
             setFavorite(matched, favorite: true)
             notify("已合并 \(matched.count) 首喜爱歌曲，未找到的歌曲已跳过")
             return matched.count
@@ -1854,7 +1955,7 @@ final class LibraryStore {
             }
 
             let existingSongs = try fetchSongs()
-            let favorites = match(tracks: envelope.favorites ?? [], in: existingSongs)
+            let favorites = match(tracks: foldPortableBySong(envelope.favorites ?? []), in: existingSongs)
             setFavorite(favorites, favorite: true)
             let playlistCount = try mergePlaylists(
                 envelope.playlists ?? [],

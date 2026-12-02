@@ -577,7 +577,66 @@ final class OnlineMusicService {
         if !force, let last = lastLikedPullAt, Date().timeIntervalSince(last) < 600 { return }
         lastLikedPullAt = Date()
         guard let liked = await fetchOnlineLikedTracks() else { return }
+        // 拉取成功 = 网络刚被证明可用，正是补投积压喜欢写操作的时刻。
+        await flushPendingLikes()
         onOnlineLikedFetched?(liked)
+    }
+
+    // MARK: - 喜欢的补投队列
+
+    /// 推送失败（断网、接口抖动、账号失效又恢复）的喜欢写操作。
+    private struct PendingLike: Codable {
+        let externalID: String
+        let liked: Bool
+        let at: Date
+    }
+
+    private static let pendingLikesKey = "sylara.pendingOnlineLikes"
+
+    /// 一次没写进去的喜欢先记下来，等下一次拉通云端时补投——离线时按下的
+    /// 收藏最终也能到达网易云，而不是悄悄丢掉、两端从此对不上。
+    ///
+    /// 同一首歌只留最新一条：连按两下收藏，中间那次失败的写没有意义。
+    func queuePendingLike(externalID: String, liked: Bool) {
+        guard !externalID.isEmpty else { return }
+        var pending = Self.loadPendingLikes()
+        pending.removeAll { $0.externalID == externalID }
+        pending.append(PendingLike(externalID: externalID, liked: liked, at: Date()))
+        // 上限兜底：队列再长也只是在猜用户的意图，太旧的不如让用户再点一次。
+        if pending.count > 200 {
+            pending.removeFirst(pending.count - 200)
+        }
+        Self.savePendingLikes(pending)
+        AppLog.log("Queued pending like id=\(externalID) liked=\(liked), queue=\(pending.count)")
+    }
+
+    private static func loadPendingLikes() -> [PendingLike] {
+        guard let data = UserDefaults.standard.data(forKey: pendingLikesKey) else { return [] }
+        return (try? JSONDecoder().decode([PendingLike].self, from: data)) ?? []
+    }
+
+    private static func savePendingLikes(_ likes: [PendingLike]) {
+        if let data = try? JSONEncoder().encode(likes) {
+            UserDefaults.standard.set(data, forKey: pendingLikesKey)
+        }
+    }
+
+    /// 按序补投，成功的出队、失败的留在队里等下一次。只该在拉取成功（网络
+    /// 刚被证明可用）之后调用，否则只是在把失败重复一遍。
+    private func flushPendingLikes() async {
+        let pending = Self.loadPendingLikes()
+        guard !pending.isEmpty, let api = contentAPI else { return }
+        var remaining: [PendingLike] = []
+        for like in pending {
+            do {
+                try await api.setLiked(like.liked, externalID: like.externalID)
+                AppLog.log("Flushed pending like id=\(like.externalID) liked=\(like.liked)")
+            } catch {
+                AppLog.log("Pending like flush failed id=\(like.externalID): \(error.localizedDescription)")
+                remaining.append(like)
+            }
+        }
+        Self.savePendingLikes(remaining)
     }
 
     // MARK: - 评论

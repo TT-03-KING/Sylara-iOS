@@ -41,7 +41,9 @@ struct SylaraApp: App {
                 do {
                     try await onlineService.setLiked(song.isFavorite, track: track)
                 } catch {
+                    // 写失败不丢：进补投队列，等下次拉通云端时重放。
                     AppLog.log("Online like sync failed (\(song.isFavorite)): \(error.localizedDescription)")
+                    onlineService.queuePendingLike(externalID: track.externalID, liked: song.isFavorite)
                 }
             }
         }
