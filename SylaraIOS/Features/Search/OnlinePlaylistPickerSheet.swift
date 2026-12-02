@@ -58,7 +58,9 @@ struct OnlinePlaylistPickerSheet: View {
                         .listRowSeparator(.hidden)
                     } else {
                         ForEach(writablePlaylists) { playlist in
+                            let alreadyThere = alreadyContains(playlist)
                             Button {
+                                guard !alreadyThere else { return }
                                 add(to: playlist)
                             } label: {
                                 HStack(spacing: Sp.m) {
@@ -68,14 +70,22 @@ struct OnlinePlaylistPickerSheet: View {
                                             .font(Ty.rowTitle)
                                             .foregroundStyle(.primary)
                                             .lineLimit(1)
-                                        Text("\(playlist.trackCount) 首")
+                                        Text(alreadyThere ? "已在其中" : "\(playlist.trackCount) 首")
                                             .font(Ty.caption)
                                             .foregroundStyle(.secondary)
                                     }
                                     Spacer(minLength: 0)
+                                    if alreadyThere {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
-                            .disabled(isWorking)
+                            // Knowable only for playlists already opened this
+                            // session; the rows are cached from the detail
+                            // screen and patched by `addToPlaylist`.
+                            .disabled(isWorking || alreadyThere)
                         }
                     }
                 } header: {
@@ -113,6 +123,13 @@ struct OnlinePlaylistPickerSheet: View {
     private func report(_ error: Error, title: String) {
         errorMessage = "\(title)：\(error.localizedDescription)"
         AppLog.log("\(title): \(error.localizedDescription)")
+    }
+
+    /// True when the cached contents of this playlist already hold every track
+    /// being added. Unknown playlists answer false, so they stay tappable.
+    private func alreadyContains(_ playlist: NeteasePlaylist) -> Bool {
+        guard let ids = online.cachedTrackIDs(in: playlist.id) else { return false }
+        return tracks.allSatisfy { ids.contains($0.externalID) }
     }
 
     private func add(to playlist: NeteasePlaylist) {

@@ -213,18 +213,25 @@ struct OnlineProfileView: View {
                         }
                     }
                     // The server lists a user's own and collected playlists in
-                    // one array without saying which is which; both actions are
-                    // offered and the failed one reports itself.
+                    // one array without saying which is which; `subscribed`
+                    // does say it, so only the action that can actually work is
+                    // offered. An already-collected playlist used to show both
+                    // "收藏歌单" and "取消收藏".
                     .contextMenu {
-                        Button {
-                            Task { await subscribe(playlist, subscribe: true) }
-                        } label: {
-                            Label("收藏歌单", systemImage: "heart")
-                        }
-                        Button {
-                            Task { await subscribe(playlist, subscribe: false) }
-                        } label: {
-                            Label("取消收藏", systemImage: "heart.slash")
+                        if !playlist.isOwned {
+                            if playlist.isSubscribed == true {
+                                Button {
+                                    Task { await subscribe(playlist, subscribe: false) }
+                                } label: {
+                                    Label("取消收藏", systemImage: "heart.slash")
+                                }
+                            } else {
+                                Button {
+                                    Task { await subscribe(playlist, subscribe: true) }
+                                } label: {
+                                    Label("收藏歌单", systemImage: "heart")
+                                }
+                            }
                         }
                     }
                 }
@@ -262,6 +269,12 @@ struct OnlineProfileView: View {
                 try await online.subscribeRecommendedPlaylist(playlist)
             } else {
                 try await online.unsubscribePlaylist(playlist)
+            }
+            // The menu is built from `playlist.isSubscribed`, so the row's own
+            // state has to move too — otherwise it keeps offering the action
+            // that was just performed.
+            if let index = playlists.firstIndex(where: { $0.id == playlist.id }) {
+                playlists[index].isSubscribed = subscribe
             }
         } catch {
             errorMessage = "\(subscribe ? "收藏" : "取消收藏")失败：\(error.localizedDescription)"

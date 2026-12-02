@@ -406,7 +406,8 @@ extension NeteaseMusicProvider {
                 trackCount: item.trackCount ?? 0,
                 creatorID: creatorID,
                 isOwned: creatorID == userID,
-                specialType: item.specialType
+                specialType: item.specialType,
+                isSubscribed: item.subscribed
             )
         }
     }
@@ -981,6 +982,9 @@ private struct PlaylistsResponse: Decodable {
         /// 5 marks 我喜欢的音乐, which the server owns and cannot be edited like
         /// an ordinary playlist.
         let specialType: Int?
+        /// Whether *this* account has collected the playlist. Only present when
+        /// the list belongs to somebody else.
+        let subscribed: Bool?
     }
 
     let playlist: [Item]?

@@ -202,18 +202,11 @@ struct NowPlayingView: View {
 
         if let track = onlineTrack(for: song), online.session.isLoggedIn {
             Divider()
-            Button {
-                Task { @MainActor in
-                    await OnlinePlayback.setLiked(
-                        true,
-                        track: track,
-                        service: online,
-                        library: library
-                    )
-                }
-            } label: {
-                Label("收藏到我喜欢", systemImage: "heart.circle")
-            }
+            // No separate "收藏到我喜欢" entry: the favourite toggle above
+            // already writes 网易云 (that is what `onFavoriteToggled` does), so
+            // the extra row only ever offered to like a song that was already
+            // liked. Playlists stay, because adding to another playlist is a
+            // repeatable action rather than a state.
             Button {
                 sheet = .onlinePlaylist([track])
             } label: {

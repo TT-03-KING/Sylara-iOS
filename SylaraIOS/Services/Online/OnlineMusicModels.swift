@@ -180,6 +180,9 @@ struct NeteasePlaylist: Identifiable, Sendable, Equatable {
     var isOwned: Bool
     /// The server's own classification. 5 is 我喜欢的音乐.
     var specialType: Int? = nil
+    /// Whether the signed-in account has collected this playlist. Nil when the
+    /// route did not say (it is only reported for somebody else's playlists).
+    var isSubscribed: Bool? = nil
 
     var displayName: String {
         name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名歌单" : name

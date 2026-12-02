@@ -893,8 +893,22 @@ final class OnlineMusicService {
     func addToPlaylist(_ playlist: NeteasePlaylist, tracks: [OnlineTrack]) async throws {
         guard let contentAPI else { throw OnlineMusicError.notConfigured }
         try await contentAPI.addTracks(tracks.map(\.externalID), to: playlist.id)
-        playlistTrackCache[playlist.id] = nil
+        // The rows are patched rather than dropped: the picker and the detail
+        // screen read this cache to show "已在其中", and a cleared entry meant
+        // the song looked absent from a playlist it had just been added to.
+        if var cached = playlistTrackCache[playlist.id] {
+            let known = Set(cached.map(\.externalID))
+            cached.append(contentsOf: tracks.filter { !known.contains($0.externalID) })
+            playlistTrackCache[playlist.id] = cached
+        }
         await loadHome(force: true)
+    }
+
+    /// Track ids of a playlist whose rows are already cached this session, or
+    /// nil when nothing is known about it.
+    func cachedTrackIDs(in playlistID: String) -> Set<String>? {
+        guard let tracks = playlistTrackCache[playlistID] else { return nil }
+        return Set(tracks.map(\.externalID))
     }
 
     func removeFromPlaylist(_ playlist: NeteasePlaylist, track: OnlineTrack) async throws {

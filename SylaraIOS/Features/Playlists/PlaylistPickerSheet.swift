@@ -24,7 +24,9 @@ struct PlaylistPickerSheet: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(playlists) { playlist in
+                        let alreadyThere = containsAll(playlist)
                         Button {
+                            guard !alreadyThere else { return }
                             library.addSongs(songs, to: playlist)
                             dismiss()
                         } label: {
@@ -35,12 +37,22 @@ struct PlaylistPickerSheet: View {
                                     Text(playlist.name)
                                         .font(.system(size: 15, weight: .semibold))
                                         .foregroundStyle(.primary)
-                                    Text("\(playlist.items.count) 首歌曲")
+                                    Text(alreadyThere ? "已在歌单中" : "\(playlist.items.count) 首歌曲")
                                         .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                                if alreadyThere {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .semibold))
                                         .foregroundStyle(.secondary)
                                 }
                             }
                         }
+                        // A playlist that already holds every chosen song is not
+                        // an option; saying so is better than letting the tap
+                        // end in "这些歌曲已经在歌单中".
+                        .disabled(alreadyThere)
                     }
                 }
             }
@@ -63,5 +75,13 @@ struct PlaylistPickerSheet: View {
                 }
             }
         }
+    }
+
+    /// True when every song being added is already in this playlist.
+    private func containsAll(_ playlist: Playlist) -> Bool {
+        let wanted = Set(songs.map(\.id))
+        guard !wanted.isEmpty else { return false }
+        let present = Set(playlist.items.compactMap { $0.song?.id })
+        return wanted.isSubset(of: present)
     }
 }
