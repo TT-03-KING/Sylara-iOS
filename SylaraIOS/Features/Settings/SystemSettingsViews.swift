@@ -53,10 +53,7 @@ struct DataBackupView: View {
         @Bindable var settings = settings
 
         return Section {
-            SettingsRow(
-                title: "本机名称",
-                detail: "附近设备列表里显示的名字"
-            ) {
+            SettingsRow(title: "本机名称") {
                 TextField(LocalSyncService.defaultDeviceName, text: $settings.deviceName)
                     .multilineTextAlignment(.trailing)
                     .autocorrectionDisabled()
@@ -241,9 +238,6 @@ struct DataBackupView: View {
                     .pageRow()
                 } header: {
                     Text("缓存")
-                } footer: {
-                    Text("在线歌曲的封面会缓存到本机，上限 5 GB，超出后自动清理最久未使用的。")
-                        .font(Ty.caption)
                 }
 
                 Section("诊断") {
@@ -284,10 +278,6 @@ struct DataBackupView: View {
                         LibrarySyncStatusRow(progress: progress)
                             .pageRow()
                     }
-                    Text("只导入新增歌曲、更新变化内容，并移除已经删除的系统歌曲。导入本地文件请用资料库页的导入按钮。")
-                        .font(Ty.caption)
-                        .foregroundStyle(.secondary)
-                        .pageRow()
                 }
 
                 Section {
@@ -664,7 +654,6 @@ struct AboutView: View {
                     bullet("本地与系统媒体库导入、逐字歌词、收藏与歌单")
                     bullet("在线搜索与流式播放、每日推荐、评论与个人主页")
                     bullet("双账号：内容账号浏览收藏，会员账号负责播放")
-                    bullet("局域网同步：配对一次后，同网自动同步喜爱与歌单")
                     bullet("定时停止在本曲播完后生效，队列可拖动排序")
                 }
 

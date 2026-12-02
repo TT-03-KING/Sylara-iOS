@@ -175,7 +175,9 @@ struct SearchView: View {
         }
     }
 
-    /// 搜索结果顶部的歌手卡片：头像 + 名字 + 两行简介，整块可点进歌手主页。
+    /// 搜索结果顶部的歌手卡片：整块可点进歌手主页。刻意不加底色——它就是
+    /// 结果列表上方的一行内容，不是一张弹出来的卡。第二行显示简介里最靠前的
+    /// 那句话（通常是歌手最重要的头衔）。
     private func artistCard(_ artist: OnlineArtist) -> some View {
         NavigationLink {
             ArtistDetailView(artist: artist)
@@ -183,33 +185,24 @@ struct SearchView: View {
             HStack(spacing: Sp.m) {
                 RemoteAvatar(
                     urlString: artist.avatarURL?.absoluteString,
-                    side: 56,
-                    cornerRadius: 28
+                    side: 60,
+                    cornerRadius: 30
                 )
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: Sp.xs) {
-                        Text(artist.name)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(online.artistBrief ?? "查看歌手主页与热门歌曲")
+                    Text(artist.name)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(online.artistBrief ?? "歌手")
                         .font(Ty.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(1)
                         .multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(Sp.m)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Rd.card, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
-            }
+            .padding(.vertical, Sp.s)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .padding(.horizontal, Sp.gutter)

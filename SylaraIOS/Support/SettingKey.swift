@@ -60,14 +60,6 @@ enum SettingKey: String {
     /// 相应权限的包只会返回 "iPhone"，所以真名要由用户自己填一次。
     case deviceName = "sylara.ios.deviceName"
 
-    // LAN sync
-    case lanSyncEnabled = "sylara.ios.lanSyncEnabled"
-    /// This device's stable identity in LAN sync discovery. Random once, kept
-    /// forever; the trusted-peer list is written against it.
-    case lanSyncSelfKey = "sylara.ios.lanSync.selfKey"
-    /// Peer keys that have completed a first manual sync (the trust act).
-    case lanSyncTrustedPeers = "sylara.ios.lanSync.trustedPeers"
-
     // Page background
     case pageBackgroundStyle = "sylara.ios.pageBackgroundStyle"
     case pageBackgroundImageName = "sylara.ios.pageBackgroundImageName"

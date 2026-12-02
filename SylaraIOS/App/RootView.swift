@@ -11,11 +11,16 @@ struct RootView: View {
     /// Circular copy of the account avatar, for the 我的 tab icon. `nil` until
     /// loaded (or when signed out), which falls back to the system person icon.
     @State private var profileAvatar: UIImage?
-    /// Deliberately not `@AppStorage`: the app used to reopen on whatever tab was
-    /// last visited, so a session that ended on 「在线」 started there again. The
-    /// library is the home of the app, so every launch begins there; the choice
-    /// still survives within a session.
-    @State private var selectedTab: AppTab = .library
+    /// Launches on the 在线 tab: streaming is what the app is opened for most
+    /// days; the library is one tap away and keeps its own order.
+    @State private var selectedTab: AppTab = .search
+    /// 每个 tab 自己的导航栈路径。切走再切回来时清空对应 tab 的路径——
+    /// "在线搜完邓紫棋、切到歌单再切回在线，应该回到在线首页"。
+    @State private var libraryPath = NavigationPath()
+    @State private var searchPath = NavigationPath()
+    @State private var favoritesPath = NavigationPath()
+    @State private var playlistsPath = NavigationPath()
+    @State private var profilePath = NavigationPath()
     @State private var showsNowPlaying = false
     /// Geometry of the system tab bar, read live so the mini player can sit
     /// exactly as wide as it is.
@@ -44,7 +49,7 @@ struct RootView: View {
     var body: some View {
         ZStack {
             TabView(selection: $selectedTab) {
-                NavigationStack {
+                NavigationStack(path: $libraryPath) {
                     LibraryView()
                         .pageNavigationBar()
                         .background {
@@ -59,7 +64,7 @@ struct RootView: View {
                 }
                 .tag(AppTab.library)
 
-                NavigationStack {
+                NavigationStack(path: $searchPath) {
                     SearchView()
                         .pageNavigationBar()
                         .background {
@@ -74,7 +79,7 @@ struct RootView: View {
                 }
                 .tag(AppTab.search)
 
-                NavigationStack {
+                NavigationStack(path: $favoritesPath) {
                     FavoritesView()
                         .pageNavigationBar()
                         .background {
@@ -89,7 +94,7 @@ struct RootView: View {
                 }
                 .tag(AppTab.favorites)
 
-                NavigationStack {
+                NavigationStack(path: $playlistsPath) {
                     PlaylistsView()
                         .pageNavigationBar()
                         .background {
@@ -104,7 +109,7 @@ struct RootView: View {
                 }
                 .tag(AppTab.playlists)
 
-                NavigationStack {
+                NavigationStack(path: $profilePath) {
                     // The page paints its own copy of the background; a second
                     // one here would draw the wallpaper twice.
                     ProfileTabView()
@@ -166,6 +171,17 @@ struct RootView: View {
         // The animation is scoped to the player overlay rather than the whole
         // ZStack, which used to put the TabView into the same transaction.
         .animation(Motion.sheet, value: showsNowPlaying)
+        // 切到哪个 tab，就把那个 tab 的导航栈清回根页面。之前栈会一直留着，
+        // "在线搜完歌、切去歌单再回来"停在了搜索页而不是在线首页。
+        .onChange(of: selectedTab) { _, newTab in
+            switch newTab {
+            case .library: libraryPath = NavigationPath()
+            case .search: searchPath = NavigationPath()
+            case .favorites: favoritesPath = NavigationPath()
+            case .playlists: playlistsPath = NavigationPath()
+            case .profile: profilePath = NavigationPath()
+            }
+        }
         .overlay(alignment: .top) {
             if let notice = library.notice {
                 ToastView(message: notice.text)

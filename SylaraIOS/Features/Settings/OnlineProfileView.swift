@@ -190,13 +190,7 @@ struct OnlineProfileView: View {
             NavigationLink {
                 OnlineMessagesView()
             } label: {
-                HStack {
-                    Label("私信", systemImage: "bubble.right")
-                    Spacer()
-                    Text("只读")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Label("私信", systemImage: "bubble.right")
             }
             .listRowBackground(Color.clear)
         }

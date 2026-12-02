@@ -291,7 +291,7 @@ final class OnlineMusicService {
                     self.artistMatch = artist
                     if let brief = try? await self.contentAPI?.artistBrief(externalID: artist.externalID),
                        !brief.isEmpty, ticket == self.artistGeneration {
-                        self.artistBrief = brief
+                        self.artistBrief = Self.honorLine(from: brief)
                     }
                 }
             } catch {
@@ -311,6 +311,14 @@ final class OnlineMusicService {
     func artistSearch(matching name: String) async throws -> OnlineArtist? {
         guard let provider = contentAPI else { throw OnlineMusicError.notConfigured }
         return try await provider.searchArtist(query: name)
+    }
+
+    /// 简介里挑一句话给搜索卡片用：第一句（到句号/分号/换行为止），最多 40 字。
+    /// 真正想读完整简介就去歌手主页。
+    static func honorLine(from brief: String) -> String {
+        let separators = CharacterSet(charactersIn: "。；;！!\n")
+        let first = brief.components(separatedBy: separators).first ?? brief
+        return String(first.trimmingCharacters(in: .whitespaces).prefix(40))
     }
 
     func clear() {

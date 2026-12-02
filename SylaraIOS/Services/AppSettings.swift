@@ -128,13 +128,6 @@ final class AppSettings {
         didSet { defaults.set(deviceName, forKey: SettingKey.deviceName.rawValue) }
     }
 
-    /// Whether LAN sync (MultipeerConnectivity) runs at all. Off by default:
-    /// advertising and browsing on the local network should only happen when
-    /// the user asked for it.
-    var lanSyncEnabled: Bool {
-        didSet { defaults.set(lanSyncEnabled, forKey: SettingKey.lanSyncEnabled.rawValue) }
-    }
-
     /// What sits behind every page.
     var pageBackgroundStyle: PageBackgroundStyle {
         didSet { defaults.set(pageBackgroundStyle.rawValue, forKey: SettingKey.pageBackgroundStyle.rawValue) }
@@ -238,7 +231,6 @@ final class AppSettings {
         onlineAPIBaseURL = defaults.string(forKey: SettingKey.onlineAPIBaseURL.rawValue) ?? "https://music.163.com"
         syncFavoritesToOnlineLiked = true
         deviceName = defaults.string(forKey: SettingKey.deviceName.rawValue) ?? ""
-        lanSyncEnabled = defaults.object(forKey: SettingKey.lanSyncEnabled.rawValue) as? Bool ?? false
         pageBackgroundStyle = PageBackgroundStyle(
             rawValue: defaults.string(forKey: SettingKey.pageBackgroundStyle.rawValue) ?? ""
         ) ?? .system

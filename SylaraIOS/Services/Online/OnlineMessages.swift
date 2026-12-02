@@ -107,13 +107,12 @@ extension NeteaseMusicProvider {
     /// 系统通知（云贝提醒、音乐人新歌、活动推送…）折成的会话。
     ///
     /// `msg/private/users` 只回**真人私信**；"音乐人新歌"这类来自官方号/系统的
-    /// 消息走的是通知通道，要单独拉 `msg/notices`。通知的信封同样没有稳定
-    /// 结构（`notice`/`msg`/`content` 都见过），所以继续按形状解析。
+    /// 消息走的是通知通道，要单独拉 `msg/notices`。这个接口的分页参数是
+    /// `lasttime`（上一页最后一条的时间，-1 表示从头）而不是 offset。
     func dmNoticeSessions(limit: Int = 30) async throws -> [OnlineDMSession] {
         let data = try await weapiData("msg/notices", body: [
             "limit": limit,
-            "offset": 0,
-            "total": "true"
+            "lasttime": -1
         ])
         return Self.parseDMNoticeSessions(from: data)
     }

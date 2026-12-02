@@ -8,7 +8,6 @@ struct SylaraApp: App {
     @State private var lyricsService: LyricsService
     @State private var onlineService: OnlineMusicService
     @State private var player: AudioPlayerService
-    @State private var lanSync: LANSyncService
 
     private let container: ModelContainer
 
@@ -50,27 +49,12 @@ struct SylaraApp: App {
         onlineService.onOnlineLikedFetched = { [weak library] tracks in
             library?.mergeOnlineLiked(tracks: tracks)
         }
-        // LAN sync exchanges the same envelope the manual file transfer does.
-        // Only created here so the closure wiring exists whether or not the
-        // user ever opens the screen.
-        let lanSync = LANSyncService()
-        lanSync.importCollections = { [weak library] data in
-            library?.importLibraryCollections(from: data)
-        }
-        lanSync.exportCollections = { [weak library] in
-            guard let library else {
-                throw NSError(domain: "SylaraLANSync", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "资料库不可用"])
-            }
-            return try library.exportLibraryCollections()
-        }
 
         _settings = State(initialValue: settings)
         _library = State(initialValue: library)
         _lyricsService = State(initialValue: lyricsService)
         _onlineService = State(initialValue: onlineService)
         _player = State(initialValue: player)
-        _lanSync = State(initialValue: lanSync)
         self.container = container
 
         library.prepare()
@@ -120,7 +104,6 @@ struct SylaraApp: App {
                 .environment(lyricsService)
                 .environment(onlineService)
                 .environment(player)
-                .environment(lanSync)
                 .modelContainer(container)
                 .preferredColorScheme(settings.appearance.colorScheme)
                 .tint(settings.tintColor)

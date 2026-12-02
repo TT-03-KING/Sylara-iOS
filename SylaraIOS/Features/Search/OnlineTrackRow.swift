@@ -23,12 +23,6 @@ struct OnlineTrackRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: Sp.s)
-            if isAdded {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("已在资料库中")
-            }
             Text(track.durationText)
                 .font(Ty.numeric)
                 .foregroundStyle(.secondary)

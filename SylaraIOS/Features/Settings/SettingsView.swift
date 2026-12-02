@@ -284,31 +284,12 @@ struct SettingsView: View {
                 library.noteSortPreferenceChanged()
             }
 
-            NavigationLink {
-                LANSyncView()
-            } label: {
-                SettingsLinkRow(
-                    title: "局域网同步",
-                    summary: settings.lanSyncEnabled ? "已开启" : "未开启"
-                )
-            }
-            .pageRow()
-
-            // Manual pull: the automatic one is throttled and silent, so a
-            // user who just liked a song on the computer needs a way to see it
-            // now. A Button wrapping a plain row (not `SettingsLinkRow` inside
-            // one) so the whole row is hit-testable.
             Button {
                 Task { await runLikedSync() }
             } label: {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("立即同步在线喜欢")
-                            .foregroundStyle(.primary)
-                        Text(likedSyncNote ?? "从网易云「我喜欢的音乐」拉取最新收藏")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("立即同步在线喜欢")
+                        .foregroundStyle(.primary)
                     Spacer()
                     if isSyncingLikes {
                         ProgressView()

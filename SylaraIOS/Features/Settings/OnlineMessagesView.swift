@@ -52,13 +52,6 @@ struct OnlineMessagesView: View {
                     .foregroundStyle(.secondary)
                     .plainRow()
             }
-            // The read-only note is a caption, not a card: a translucent panel
-            // here read as another conversation row.
-            Text("只能查看，暂不支持发送：网易云的发送接口需要额外验证，接入会变成点了没反应的按钮。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .plainRow()
-                .padding(.top, Sp.s)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)

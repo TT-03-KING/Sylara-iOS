@@ -77,7 +77,7 @@ struct ArtistDetailView: View {
 
     private var header: some View {
         VStack(spacing: Sp.m) {
-            RemoteAvatar(urlString: artist?.avatarURL?.absoluteString, side: 140)
+            RemoteAvatar(urlString: artist?.avatarURL?.absoluteString, side: 240)
                 .padding(.top, Sp.l)
 
             Text(displayName)
