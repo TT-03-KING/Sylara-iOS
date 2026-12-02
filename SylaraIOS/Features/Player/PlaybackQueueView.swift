@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct PlaybackQueueView: View {
     @Environment(\.dismiss) private var dismiss
@@ -174,21 +175,26 @@ struct PlaybackQueueContent: View {
     }
 
     private func dragGesture(entry: QueueEntry, index: Int, count: Int) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.26, maximumDistance: 8)
+        // A hold is required before anything moves: a plain swipe has to scroll
+        // the list, not reorder it. The row only lifts when the press has been
+        // held, and the lift is what fires the haptic.
+        LongPressGesture(minimumDuration: 0.32, maximumDistance: 10)
             .sequenced(before: DragGesture(
                 minimumDistance: 0,
                 coordinateSpace: .named(Self.dragSpace)
             ))
             .updating($dragInProgress) { value, state, _ in
-                if case .second(true, _) = value { state = true }
+                switch value {
+                case .first(true), .second(true, _):
+                    state = true
+                default:
+                    break
+                }
             }
             .onChanged { value in
                 switch value {
                 case .first(true):
-                    // Holding without moving does nothing: the row only lifts
-                    // when the drag actually starts, which also means a plain
-                    // long press cannot leave the list in a dragged state.
-                    break
+                    beginDrag(entry: entry, index: index)
                 case .second(true, let drag):
                     beginDrag(entry: entry, index: index)
                     guard let drag else { return }
@@ -218,6 +224,9 @@ struct PlaybackQueueContent: View {
         dragOrigin = index
         dragTarget = index
         dragTranslation = 0
+        // The one piece of feedback that says "this row is now held, you can
+        // move it" — without it the lift is easy to miss on a dark panel.
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
 
     private func endDrag() {
