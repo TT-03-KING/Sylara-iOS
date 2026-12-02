@@ -37,7 +37,8 @@ enum SongSorting {
         case .recent:
             return songs.sorted(by: recentlyFavorited)
         default:
-            return sort(songs, by: sort)
+            // `sort` 在这里被参数名遮住了，必须显式写 `Self.sort`。
+            return Self.sort(songs, by: sort)
         }
     }
 
