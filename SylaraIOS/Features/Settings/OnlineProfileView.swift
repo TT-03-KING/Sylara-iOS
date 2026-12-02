@@ -18,6 +18,14 @@ struct OnlineProfileView: View {
     @State private var isLoading = false
     @State private var isFollowed = false
     @State private var isFollowToggling = false
+    /// 关注 / 粉丝列表的跳转目标。一行里放两个 NavigationLink 会互相干扰，
+    /// 所以换成显式目标 + `navigationDestination(item:)`。
+    @State private var activeFollowList: FollowListKind?
+
+    private enum FollowListKind: Hashable {
+        case follows
+        case followers
+    }
 
     var body: some View {
         List {
@@ -43,6 +51,11 @@ struct OnlineProfileView: View {
             await load()
         }
         .refreshable { await load() }
+        // 注册在 List 层而不是那一行里：List 的行是懒加载的，destination 挂在
+        // 行内容上可能注册不上（点了没反应）。
+        .navigationDestination(item: $activeFollowList) { destination in
+            OnlineFollowListView(userID: userID, isFollows: destination == .follows)
+        }
     }
 
     // MARK: - 头部
@@ -130,20 +143,25 @@ struct OnlineProfileView: View {
             HStack {
                 stat("等级", "\(profile?.level ?? 0)")
                 stat("听歌", "\(profile?.listenSongs ?? 0)")
-                NavigationLink {
-                    OnlineFollowListView(userID: userID, isFollows: true)
+
+                // 关注 / 粉丝是显式的两颗按钮 + 一个 navigationDestination(item:)。
+                // 之前是两颗 NavigationLink 挤在同一行里：List 的一行只会整行响应，
+                // 点谁都会激活其中一个（通常是最后一个），后退栈里还多出一层——
+                // "点听歌也进粉丝，返回却是关注"就是这么来的。
+                Button {
+                    activeFollowList = .follows
                 } label: {
                     stat("关注", "\(profile?.followsCount ?? 0)")
                 }
                 .buttonStyle(.plain)
-                NavigationLink {
-                    OnlineFollowListView(userID: userID, isFollows: false)
+
+                Button {
+                    activeFollowList = .followers
                 } label: {
                     stat("粉丝", "\(profile?.followersCount ?? 0)")
                 }
                 .buttonStyle(.plain)
             }
-
             if let errorMessage {
                 Text(errorMessage)
                     .font(.footnote)

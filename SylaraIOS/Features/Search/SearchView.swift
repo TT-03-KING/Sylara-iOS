@@ -175,6 +175,47 @@ struct SearchView: View {
         }
     }
 
+    /// 搜索结果顶部的歌手卡片：头像 + 名字 + 两行简介，整块可点进歌手主页。
+    private func artistCard(_ artist: OnlineArtist) -> some View {
+        NavigationLink {
+            ArtistDetailView(artist: artist)
+        } label: {
+            HStack(spacing: Sp.m) {
+                RemoteAvatar(
+                    urlString: artist.avatarURL?.absoluteString,
+                    side: 56,
+                    cornerRadius: 28
+                )
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: Sp.xs) {
+                        Text(artist.name)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(online.artistBrief ?? "查看歌手主页与热门歌曲")
+                        .font(Ty.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(Sp.m)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Rd.card, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Rd.card, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, Sp.gutter)
+        .padding(.bottom, Sp.s)
+    }
+
     private var resultList: some View {
         // Resolved once for the whole page: the "already in library" set costs a
         // full pass over the library to build, so rebuilding it per row made a
@@ -186,6 +227,9 @@ struct SearchView: View {
 
         return ScrollView {
             LazyVStack(spacing: 0) {
+                if let artist = online.artistMatch {
+                    artistCard(artist)
+                }
                 ForEach(online.tracks) { track in
                     OnlineSelectableRow(
                         active: selection.isActive,

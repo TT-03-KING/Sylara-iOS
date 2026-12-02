@@ -104,6 +104,20 @@ extension NeteaseMusicProvider {
         return Self.parseDMMessages(from: data)
     }
 
+    /// 系统通知（云贝提醒、音乐人新歌、活动推送…）折成的会话。
+    ///
+    /// `msg/private/users` 只回**真人私信**；"音乐人新歌"这类来自官方号/系统的
+    /// 消息走的是通知通道，要单独拉 `msg/notices`。通知的信封同样没有稳定
+    /// 结构（`notice`/`msg`/`content` 都见过），所以继续按形状解析。
+    func dmNoticeSessions(limit: Int = 30) async throws -> [OnlineDMSession] {
+        let data = try await weapiData("msg/notices", body: [
+            "limit": limit,
+            "offset": 0,
+            "total": "true"
+        ])
+        return Self.parseDMNoticeSessions(from: data)
+    }
+
     // MARK: - 解析
     //
     // These two routes are undocumented and their envelope has moved around
@@ -186,6 +200,70 @@ extension NeteaseMusicProvider {
         // `user` is the contact on the current payload, so it comes first; the
         // other keys only fill the gap when it is missing.
         return others.first
+    }
+
+    /// 通知列表 → 伪会话。一行通知就是一条来自官方号的消息：发件人在
+    /// `fromUser` / `user` 里（也可能只有 uid），文本在 `notice` / `msg` /
+    /// `content` 里（`notice` 可能是纯文本也可能是嵌套对象）。
+    private static func parseDMNoticeSessions(from data: Data) -> [OnlineDMSession] {
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let rows = arrays(in: root, keys: ["notices", "msgs", "data"])
+        var sessions: [OnlineDMSession] = []
+        var seen = Set<Int64>()
+
+        for raw in rows {
+            let nested = ["fromUser", "user", "sender"]
+                .compactMap { raw[$0] as? [String: Any] }
+                .first
+            guard let uid = int64(nested?["userId"])
+                ?? int64(nested?["uid"])
+                ?? int64(raw["fromUser"])
+                ?? int64(raw["from"])
+                ?? int64(raw["senderUid"]), uid > 0 else {
+                continue
+            }
+            // 同一个官方号的多条通知合成一条会话，保留最新那条的文本与时间。
+            let time = milliseconds(
+                double(raw["time"]) ?? double(raw["noticeTime"]) ?? double(raw["createTime"])
+            )
+            let text = noticeText(raw)
+            if let index = sessions.firstIndex(where: { $0.userID == uid }) {
+                if time > sessions[index].updatedAt, !text.isEmpty {
+                    sessions[index] = OnlineDMSession(
+                        userID: uid,
+                        nickname: sessions[index].nickname,
+                        avatarURL: sessions[index].avatarURL,
+                        lastMessage: text,
+                        updatedAt: time,
+                        unreadCount: sessions[index].unreadCount
+                    )
+                }
+                continue
+            }
+            guard !seen.contains(uid) else { continue }
+            seen.insert(uid)
+            sessions.append(
+                OnlineDMSession(
+                    userID: uid,
+                    nickname: string(nested?["nickname"]) ?? "",
+                    avatarURL: string(nested?["avatarUrl"]) ?? string(nested?["avatar"]),
+                    lastMessage: text,
+                    updatedAt: time,
+                    unreadCount: 0
+                )
+            )
+        }
+        return sessions.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    private static func noticeText(_ raw: [String: Any]) -> String {
+        if let text = string(raw["notice"]) { return text }
+        if let nested = raw["notice"] as? [String: Any] {
+            if let text = string(nested["msg"]) ?? string(nested["text"]) { return text }
+        }
+        if let text = string(raw["msg"]) { return text }
+        if let text = string(raw["content"]) { return text }
+        return ""
     }
 
     private static func parseDMMessages(from data: Data) -> [OnlineDMMessage] {
@@ -302,12 +380,30 @@ extension NeteaseMusicProvider {
 extension OnlineMusicService {
     /// The signed-in account's private-message conversations.
     ///
+    /// 真人私信（`msg/private/users`）与系统通知（`msg/notices`，云贝提醒、
+    /// 音乐人新歌、活动推送都在这里）合并成一份会话列表，按时间倒序。通知
+    /// 接口失败不致命——之前只拉私信，于是整个列表只剩"云贝小助手"。
+    ///
     /// Throws with the server's own reason on failure: the route is
     /// undocumented, so a "could not load" without detail would be
     /// indistinguishable from a broken build.
     func dmSessions() async throws -> [OnlineDMSession] {
         guard let contentAPI else { throw OnlineMusicError.notConfigured }
-        return try await contentAPI.dmSessions(myUserID: contentAccount?.userID ?? 0)
+        let private_ = try await contentAPI.dmSessions(myUserID: contentAccount?.userID ?? 0)
+        var sessions = private_
+        if let notices = try? await contentAPI.dmNoticeSessions() {
+            for notice in notices {
+                if let index = sessions.firstIndex(where: { $0.userID == notice.userID }) {
+                    if notice.updatedAt > sessions[index].updatedAt {
+                        sessions[index] = notice
+                    }
+                } else {
+                    sessions.append(notice)
+                }
+            }
+            sessions.sort { $0.updatedAt > $1.updatedAt }
+        }
+        return sessions
     }
 
     func dmMessages(userID: Int64) async throws -> [OnlineDMMessage] {

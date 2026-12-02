@@ -6,6 +6,27 @@ import Foundation
 /// search screen only, and the few a user keeps are copied into a `Song` row.
 /// Keeping them out of SwiftData means a search that returns 30 hits does not
 /// touch the library database at all.
+
+/// 一位歌手（搜索卡片与歌手主页共用）。
+struct OnlineArtist: Identifiable, Hashable, Sendable {
+    let providerID: String
+    let externalID: String
+    var name: String
+    /// 头像（已规范化为 https）。搜索接口只给 picUrl，详情接口给 img1v1Url。
+    var avatarURL: URL?
+
+    var id: String { "\(providerID):\(externalID)" }
+}
+
+/// 歌手主页的数据：基本信息、简介与热门歌曲。
+struct OnlineArtistPage: Sendable {
+    let artist: OnlineArtist
+    var brief: String?
+    var songCount: Int?
+    var albumCount: Int?
+    let songs: [OnlineTrack]
+}
+
 struct OnlineTrack: Identifiable, Hashable, Sendable {
     /// Which provider produced this row ("netease"). Stored with the song so a
     /// later playback knows where to ask for a stream.

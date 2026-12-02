@@ -166,6 +166,93 @@ struct NeteaseMusicProvider: OnlineMusicProvider {
         return upgraded.appendingQuery(["param": "300y300"])
     }
 
+    // MARK: - 歌手
+
+    /// 搜索歌手。搜索页顶部那张歌手卡片的来源：取第一个结果即可——搜索词
+    /// 已经是用户想找的歌手名，第一个结果就是正主。
+    func searchArtist(query: String) async throws -> OnlineArtist? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent("api/search/get"),
+            resolvingAgainstBaseURL: false
+        ) else {
+            throw OnlineMusicError.notConfigured
+        }
+        components.queryItems = [
+            URLQueryItem(name: "s", value: trimmed),
+            URLQueryItem(name: "type", value: "100"),
+            URLQueryItem(name: "limit", value: "1"),
+            URLQueryItem(name: "offset", value: "0")
+        ]
+        guard let url = components.url else {
+            throw OnlineMusicError.notConfigured
+        }
+        let response = try await http.decode(ArtistSearchResponse.self, from: url, headers: headers)
+        guard let raw = response.result?.artists?.first else { return nil }
+        return OnlineArtist(
+            providerID: id,
+            externalID: String(raw.id),
+            name: (raw.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            avatarURL: artworkURL(from: raw.picUrl ?? raw.img1v1Url)
+        )
+    }
+
+    /// 歌手主页的一句话简介。轻请求：只取介绍，不带热门歌曲——搜索卡片上那
+    /// 两行字靠它，每次搜索都拉全部热门歌曲太重。
+    func artistBrief(externalID: String) async throws -> String? {
+        guard let url = URL(
+            string: baseURL.appendingPathComponent("api/artist/introduction/\(externalID)").absoluteString
+        ) else {
+            throw OnlineMusicError.notConfigured
+        }
+        let response = try await http.decode(ArtistIntroResponse.self, from: url, headers: headers)
+        let text = response.briefDesc
+            ?? response.introduction?.compactMap(\.txt).first
+        return text?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 歌手主页：基本信息 + 热门歌曲。
+    ///
+    /// `/api/v1/artist/{id}` 一次给出头像、曲目/专辑数量和 hotSongs（约 50 首，
+    /// 与官方客户端"热门歌曲"一致）；简介在另一个端点上，失败不致命——
+    /// 主页宁可少一段简介也不能整页打不开。
+    func artistDetail(externalID: String) async throws -> OnlineArtistPage {
+        guard Int(externalID) != nil else {
+            throw OnlineMusicError.malformedResponse
+        }
+        guard let url = URL(
+            string: baseURL.appendingPathComponent("api/v1/artist/\(externalID)").absoluteString
+        ) else {
+            throw OnlineMusicError.notConfigured
+        }
+        let response = try await http.decode(ArtistDetailResponse.self, from: url, headers: headers)
+        guard let rawArtist = response.artist else {
+            throw OnlineMusicError.malformedResponse
+        }
+        let artist = OnlineArtist(
+            providerID: id,
+            externalID: String(rawArtist.id),
+            name: (rawArtist.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            avatarURL: artworkURL(from: rawArtist.img1v1Url ?? rawArtist.picUrl)
+        )
+        let songs = await fillingMissingArtwork(in: (response.hotSongs ?? []).compactMap(track(from:)))
+        var brief: String?
+        if let introURL = URL(
+            string: baseURL.appendingPathComponent("api/artist/introduction/\(externalID)").absoluteString
+        ), let intro = try? await http.decode(ArtistIntroResponse.self, from: introURL, headers: headers) {
+            brief = (intro.briefDesc ?? intro.introduction?.compactMap(\.txt).first)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return OnlineArtistPage(
+            artist: artist,
+            brief: brief,
+            songCount: rawArtist.musicSize,
+            albumCount: rawArtist.albumSize,
+            songs: songs
+        )
+    }
+
     // MARK: - 播放地址
 
     func streamURL(for track: OnlineTrack) async throws -> URL {
@@ -245,6 +332,42 @@ private struct SearchResponse: Decodable {
     }
 
     let result: Result?
+}
+
+private struct ArtistSearchResponse: Decodable {
+    struct Result: Decodable { let artists: [RawArtist]? }
+    let result: Result?
+}
+
+private struct RawArtist: Decodable {
+    let id: Int
+    let name: String?
+    let picUrl: String?
+    let img1v1Url: String?
+}
+
+private struct ArtistDetailResponse: Decodable {
+    struct Artist: Decodable {
+        let id: Int
+        let name: String?
+        let picUrl: String?
+        let img1v1Url: String?
+        let musicSize: Int?
+        let albumSize: Int?
+    }
+
+    let artist: Artist?
+    let hotSongs: [RawSong]?
+}
+
+private struct ArtistIntroResponse: Decodable {
+    struct Section: Decodable {
+        let ti: String?
+        let txt: String?
+    }
+
+    let briefDesc: String?
+    let introduction: [Section]?
 }
 
 /// Tolerant by design: field names differ between the two search endpoints the

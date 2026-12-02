@@ -72,6 +72,15 @@ final class OnlineMusicService {
     /// player's one-line explanation.
     private(set) var entitlementWarning: String?
 
+    // MARK: - 歌手卡片
+
+    /// 当前搜索词命中的歌手（第一个结果）。搜索页顶部那张卡片的来源；nil 表示
+    /// 没有命中或还没返回。卡片上的简介在命中后单独取一次轻请求。
+    private(set) var artistMatch: OnlineArtist?
+    private(set) var artistBrief: String?
+    @ObservationIgnored private var artistTask: Task<Void, Never>?
+    @ObservationIgnored private var artistGeneration = 0
+
     init(settings: AppSettings) {
         self.settings = settings
         self.session = OnlineSession()
@@ -169,6 +178,8 @@ final class OnlineMusicService {
             hasMore = false
             hasSearched = false
             errorMessage = nil
+            artistMatch = nil
+            artistBrief = nil
             isSearching = false
             return
         }
@@ -239,6 +250,10 @@ final class OnlineMusicService {
             hasSearched = true
             errorMessage = nil
             AppLog.log("Online search '\(text)' returned \(page.tracks.count) (offset \(offset))")
+            // 歌手卡片与歌曲搜索并行：命中则先出头像和名字，简介随后到。
+            if resetting {
+                lookupArtist(for: text)
+            }
         } catch is CancellationError {
             // A cancelled request is the expected outcome of typing fast.
         } catch {
@@ -260,6 +275,44 @@ final class OnlineMusicService {
         }
     }
 
+    /// 当前搜索词的歌手查找：主条目 + 轻量简介，两次独立请求，各自到了就各自
+    /// 上屏。带 generation 校验，迟到的响应不会覆盖新搜索的结果。
+    private func lookupArtist(for text: String) {
+        artistTask?.cancel()
+        artistGeneration += 1
+        let ticket = artistGeneration
+        artistMatch = nil
+        artistBrief = nil
+        artistTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                if let artist = try await self.contentAPI?.searchArtist(query: text) {
+                    guard !Task.isCancelled, ticket == self.artistGeneration else { return }
+                    self.artistMatch = artist
+                    if let brief = try? await self.contentAPI?.artistBrief(externalID: artist.externalID),
+                       !brief.isEmpty, ticket == self.artistGeneration {
+                        self.artistBrief = brief
+                    }
+                }
+            } catch {
+                // 歌手卡片是锦上添花：搜索本身成功而卡片失败时，安静地没有卡片。
+                AppLog.log("Artist match lookup failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// 歌手主页数据。失败返回 nil，由页面自己给出错误态。
+    func artistDetail(_ artist: OnlineArtist) async -> OnlineArtistPage? {
+        guard let provider = contentAPI else { return nil }
+        return try? await provider.artistDetail(externalID: artist.externalID)
+    }
+
+    /// 按名字搜歌手（播放页只知道歌手名时的第一步）。
+    func artistSearch(matching name: String) async throws -> OnlineArtist? {
+        guard let provider = contentAPI else { throw OnlineMusicError.notConfigured }
+        return try await provider.searchArtist(query: name)
+    }
+
     func clear() {
         searchTask?.cancel()
         generation += 1
@@ -271,6 +324,9 @@ final class OnlineMusicService {
         isSearching = false
         isLoadingMore = false
         errorMessage = nil
+        artistTask?.cancel()
+        artistMatch = nil
+        artistBrief = nil
         // Home is deliberately *not* cleared here: `clear()` also runs when the
         // search field is emptied, and wiping the home state then made every
         // return to the home screen refetch four endpoints. Sign-in and sign-out

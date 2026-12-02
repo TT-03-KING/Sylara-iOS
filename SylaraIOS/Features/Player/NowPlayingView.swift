@@ -43,6 +43,8 @@ struct NowPlayingView: View {
     /// pattern as everywhere else — stacked `.sheet` modifiers on one view are
     /// the trap that makes buttons look dead.
     @State private var sheet: NowPlayingSheet?
+    /// 歌手主页：点歌名/歌手那两行弹出，自带一层 NavigationStack。
+    @State private var showsArtistPage = false
     /// True while a local file is being matched to its provider copy, before
     /// the comment sheet can open.
     @State private var resolvingComments = false
@@ -110,6 +112,17 @@ struct NowPlayingView: View {
             // Entering the player always closes the keyboard, even if the user
             // was searching right before.
             Self.endSearchEditing()
+        }
+        .sheet(isPresented: $showsArtistPage) {
+            // 播放页不在任何 NavigationStack 里，所以歌手主页放进自己的栈里。
+            NavigationStack {
+                ArtistDetailView(artistName: player.currentSong?.displayArtist ?? "")
+                    .environment(online)
+                    .environment(library)
+                    .environment(player)
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
         }
         .onDisappear {
             // Closing the player with a finger on the progress bar cancels the
@@ -603,20 +616,27 @@ struct NowPlayingView: View {
 
     private var largeSongDetails: some View {
         HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(player.currentSong?.title ?? "未在播放")
-                    .font(.system(
-                        size: 20,
-                        weight: settings.fontWeight(settings.playerTextWeight),
-                        design: .rounded
-                    ))
-                    .foregroundStyle(settings.playerTextColor)
-                    .lineLimit(2)
-                Text(player.currentSong?.displayArtist ?? "Sylara")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(settings.playerTextColor.opacity(0.74))
-                    .lineLimit(1)
+            // 歌名 + 歌手整块可点：进歌手主页（当前歌手名搜到的第一位）。
+            Button {
+                showsArtistPage = true
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(player.currentSong?.title ?? "未在播放")
+                        .font(.system(
+                            size: 20,
+                            weight: settings.fontWeight(settings.playerTextWeight),
+                            design: .rounded
+                        ))
+                        .foregroundStyle(settings.playerTextColor)
+                        .lineLimit(2)
+                    Text(player.currentSong?.displayArtist ?? "Sylara")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(settings.playerTextColor.opacity(0.74))
+                        .lineLimit(1)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
@@ -639,19 +659,25 @@ struct NowPlayingView: View {
     }
 
     private var compactSongDetails: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(player.currentSong?.title ?? "未在播放")
-                .font(.system(
-                    size: 15,
-                    weight: settings.fontWeight(settings.playerTextWeight)
-                ))
-                .foregroundStyle(settings.playerTextColor)
-                .lineLimit(1)
-            Text(player.currentSong?.displayArtist ?? "Sylara")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(settings.playerTextColor.opacity(0.74))
-                .lineLimit(1)
+        Button {
+            showsArtistPage = true
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(player.currentSong?.title ?? "未在播放")
+                    .font(.system(
+                        size: 15,
+                        weight: settings.fontWeight(settings.playerTextWeight)
+                    ))
+                    .foregroundStyle(settings.playerTextColor)
+                    .lineLimit(1)
+                Text(player.currentSong?.displayArtist ?? "Sylara")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(settings.playerTextColor.opacity(0.74))
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     /// The progress bar's slot in the layout. The bar itself is drawn and
