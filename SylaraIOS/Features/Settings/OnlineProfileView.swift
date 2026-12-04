@@ -30,30 +30,9 @@ struct OnlineProfileView: View {
     var body: some View {
         List {
             headerSection
-            // 互动 belongs to the signed-in account only: another user's page
-            // showing a "私信" door that leads to *my* inbox was nonsense.
-            if isSelf {
-                actionSection
-            } else {
-                // 别人的主页：直接开一个与 TA 的会话（可发送）。
-                Section("互动") {
-                    NavigationLink {
-                        OnlineConversationView(
-                            session: OnlineDMSession(
-                                userID: userID,
-                                nickname: displayName,
-                                avatarURL: avatarString,
-                                lastMessage: "",
-                                updatedAt: 0,
-                                unreadCount: 0
-                            )
-                        )
-                    } label: {
-                        Label("私信", systemImage: "bubble.right")
-                    }
-                    .listRowBackground(Color.clear)
-                }
-            }
+            // 私信入口已移除（原因见 actionSection 处的注释）。别人的主页
+            // 也不再放"私信 TA"的门：history 接口对该账号固定 400，开门
+            // 只会把人带进一个必然报错的页面。
             playlistsSection
         }
         .listStyle(.insetGrouped)
@@ -205,18 +184,12 @@ struct OnlineProfileView: View {
         .contentShape(Rectangle())
     }
 
-    /// 互动: the things that connect to other people. 私信 opens a read-only
-    /// message list; sending is explained there rather than offered and broken.
-    private var actionSection: some View {
-        Section("互动") {
-            NavigationLink {
-                OnlineMessagesView()
-            } label: {
-                Label("私信", systemImage: "bubble.right")
-            }
-            .listRowBackground(Color.clear)
-        }
-    }
+    // 私信入口已移除（2026-12-04）。原因链见当日工作日志：`msg/notices` 的
+    // 行结构里根本不下发昵称/头像（只有顶层 uid + 业务字典 notice），
+    // `user/detail` 三条通道全被风控拒绝，`msg/private/history` 固定 400。
+    // 三块基石都拿不到数据，列表只剩 uid 和原始 JSON。底层实现
+    // （OnlineMessagesView / OnlineMessages.swift）保留未删，风控放松后
+    // 恢复这个 Section 即可重新开放。
 
     // MARK: - 歌单
 
