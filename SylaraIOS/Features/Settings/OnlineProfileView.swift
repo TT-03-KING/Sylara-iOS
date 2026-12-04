@@ -280,9 +280,15 @@ struct OnlineProfileView: View {
         // 数字来自服务层的短期缓存：切 Tab 回来直接命中，不会每次都重发
         // userDetail 的三级请求（失败时要发三次，切回来一圈明显卡顿）。
         do {
-            let detail = forceRefresh
-                ? try await online.userDetail(userID: userID)
-                : try await online.cachedUserDetail(userID: userID)
+            // Two plain branches instead of a ternary over two `try await`
+            // calls: that shape has to resolve both throwing async expressions
+            // at once and is exactly what makes the checker give up.
+            let detail: OnlineUserProfile
+            if forceRefresh {
+                detail = try await online.userDetail(userID: userID)
+            } else {
+                detail = try await online.cachedUserDetail(userID: userID)
+            }
             profile = detail
             isFollowed = detail.followed ?? isFollowed
             if isSelf {

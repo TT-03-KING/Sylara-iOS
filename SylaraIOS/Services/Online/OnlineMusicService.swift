@@ -58,7 +58,7 @@ final class OnlineMusicService {
     /// 个人主页的统计数字（等级/听歌/关注/粉丝）。这些数字 rarely change in a
     /// session, but `userDetail` 的三级回退失败时要发三次请求；没有缓存时每次
     /// 切回「我的」都会重放这一串，页面明显卡顿。
-    @ObservationIgnored private var userDetailCache: [Int64: (profile: OnlineUserProfile, at: Date)] = [:]
+    @ObservationIgnored private var userDetailCache: [Int64: CachedUserDetail] = [:]
 
     /// Tracks the provider said cannot be played, with the reason.
     ///

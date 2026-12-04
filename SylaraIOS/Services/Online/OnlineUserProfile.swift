@@ -223,6 +223,14 @@ extension NeteaseMusicProvider {
     }
 }
 
+/// A fetched profile plus when it was fetched, so the cache can expire it.
+/// A named struct rather than a tuple: tuple-valued dictionaries and the
+/// member access on them are a needless tax on the type checker.
+struct CachedUserDetail {
+    let profile: OnlineUserProfile
+    let fetchedAt: Date
+}
+
 /// How long a fetched profile's stats stay fresh when re-entering the profile
 /// screen. Outside the `@Observable` class so it needs no wrapper attribute.
 private let userDetailTTL: TimeInterval = 5 * 60
@@ -253,13 +261,15 @@ extension OnlineMusicService {
     /// 下拉刷新走 `userDetail` 原路绕过缓存，用户仍可强制更新。
     func cachedUserDetail(userID: Int64) async throws -> OnlineUserProfile {
         let now = Date()
-        if let hit = userDetailCache[userID],
-           now.timeIntervalSince(hit.at) < userDetailTTL {
-            return hit.profile
+        if let hit = userDetailCache[userID] {
+            let age = now.timeIntervalSince(hit.fetchedAt)
+            if age < userDetailTTL {
+                return hit.profile
+            }
         }
         let detail = try await userDetail(userID: userID)
         if detail.level != nil || detail.listenSongs != nil || detail.followersCount != nil {
-            userDetailCache[userID] = (detail, now)
+            userDetailCache[userID] = CachedUserDetail(profile: detail, fetchedAt: now)
         }
         return detail
     }
