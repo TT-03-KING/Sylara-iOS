@@ -4,12 +4,9 @@
 # 送 500 macOS 分钟。两个平台额度独立，排队时互相轮换。
 #
 # Setup:
-#   1. Bitrise App → Settings → YML → 改为 "Using the bitrise.yml file in the
-#      repository"，路径默认 bitrise.yml（即本文件）
-#   2. Workflow → Stack & Machinery → 选 Apple Silicon 的 M2 Pro Medium
-#   3. Workflow → Triggers → 关掉 push 触发（只留手动 Start build），
-#      push.bat 的提交信息已带 [skip ci]，双保险
-#   4. 手动 Start build → Artifacts 页下载 Sylara-unsigned.ipa
+#   1. 本 App 的配置来源已切换为 "bitrise.yml in the repository"（即本文件），
+#      仓库里改动推送即生效，无需在 Bitrise 编辑器里再改。
+#   2. 手动 Start build → Artifacts 页下载 Sylara-unsigned.ipa
 #
 # Notes:
 #   * 本仓库没有 .xcodeproj，由 XcodeGen 现场生成（project.yml）。XcodeGen 的
@@ -17,6 +14,10 @@
 #     的做法一致。
 #   * 下载 xcodegen.zip 而不是 brew install：brew 首次要拉几百 MB 依赖，热缓存的
 #     release 压缩包稳定在十秒级别。
+#   * 构建产物放进 $BITRISE_DEPLOY_DIR（Bitrise 标准部署目录）由 deploy 步骤
+#     自动上传；这个栈不导出 BITRISE_SOURCE，任何脚本都不要依赖它。
+#   * 机器沿用向导默认的 g2.mac.large；g2.mac.pro.medium 在 Hobby 档无效。
+#   * 无 triggers 块 = 不响应 push/PR，只在面板手动 Start build 时消耗分钟数。
 #   * 构建产物与日志路径和 codemagic.yaml 相同，两边的排障经验通用。
 
 format_version: "13"
@@ -27,15 +28,13 @@ workflows:
   ios-unsigned:
     description: |
       Sylara unsigned IPA — mirrors codemagic.yaml (xcodegen → xcodebuild → zip).
-      Manual trigger only; see the header notes for stack/trigger setup.
-meta:
-  bitrise.io:
-    # 机器与 Xcode 版本沿用 Bitrise 向导给 Hobby 档选的默认值。实测
-    # g2.mac.pro.medium 在该档位无效（保存即报 Invalid machine type）。
-    stack: osx-xcode-27.2.x
-    machine_type_id: g2.mac.large
+      Manual trigger only.
+    meta:
+      bitrise.io:
+        stack: osx-xcode-27.2.x
+        machine_type_id: g2.mac.large
     steps:
-      - git-clone@4: {}
+      - git-clone@8: {}
 
       - script@1:
           title: Generate Xcode project (XcodeGen)
