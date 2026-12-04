@@ -90,13 +90,14 @@ meta:
                 rm -rf artifact
                 mkdir -p artifact/Payload
                 cp -R "$APP" artifact/Payload/
-                cd artifact
-                zip -qry Sylara-unsigned.ipa Payload
-                ls -lh Sylara-unsigned.ipa
+                zip -qry artifact/Sylara-unsigned.ipa Payload
+                ls -lh artifact/Sylara-unsigned.ipa
+                # 放进 Bitrise 的标准部署目录：deploy 步骤自动上传这里的一切，
+                # 不依赖任何路径变量（这个栈连 BITRISE_SOURCE 都不导出）。
+                test -n "$BITRISE_DEPLOY_DIR"
+                cp artifact/Sylara-unsigned.ipa "$BITRISE_DEPLOY_DIR/"
+                cp build.log "$BITRISE_DEPLOY_DIR/"
 
       - deploy-to-bitrise-io@2:
           title: Deploy artifacts
-          inputs:
-            - deploy_path: |-
-                artifact/Sylara-unsigned.ipa
-                build.log
+          inputs: {}
