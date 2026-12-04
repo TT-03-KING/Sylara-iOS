@@ -321,13 +321,6 @@ struct PlaybackQueueContent: View {
         }
     }
 
-    private func binding(for mode: PlaybackMode) -> Binding<PlaybackMode> {
-        Binding(
-            get: { mode },
-            set: { player.playbackMode = $0 }
-        )
-    }
-
     private func controlLabel(icon: String, title: String, highlighted: Bool) -> some View {
         HStack(spacing: Sp.xs + 2) {
             Image(systemName: icon)
@@ -335,9 +328,6 @@ struct PlaybackQueueContent: View {
             Text(title)
                 .font(.subheadline.weight(.medium))
                 .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .bold))
-                .opacity(0.6)
         }
         .padding(.horizontal, Sp.l)
         .frame(maxWidth: .infinity, minHeight: 52)

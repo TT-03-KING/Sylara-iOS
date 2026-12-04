@@ -84,10 +84,6 @@ final class AudioPlayerService {
         didSet {
             UserDefaults.standard.set(playbackMode.rawValue, forKey: SettingKey.playbackMode.rawValue)
             rebuildQueue(keepingCurrentSong: true)
-            if playbackMode == .heartFeel, currentSong?.source != .online {
-                // 心动围绕在线歌曲生长；本地队列不动，等切到在线歌自动生效。
-                library.notify("心动模式跟随在线歌曲，当前是本地队列，切到在线播放后自动生效")
-            }
             startHeartFeelTopUpIfNeeded()
         }
     }
@@ -935,7 +931,9 @@ final class AudioPlayerService {
     private func resumeIfNeeded(_ resumePlayback: Bool) {
         guard resumePlayback, backend == .avPlayer, let avPlayer else { return }
         guard avPlayer.timeControlStatus != .playing else { return }
-        startPlaybackWithFade()
+        // 恢复暂停保持 0.09 s 的短斜坡：交叉淡入是为"两首歌接缝"设计的，
+        // 恢复播放不该等 3 s 才到正常音量。
+        startPlaybackWithFade(crossfadeFadeIn: false)
     }
 
     func seek(by delta: TimeInterval) {
@@ -951,17 +949,21 @@ final class AudioPlayerService {
         playbackMode = all[(index + 1) % all.count]
     }
 
-    // MARK: - 心动模式
+    // MARK: - 相似歌曲补队列（随机 + 心动共用）
 
-    /// 心动模式：围绕正在播的在线歌曲，把相似歌曲随机插进队列中段。
+    /// 把相似歌曲随机插进队列中段。
     ///
-    /// 不是"队尾补充"——每首歌播起后取一次相似歌，过滤掉已在队列里的，逐条
-    /// 插到当前歌曲之后（含队尾）的随机位置。越往后听，队列越像一张围绕你
-    /// 口味长出来的歌单。本地歌不触发；每首歌只补一次；一次最多 8 首。
+    /// 随机与心动两种模式共用：随机是"固定随机"（队列顺序定了就不变），插进
+    /// 相似歌不会破坏已定的顺序，只会让中段慢慢长出同类——陈粒《虚拟》后面
+    /// 随机位置冒出陈粒《走马》。心动则是这个行为的专属开关。
+    ///
+    /// 每首歌播起后取一次（`heartFeelSeededFor` 防重复），过滤已在队列的，
+    /// 逐条插到当前歌之后（含队尾）的随机位置。曲源 id 在线歌直接取，
+    /// 本地歌走评论那套搜索匹配（同标题/歌手/时长，带缓存）——匹配不到在线
+    /// 对应版本的本地歌没有曲源，跳过。一次最多 8 首，失败静默，下首再试。
     func startHeartFeelTopUpIfNeeded() {
-        guard playbackMode == .heartFeel else { return }
-        guard let song = currentSong, song.source == .online,
-              let externalID = song.externalID, !externalID.isEmpty else { return }
+        guard playbackMode == .random || playbackMode == .heartFeel else { return }
+        guard let song = currentSong else { return }
         guard heartFeelSeededFor != song.id else { return }
         heartFeelSeededFor = song.id
         let seedSong = song
@@ -969,8 +971,13 @@ final class AudioPlayerService {
         heartFeelTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let tracks = try await self.onlineService.similarTracks(for: seedSong)
-                guard !Task.isCancelled, self.playbackMode == .heartFeel,
+                // 本地歌先花一次搜索匹配到网易云的对应版本，再拿相似歌。
+                guard let sourceID = await self.onlineService.similarSourceExternalID(for: seedSong) else {
+                    return
+                }
+                let tracks = try await self.onlineService.similarTracks(externalID: sourceID)
+                guard !Task.isCancelled,
+                      self.playbackMode == .random || self.playbackMode == .heartFeel,
                       self.currentSong?.id == seedSong.id else { return }
                 let fresh = tracks.filter { track in
                     !self.queue.contains { $0.externalID == track.externalID }
@@ -985,11 +992,12 @@ final class AudioPlayerService {
                 ) { track in
                     await self.onlineService.artworkData(for: track)
                 }
-                guard !Task.isCancelled, self.playbackMode == .heartFeel else { return }
+                guard !Task.isCancelled,
+                      self.playbackMode == .random || self.playbackMode == .heartFeel else { return }
                 self.insertHeartFeelSongs(songs)
-                AppLog.log("Heart-feel: inserted \(songs.count) similar songs")
+                AppLog.log("Heart-feel: inserted \(songs.count) similar songs for '\(seedSong.title)'")
             } catch {
-                // 推荐失败不发声：心动只是队列的一个生长方向，不是一条必须
+                // 推荐失败不发声：补队列只是队列的一个生长方向，不是一条必须
                 // 成功的请求。下一首歌播起时会再试。
                 AppLog.log("Heart-feel top-up failed: \(error.localizedDescription)")
             }
@@ -1580,7 +1588,7 @@ final class AudioPlayerService {
         defer { isRebuildingForSeek = false }
         do {
             try activateAudioSession()
-            startPlaybackWithFade()
+            startPlaybackWithFade(crossfadeFadeIn: true)
         } catch {
             isPlaying = false
             AppLog.log("AVPlayer start failed: \(error.localizedDescription)")
@@ -1641,13 +1649,14 @@ final class AudioPlayerService {
     /// produces, which is audible as a faint click on loud masters and after a
     /// pause; a short ramp removes it without making the start feel slow.
     /// `AVPlayer.volume` has no fade-aware setter, so the ramp is stepped.
-    /// 交叉淡入淡出开启时，淡入用同一时长，与旧曲的淡出对称重叠。
-    private func startPlaybackWithFade() {
+    /// `crossfadeFadeIn` 用于歌曲接缝：交叉淡入淡出开启时，淡入用同一时长，
+    /// 与旧曲的淡出对称重叠。暂停恢复等非接缝场景保持短斜坡。
+    private func startPlaybackWithFade(crossfadeFadeIn: Bool) {
         guard let avPlayer else { return }
         let target = Float(rate)
         avPlayer.volume = 0
         avPlayer.rate = target
-        let fade = settings.playerCrossfadeSeconds
+        let fade = crossfadeFadeIn ? settings.playerCrossfadeSeconds : 0
         if fade > 0 {
             let steps = 30
             let interval = fade / Double(steps)
@@ -2252,7 +2261,7 @@ final class AudioPlayerService {
             ) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.repeatMode == .one else { return }
-                    self.startPlaybackWithFade()
+                    self.startPlaybackWithFade(crossfadeFadeIn: true)
                 }
             }
         case .systemPlayer:

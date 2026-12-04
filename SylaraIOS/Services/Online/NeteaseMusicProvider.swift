@@ -170,8 +170,8 @@ struct NeteaseMusicProvider: OnlineMusicProvider {
 
     /// 相似歌曲——心动模式的曲源。`v1/discovery/simiSong` 是 weapi 老接口，
     /// 返回老字段形状（name/artists/album/duration），与搜索共用 `RawSong`
-    /// 解析。无结果或 id 非数字时返回空数组而不是抛错：调用方（心动补队列）
-    /// 把空结果当"这次没有推荐"处理即可。
+    /// 解析。id 无效时返回空数组而不是抛错：调用方（心动补队列）把空结果当
+    /// "这次没有推荐"处理即可。
     func similarTracks(externalID: String, limit: Int = 30) async throws -> [OnlineTrack] {
         guard let songID = Int(externalID.trimmingCharacters(in: .whitespaces)), songID > 0 else {
             return []

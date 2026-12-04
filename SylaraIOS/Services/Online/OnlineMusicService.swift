@@ -1602,12 +1602,20 @@ final class OnlineMusicService {
         return await artworkData(forURL: url)
     }
 
-    /// 心动模式曲源：一首在线歌的相似歌曲。仅内容账号可用；本地歌直接给空
-    /// （心动对本地队列不生效）。失败抛给调用方由它决定降级行为。
-    func similarTracks(for song: Song) async throws -> [OnlineTrack] {
+    /// 心动模式曲源：按曲源 id 取相似歌曲。仅内容账号可用；失败抛给调用方
+    /// 由它决定降级行为。
+    func similarTracks(externalID: String) async throws -> [OnlineTrack] {
         guard let contentAPI else { throw OnlineMusicError.notConfigured }
-        guard song.source == .online, let externalID = song.externalID else { return [] }
         return try await contentAPI.similarTracks(externalID: externalID)
+    }
+
+    /// 相似歌曲的曲源 id：在线歌直接取 externalID；本地歌走评论那套搜索匹配
+    /// （同标题/歌手/时长，带缓存）。找不到在线对应版本时返回 nil——这种歌
+    /// 没有可生长的曲源，跳过即可。
+    func similarSourceExternalID(for song: Song) async -> String? {
+        if let externalID = song.externalID, !externalID.isEmpty { return externalID }
+        if case .track(let id) = await commentLookup(for: song) { return id }
+        return nil
     }
 
     /// Downloads a cover by URL.
