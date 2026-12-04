@@ -28,11 +28,12 @@ workflows:
     description: |
       Sylara unsigned IPA — mirrors codemagic.yaml (xcodegen → xcodebuild → zip).
       Manual trigger only; see the header notes for stack/trigger setup.
-    meta:
-      bitrise.io:
-        # M2 Pro Medium = Hobby 免费档的 macOS 机器。如果这个 id 在你的
-        # 工作区不可用，删掉 machine_type_id 这一行，去 UI 里选 stack。
-        machine_type_id: g2.mac.pro.medium
+meta:
+  bitrise.io:
+    # 机器与 Xcode 版本沿用 Bitrise 向导给 Hobby 档选的默认值。实测
+    # g2.mac.pro.medium 在该档位无效（保存即报 Invalid machine type）。
+    stack: osx-xcode-27.2.x
+    machine_type_id: g2.mac.large
     steps:
       - git-clone@4: {}
 
