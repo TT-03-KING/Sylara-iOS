@@ -261,36 +261,13 @@ extension NeteaseMusicProvider {
             let nested = ["fromUser", "user", "sender", "noticeAccount", "noticeUser", "from", "account"]
                 .compactMap { raw[$0] as? [String: Any] }
                 .first
-            let uid = int64(nested?["userId"])
-                ?? int64(nested?["uid"])
-                ?? int64(nested?["id"])
-                ?? int64(nested?["user"])
-                ?? int64(raw["userId"])
-                ?? int64(raw["uid"])
-                ?? int64(raw["userID"])
-                ?? int64(raw["fromUserId"])
-                ?? int64(raw["senderId"])
-                ?? int64(raw["senderUid"])
-                ?? int64(raw["fromUser"])
-                ?? int64(raw["user"])
-                ?? int64(raw["from"])
-                ?? int64(raw["account"])
-                ?? nestedInt(raw, "noticeAccount", "userId")
-            guard let uid = uid, uid > 0 else { continue }
+            // A loop rather than one long `??` chain: fourteen optional
+            // overloads in a single expression made the compiler give up with
+            // "unable to type-check this expression in reasonable time".
+            guard let uid = noticeSenderID(raw, nested: nested), uid > 0 else { continue }
 
-            let nickname = string(nested?["nickname"])
-                ?? string(nested?["nickName"])
-                ?? string(nested?["name"])
-                ?? nestedString(raw, "noticeAccount", "nickname")
-                ?? nestedString(raw, "fromUser", "nickname")
-                ?? string(raw["nickname"])
-                ?? string(raw["nickName"])
-                ?? ""
-            let avatar = string(nested?["avatarUrl"])
-                ?? string(nested?["avatar"])
-                ?? nestedString(raw, "noticeAccount", "avatarUrl")
-                ?? nestedString(raw, "fromUser", "avatarUrl")
-                ?? string(raw["avatarUrl"])
+            let nickname = noticeSenderText(raw, nested: nested, keys: ["nickname", "nickName", "name"])
+            let avatar = noticeSenderText(raw, nested: nested, keys: ["avatarUrl", "avatar"])
             // 同一个官方号的多条通知合成一条会话，保留最新那条的文本与时间。
             let time = milliseconds(
                 double(raw["time"]) ?? double(raw["noticeTime"]) ?? double(raw["createTime"])
@@ -362,17 +339,7 @@ extension NeteaseMusicProvider {
         for raw in rows {
             guard let content = messageText(raw), !content.isEmpty else { continue }
             let time = milliseconds(double(raw["time"]) ?? double(raw["createTime"]))
-            let from = int64(raw["from"])
-                ?? int64(raw["fromUserId"])
-                ?? int64(raw["userId"])
-                ?? int64(raw["uid"])
-                ?? int64(raw["fromUser"])
-                ?? int64((raw["fromUser"] as? [String: Any])?["userId"])
-                ?? int64((raw["fromUser"] as? [String: Any])?["uid"])
-                ?? int64((raw["fromUser"] as? [String: Any])?["id"])
-                ?? int64((raw["user"] as? [String: Any])?["userId"])
-                ?? int64((raw["user"] as? [String: Any])?["id"])
-                ?? 0
+            let from = messageSenderID(raw)
             let rawID = int64(raw["id"]) ?? int64(raw["msgId"])
             if let rawID, seen.contains(rawID) { continue }
             if let rawID { seen.insert(rawID) }
@@ -460,6 +427,66 @@ extension NeteaseMusicProvider {
     private static func nestedInt(_ raw: [String: Any], _ outerKey: String, _ innerKey: String) -> Int64? {
         guard let dict = raw[outerKey] as? [String: Any] else { return nil }
         return int64(dict[innerKey]) ?? int64(dict["uid"]) ?? int64(dict["id"])
+    }
+
+    /// First non-empty text for the given keys, inside the sender object first
+    /// and then at the row's top level (including the nested notice account).
+    private static func noticeSenderText(
+        _ raw: [String: Any],
+        nested: [String: Any]?,
+        keys: [String]
+    ) -> String {
+        if let nested {
+            for key in keys {
+                if let value = string(nested[key]) { return value }
+            }
+        }
+        for outer in ["noticeAccount", "fromUser"] {
+            guard let dict = raw[outer] as? [String: Any] else { continue }
+            for key in keys {
+                if let value = string(dict[key]) { return value }
+            }
+        }
+        for key in keys {
+            if let value = string(raw[key]) { return value }
+        }
+        return ""
+    }
+
+    /// Sender uid of a message row. Split into statements for the same reason
+    /// as `noticeSenderID` — a long `??` chain here also times out the checker.
+    private static func messageSenderID(_ raw: [String: Any]) -> Int64 {
+        for key in ["from", "fromUserId", "userId", "uid", "fromUser"] {
+            if let value = int64(raw[key]) { return value }
+        }
+        for container in ["fromUser", "user"] {
+            guard let dict = raw[container] as? [String: Any] else { continue }
+            for key in ["userId", "uid", "id"] {
+                if let value = int64(dict[key]) { return value }
+            }
+        }
+        return 0
+    }
+
+    /// Sender uid of a notice row, tried in the order the平台 has shipped them.
+    /// Each lookup is its own statement so the type checker never sees a single
+    /// expression with a dozen `??` operators.
+    private static func noticeSenderID(
+        _ raw: [String: Any],
+        nested: [String: Any]?
+    ) -> Int64? {
+        if let nested {
+            for key in ["userId", "uid", "id", "user"] {
+                if let value = int64(nested[key]), value > 0 { return value }
+            }
+        }
+        for key in [
+            "userId", "uid", "userID", "fromUserId", "senderId", "senderUid",
+            "fromUser", "user", "from", "account"
+        ] {
+            if let value = int64(raw[key]), value > 0 { return value }
+        }
+        return nestedInt(raw, "noticeAccount", "userId")
     }
 
     private static func int64(_ value: Any?) -> Int64? {        switch value {
