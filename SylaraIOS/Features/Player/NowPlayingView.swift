@@ -69,10 +69,9 @@ struct NowPlayingView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // 面板切换带方向感：歌词从右侧进出，队列从底部升起，封面从
-                // 左侧回位——替代之前的瞬间替换（.identity 是为了解决旧版
-                // 透明度过渡的"残影"，位移过渡不会残影）。
-                .transition(panelTransition(for: activePanel))
+                // 瞬间替换，不用过渡动画：歌词/队列是整页内容，位移过渡在大
+                // 视图上会掉帧（实测卡顿），透明度过渡又会叠出残影。
+                .transition(.identity)
                 .id(activePanel)
 
                 bottomChrome
@@ -870,20 +869,6 @@ struct NowPlayingView: View {
     private func togglePanel(_ panel: NowPlayingPanel) {
         withAnimation(Motion.panel) {
             activePanel = activePanel == panel ? .none : panel
-        }
-    }
-
-    /// 每个面板自己的进出方向。旧面板离场用它被创建时挂的方向（离场动画读
-    /// 的是它自己的 transition），所以歌词退向右侧、队列沉回底部、封面从
-    /// 左侧滑回，三个方向天然成对。
-    private func panelTransition(for panel: NowPlayingPanel) -> AnyTransition {
-        switch panel {
-        case .none:
-            return .move(edge: .leading)
-        case .lyrics:
-            return .move(edge: .trailing)
-        case .queue:
-            return .move(edge: .bottom)
         }
     }
 
