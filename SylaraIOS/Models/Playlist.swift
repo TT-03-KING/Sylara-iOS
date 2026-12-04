@@ -15,6 +15,9 @@ final class Playlist {
     /// a strong reference to a row that the user is free to delete. A missing id
     /// simply falls back to the automatic cover.
     var coverSongID: UUID?
+    /// 用户从相册挑的照片封面（压缩后的 JPEG）。优先级高于 `coverSongID`；
+    /// nil = 用歌曲封面。SwiftData 对新增可选列做轻量迁移。
+    @Attribute(.externalStorage) var customCoverData: Data?
 
     init(id: UUID = UUID(), name: String) {
         self.id = id
@@ -23,6 +26,7 @@ final class Playlist {
         self.updatedAt = Date()
         self.items = []
         self.coverSongID = nil
+        self.customCoverData = nil
     }
 
     var orderedItems: [PlaylistItem] {
@@ -56,12 +60,19 @@ final class Playlist {
 
     /// True when the cover came from an explicit user choice.
     var hasCustomCover: Bool {
+        if customCoverData != nil { return true }
         guard let coverSongID else { return false }
         return items.contains { $0.song?.id == coverSongID }
     }
 
     func setCoverSong(_ song: Song?) {
         coverSongID = song?.id
+        updatedAt = Date()
+    }
+
+    /// 设置或清除相册照片封面。传 nil 恢复自动封面。
+    func setCustomCoverData(_ data: Data?) {
+        customCoverData = data
         updatedAt = Date()
     }
 }

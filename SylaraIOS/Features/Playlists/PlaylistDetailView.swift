@@ -246,10 +246,9 @@ struct PlaylistDetailView: View {
 
     /// Everything that acts on the whole playlist, in one trailing menu.
     ///
-    /// Play and sort lead the menu: they are the two most frequent actions, so
-    /// they sit at the top where the thumb lands first. The rest follow in
-    /// ascending label length, and the destructive action sits alone at the
-    /// bottom behind a divider.
+    /// 顶层只留高频动作：播放、选择、排序。添加/封面/重命名/导出这类低频
+    /// 管理动作收进「歌单管理」子菜单，删除单独沉底——之前 9 项平铺一屏，
+    /// 找一项要扫完整张菜单。
     @ViewBuilder
     private func playlistActionsMenu(isEmpty: Bool) -> some View {
         Menu {
@@ -289,39 +288,43 @@ struct PlaylistDetailView: View {
                     Label(isSelecting ? "完成" : "选择", systemImage: "checkmark.circle")
                 }
             }
-            // 4 characters.
-            Button {
-                exportPlaylist()
-            } label: {
-                Label("导出歌单", systemImage: "square.and.arrow.up")
-            }
-            // 4 characters.
-            Button {
-                sheet = .addSongs
-            } label: {
-                Label("添加歌曲", systemImage: "plus")
-            }
-            // 5 characters.
-            Button {
-                sheet = .coverPicker
-            } label: {
-                Label("选择封面", systemImage: "photo.on.rectangle")
-            }
-            if playlist.hasCustomCover {
-                // 6 characters.
-                Button {
-                    library.setPlaylistCover(nil, for: playlist)
-                    library.notify("已恢复自动封面")
+
+            Section("歌单管理") {
+                Menu {
+                    Button {
+                        sheet = .coverPicker
+                    } label: {
+                        Label("选择封面", systemImage: "photo.on.rectangle")
+                    }
+                    if playlist.hasCustomCover {
+                        Button(role: .destructive) {
+                            library.setPlaylistCover(nil, for: playlist)
+                            library.setPlaylistCoverPhoto(nil, for: playlist)
+                            library.notify("已恢复自动封面")
+                        } label: {
+                            Label("恢复自动封面", systemImage: "arrow.uturn.backward")
+                        }
+                    }
                 } label: {
-                    Label("恢复自动封面", systemImage: "arrow.uturn.backward")
+                    Label("封面", systemImage: "photo.on.rectangle")
                 }
-            }
-            // 6 characters.
-            Button {
-                renameText = playlist.name
-                showsRename = true
-            } label: {
-                Label("重命名歌单", systemImage: "pencil")
+
+                Button {
+                    renameText = playlist.name
+                    showsRename = true
+                } label: {
+                    Label("重命名", systemImage: "pencil")
+                }
+                Button {
+                    exportPlaylist()
+                } label: {
+                    Label("导出歌单", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    sheet = .addSongs
+                } label: {
+                    Label("添加歌曲", systemImage: "plus")
+                }
             }
 
             Divider()

@@ -197,7 +197,12 @@ struct PlaylistsView: View {
         case .grid:
             ScrollView {
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 150), spacing: 15)],
+                    // 固定三列（adaptive(150) 在手机上只会排两列）。
+                    columns: [
+                        GridItem(.flexible(), spacing: Sp.m),
+                        GridItem(.flexible(), spacing: Sp.m),
+                        GridItem(.flexible(), spacing: Sp.m)
+                    ],
                     spacing: 16
                 ) {
                     ForEach(playlists) { playlist in
@@ -306,7 +311,7 @@ private struct PlaylistRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            ArtworkView(song: playlist.coverSong, cornerRadius: 11)
+            PlaylistCoverView(playlist: playlist, cornerRadius: 11)
                 .frame(width: 60, height: 60)
 
             VStack(alignment: .leading, spacing: 5) {
@@ -344,16 +349,20 @@ private struct PlaylistGridCell: View {
     let playlist: Playlist
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ArtworkView(song: playlist.coverSong, cornerRadius: 14)
+        VStack(spacing: 8) {
+            PlaylistCoverView(playlist: playlist, cornerRadius: 14)
 
             Text(playlist.name)
                 .font(.system(size: 15, weight: .semibold))
                 .lineLimit(1)
+                .multilineTextAlignment(.center)
             Text("\(playlist.items.count) 首歌曲")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .multilineTextAlignment(.center)
         }
+        .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
     }
 }

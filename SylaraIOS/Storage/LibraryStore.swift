@@ -1368,6 +1368,12 @@ final class LibraryStore {
         persist("保存歌单封面失败")
     }
 
+    /// 设置或清除相册照片封面（JPEG 压缩数据）。
+    func setPlaylistCoverPhoto(_ data: Data?, for playlist: Playlist) {
+        playlist.setCustomCoverData(data)
+        persist("保存歌单封面失败")
+    }
+
     func addSongs(_ songs: [Song], to playlist: Playlist) {
         let inserted = insertSongs(songs, into: playlist)
         do {

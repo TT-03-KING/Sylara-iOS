@@ -31,7 +31,7 @@ struct PlaylistPickerSheet: View {
                             dismiss()
                         } label: {
                             HStack(spacing: 12) {
-                                ArtworkView(song: playlist.coverSong, cornerRadius: 9)
+                                PlaylistCoverView(playlist: playlist, cornerRadius: 9)
                                     .frame(width: 46, height: 46)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(playlist.name)
