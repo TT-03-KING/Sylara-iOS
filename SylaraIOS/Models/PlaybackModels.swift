@@ -10,6 +10,9 @@ enum PlaybackMode: String, Codable, CaseIterable, Identifiable {
     /// of anyone who had picked 固定随机. The retired 真随机 ("trueRandom") has no
     /// case any more; `stored(_:)` maps it onto this one.
     case random = "stableRandom"
+    /// 心动模式：围绕正在播的在线歌曲，把相似歌曲随机插进队列中段（不是队尾
+    /// 补充）。对本地队列不生效——本地歌保持原顺序播放。
+    case heartFeel
 
     var id: String { rawValue }
 
@@ -19,6 +22,8 @@ enum PlaybackMode: String, Codable, CaseIterable, Identifiable {
             return "顺序播放"
         case .random:
             return "随机播放"
+        case .heartFeel:
+            return "心动模式"
         }
     }
 
@@ -28,6 +33,8 @@ enum PlaybackMode: String, Codable, CaseIterable, Identifiable {
             return "arrow.right"
         case .random:
             return "shuffle"
+        case .heartFeel:
+            return "heart.fill"
         }
     }
 

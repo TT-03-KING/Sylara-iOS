@@ -84,6 +84,11 @@ final class AudioPlayerService {
         didSet {
             UserDefaults.standard.set(playbackMode.rawValue, forKey: SettingKey.playbackMode.rawValue)
             rebuildQueue(keepingCurrentSong: true)
+            if playbackMode == .heartFeel, currentSong?.source != .online {
+                // 心动围绕在线歌曲生长；本地队列不动，等切到在线歌自动生效。
+                library.notify("心动模式跟随在线歌曲，当前是本地队列，切到在线播放后自动生效")
+            }
+            startHeartFeelTopUpIfNeeded()
         }
     }
     var repeatMode: RepeatMode {
@@ -112,6 +117,9 @@ final class AudioPlayerService {
     /// 本首歌已经提前交叉切换过一次。防止淡出窗口内的多个 tick 重复触发切歌，
     /// 也防止往回 seek 后又重复触发——重新进入窗口前它会被复位。
     @ObservationIgnored private var crossfadeTriggered = false
+    /// 心动模式的在途补队列任务与"这首歌已经补过"的标记。
+    @ObservationIgnored private var heartFeelTask: Task<Void, Never>?
+    @ObservationIgnored private var heartFeelSeededFor: UUID?
     @ObservationIgnored private let systemPlayer = MPMusicPlayerController.applicationQueuePlayer
     /// The persistent ids last handed to `setQueue(with:)`, in order.
     ///
@@ -339,6 +347,9 @@ final class AudioPlayerService {
             // so the opening track has to be chosen here — otherwise "播放全部"
             // in random mode always opened on track one.
             return songs.randomElement()
+        case .heartFeel:
+            // 心动围绕起点生长：先从列表第一首开起，随后的相似歌会插进队列。
+            return songs.first
         }
     }
 
@@ -938,6 +949,72 @@ final class AudioPlayerService {
             return
         }
         playbackMode = all[(index + 1) % all.count]
+    }
+
+    // MARK: - 心动模式
+
+    /// 心动模式：围绕正在播的在线歌曲，把相似歌曲随机插进队列中段。
+    ///
+    /// 不是"队尾补充"——每首歌播起后取一次相似歌，过滤掉已在队列里的，逐条
+    /// 插到当前歌曲之后（含队尾）的随机位置。越往后听，队列越像一张围绕你
+    /// 口味长出来的歌单。本地歌不触发；每首歌只补一次；一次最多 8 首。
+    func startHeartFeelTopUpIfNeeded() {
+        guard playbackMode == .heartFeel else { return }
+        guard let song = currentSong, song.source == .online,
+              let externalID = song.externalID, !externalID.isEmpty else { return }
+        guard heartFeelSeededFor != song.id else { return }
+        heartFeelSeededFor = song.id
+        let seedSong = song
+        heartFeelTask?.cancel()
+        heartFeelTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let tracks = try await self.onlineService.similarTracks(for: seedSong)
+                guard !Task.isCancelled, self.playbackMode == .heartFeel,
+                      self.currentSong?.id == seedSong.id else { return }
+                let fresh = tracks.filter { track in
+                    !self.queue.contains { $0.externalID == track.externalID }
+                }
+                let seeded = Array(fresh.prefix(8))
+                guard !seeded.isEmpty else { return }
+                // 落库拿到队列用的 Song 行（不拉封面：它们播到时自会取）。
+                let songs = await self.library.addOnlineSongs(
+                    seeded,
+                    announce: false,
+                    fetchArtwork: false
+                ) { track in
+                    await self.onlineService.artworkData(for: track)
+                }
+                guard !Task.isCancelled, self.playbackMode == .heartFeel else { return }
+                self.insertHeartFeelSongs(songs)
+                AppLog.log("Heart-feel: inserted \(songs.count) similar songs")
+            } catch {
+                // 推荐失败不发声：心动只是队列的一个生长方向，不是一条必须
+                // 成功的请求。下一首歌播起时会再试。
+                AppLog.log("Heart-feel top-up failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// 把补进来的歌逐条插到"当前歌之后"的随机位置。
+    ///
+    /// 插入点全部落在 `currentIndex` 之后，`currentIndex` 本身不用移动；
+    /// `queueRevision += 1` 让 pendingNext/Previous 失效——这是队列重排的既定
+    /// 约定，跳歌不会因此跳错。
+    private func insertHeartFeelSongs(_ songs: [Song]) {
+        guard !songs.isEmpty else { return }
+        if let currentIndex {
+            var lower = currentIndex + 1
+            for song in songs {
+                let upper = max(lower, queue.count)
+                let position = Int.random(in: lower...upper)
+                queue.insert(song, at: position)
+                lower = position + 1
+            }
+        } else {
+            queue.append(contentsOf: songs)
+        }
+        queueRevision += 1
     }
 
     func cycleRepeatMode() {
@@ -1668,6 +1745,9 @@ final class AudioPlayerService {
             bufferWatchdog?.cancel()
             bufferWatchdog = nil
             isBuffering = false
+            // 心动模式以"这首歌真的开始播了"为信号补队列——此时 currentSong
+            // 与队列都已就位，接口慢半拍也不会插到上一首歌的后面。
+            startHeartFeelTopUpIfNeeded()
             if !isPlaying || forced {
                 isPlaying = true
                 syncPlaybackAnchor()
@@ -2249,7 +2329,9 @@ final class AudioPlayerService {
     }
 
     private func orderedQueue(from songs: [Song], keepingFirst song: Song) -> [Song] {
-        guard playbackMode != .sequential else {
+        // 心动和顺序一样保持列表原序：心动的"随机感"来自随后随机插入的相似
+        // 歌，而不是对用户挑好的队列整体洗牌。
+        guard playbackMode == .random else {
             return songs
         }
         var shuffled = songs.filter { $0.id != song.id }.shuffled()

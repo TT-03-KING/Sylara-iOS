@@ -231,6 +231,7 @@ struct PlaylistDetailView: View {
         switch player.playbackMode {
         case .sequential: return "play.fill"
         case .random: return "shuffle"
+        case .heartFeel: return "heart.fill"
         }
     }
 
@@ -239,6 +240,7 @@ struct PlaylistDetailView: View {
         switch player.playbackMode {
         case .sequential: return "播放全部"
         case .random: return "随机播放全部"
+        case .heartFeel: return "心动播放"
         }
     }
 

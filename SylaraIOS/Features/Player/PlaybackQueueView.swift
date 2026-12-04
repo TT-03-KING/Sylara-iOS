@@ -276,12 +276,9 @@ struct PlaybackQueueContent: View {
     /// The mode picker reads as a choice, not as four peer buttons.
     private var modeControls: some View {
         HStack(spacing: Sp.s) {
-            Menu {
-                Picker("播放模式", selection: binding(for: player.playbackMode)) {
-                    ForEach(PlaybackMode.allCases) { mode in
-                        Label(mode.title, systemImage: mode.icon).tag(mode)
-                    }
-                }
+            // 点击循环，与循环模式同一个交互：顺序 → 随机 → 心动 → 顺序。
+            Button {
+                player.cyclePlaybackMode()
             } label: {
                 controlLabel(
                     icon: player.playbackMode.icon,
@@ -290,6 +287,7 @@ struct PlaybackQueueContent: View {
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(player.playbackMode.title)
 
             Button {
                 player.cycleRepeatMode()
@@ -311,6 +309,7 @@ struct PlaybackQueueContent: View {
         switch player.playbackMode {
         case .sequential: return "按顺序"
         case .random: return "随机"
+        case .heartFeel: return "心动"
         }
     }
 

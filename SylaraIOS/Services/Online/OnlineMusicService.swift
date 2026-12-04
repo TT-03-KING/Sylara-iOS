@@ -1602,6 +1602,14 @@ final class OnlineMusicService {
         return await artworkData(forURL: url)
     }
 
+    /// 心动模式曲源：一首在线歌的相似歌曲。仅内容账号可用；本地歌直接给空
+    /// （心动对本地队列不生效）。失败抛给调用方由它决定降级行为。
+    func similarTracks(for song: Song) async throws -> [OnlineTrack] {
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        guard song.source == .online, let externalID = song.externalID else { return [] }
+        return try await contentAPI.similarTracks(externalID: externalID)
+    }
+
     /// Downloads a cover by URL.
     ///
     /// The player needs this: a song in an online queue is a `Song` row, not an
