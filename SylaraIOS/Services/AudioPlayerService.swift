@@ -307,10 +307,21 @@ final class AudioPlayerService {
         return queue[index]
     }
 
+    /// 「继续收听」卡片用的队列标题。它不是来源本身——卡片播放时会换成歌曲
+    /// 记住的 `lastSourceTitle`（上次真正播放它的列表），并跳过来源覆写。
+    static let resumeSourceTitle = "继续收听"
+
     func play(song: Song, in songs: [Song], title: String) {
         let normalizedQueue = Song.uniqueList(songs.isEmpty ? [song] : songs)
         sourceQueue = normalizedQueue
-        queueTitle = title
+        if title == Self.resumeSourceTitle {
+            // "从上次的地方接着听"：来源显示这首歌上次真正被播放的队列，
+            // 而不是把「继续收听」四个字盖上去；也不覆盖它记住的来源。
+            queueTitle = song.lastSourceTitle ?? title
+        } else {
+            queueTitle = title
+            song.lastSourceTitle = title
+        }
         queue = orderedQueue(from: normalizedQueue, keepingFirst: song)
         queueRevision += 1
         currentIndex = queue.firstIndex(where: { $0.id == song.id }) ?? 0

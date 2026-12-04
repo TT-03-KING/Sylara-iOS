@@ -59,10 +59,9 @@ struct LibraryView: View {
     /// as long as a song was playing.
     @State private var displayedSongs: [Song] = []
 
-    /// 曲库首页头部的两个横向卡片列。缓存成状态而不是每次 body 重算：
+    /// 曲库首页头部的横向卡片列。缓存成状态而不是每次 body 重算：
     /// 播放中的歌曲每 0.2 s 发一次进度更新，头部若内联排序整个曲库，
     /// 播放期间就会以那个频率全量排序。
-    @State private var recentlyPlayed: [Song] = []
     @State private var recentlyAdded: [Song] = []
 
     private var filteredSongs: [Song] { displayedSongs }
@@ -297,24 +296,14 @@ struct LibraryView: View {
 
     // MARK: - 曲库首页头部
 
-    /// 内容驱动的首页头部：继续收听 + 最近添加。
-    ///
-    /// 数据全部来自本地库已有的字段（`lastPlayedAt` / `dateAdded`），没有任何
-    /// 新请求。打开 App 第一眼是封面卡片而不是文件列表。搜索时整块让位，
-    /// 不和结果列表抢屏幕。
+    /// 最近添加的横向卡片排。继续收听移去了在线首页（它更像"接着上次"的
+    /// 在线场景）；曲库保留导入视角的"最近添加"。搜索时整块让位。
     @ViewBuilder
     private var libraryHeader: some View {
-        if !recentlyPlayed.isEmpty || !recentlyAdded.isEmpty {
-            VStack(alignment: .leading, spacing: Sp.m) {
-                if !recentlyPlayed.isEmpty {
-                    headerSection(title: "继续收听", songs: recentlyPlayed)
-                }
-                if !recentlyAdded.isEmpty {
-                    headerSection(title: "最近添加", songs: recentlyAdded)
-                }
-            }
-            .padding(.top, Sp.m)
-            .padding(.bottom, Sp.s)
+        if !recentlyAdded.isEmpty {
+            headerSection(title: "最近添加", songs: recentlyAdded)
+                .padding(.top, Sp.m)
+                .padding(.bottom, Sp.s)
         }
     }
 
@@ -334,10 +323,9 @@ struct LibraryView: View {
         }
     }
 
-    /// 一张头部卡片。固定 116 pt 宽的方形封面 + 单行标题/歌手，横向滑动。
+    /// 一张头部卡片。固定 116 pt 宽的方形封面 + 居中的单行标题/歌手，横向滑动。
     private func headerCard(_ song: Song, queueTitle: String) -> some View {
-        let queue = queueTitle == "继续收听" ? recentlyPlayed : recentlyAdded
-        return VStack(alignment: .leading, spacing: 5) {
+        VStack(spacing: 5) {
             ArtworkView(
                 song: song,
                 cornerRadius: CGFloat(settings.artworkCornerRadius),
@@ -347,34 +335,26 @@ struct LibraryView: View {
             Text(song.title)
                 .font(.footnote.weight(.medium))
                 .lineLimit(1)
+                .multilineTextAlignment(.center)
             Text(song.artist)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .multilineTextAlignment(.center)
         }
         .frame(width: 116)
         .contentShape(Rectangle())
         .onTapGesture {
-            player.play(song: song, in: queue, title: queueTitle)
+            player.play(song: song, in: songs, title: queueTitle)
             Self.endSearchEditing()
         }
     }
 
-    /// 重算两个头部列表。只在输入（曲库、排序版本、当前歌）变化时调用。
+    /// 重算头部列表。只在输入（曲库、排序版本、当前歌）变化时调用。
     private func refreshRecents() {
-        let local = songs
-        let played = local
-            .filter { $0.lastPlayedAt != nil }
-            .sorted {
-                ($0.lastPlayedAt ?? .distantPast) > ($1.lastPlayedAt ?? .distantPast)
-            }
-            .prefix(8)
-        let added = local
+        let added = songs
             .sorted { $0.dateAdded > $1.dateAdded }
             .prefix(12)
-        if played.map(\.id) != recentlyPlayed.map(\.id) {
-            recentlyPlayed = Array(played)
-        }
         if added.map(\.id) != recentlyAdded.map(\.id) {
             recentlyAdded = Array(added)
         }

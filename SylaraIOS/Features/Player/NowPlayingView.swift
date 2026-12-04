@@ -32,10 +32,6 @@ struct NowPlayingView: View {
     @Environment(OnlineMusicService.self) private var online
     @Environment(AudioPlayerService.self) private var player
     private let onClose: (() -> Void)?
-    /// 与迷你播放条封面共享的几何命名空间。打开/关闭播放页时，封面沿同一条
-    /// 路径"飞"进/飞出——两端各持有一次匹配，过渡事务里由 SwiftUI 插值。
-    /// `nil` 表示调用方没有提供（例如死代码路径），封面按普通方式渲染。
-    private let coverNamespace: Namespace.ID?
 
     @State private var isScrubbing = false
     @State private var scrubProgress = 0.0
@@ -56,9 +52,8 @@ struct NowPlayingView: View {
     /// button stays grey instead of opening an empty sheet a second time.
     @State private var unavailableCommentSongs: Set<UUID> = []
 
-    init(onClose: (() -> Void)? = nil, coverNamespace: Namespace.ID? = nil) {
+    init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
-        self.coverNamespace = coverNamespace
     }
 
     var body: some View {
@@ -74,11 +69,10 @@ struct NowPlayingView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // The two branches are different view trees, so an opacity
-                // transition composites the outgoing one for a frame and shows a
-                // ghost of the previous panel. Replacing it outright removes
-                // that artefact.
-                .transition(.identity)
+                // 面板切换带方向感：歌词从右侧进出，队列从底部升起，封面从
+                // 左侧回位——替代之前的瞬间替换（.identity 是为了解决旧版
+                // 透明度过渡的"残影"，位移过渡不会残影）。
+                .transition(panelTransition(for: activePanel))
                 .id(activePanel)
 
                 bottomChrome
@@ -589,7 +583,7 @@ struct NowPlayingView: View {
     }
 
     private func largeArtwork(side: CGFloat) -> some View {
-        let base = ArtworkView(
+        ArtworkView(
             song: player.currentSong,
             cornerRadius: Rd.artworkLarge,
             symbolScale: 0.20,
@@ -602,14 +596,13 @@ struct NowPlayingView: View {
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: Rd.artworkLarge, style: .continuous))
         .shadow(color: .black.opacity(0.42), radius: 32, y: 16)
-        .transition(.opacity)
-        return Group {
-            if let coverNamespace {
-                base.matchedGeometryEffect(id: "sylara.playerCover", in: coverNamespace)
-            } else {
-                base
-            }
-        }
+        // 打开播放页时封面从上方落下、关闭时向上收回：纯竖直方向，不再沿
+        // "迷你条(左下) → 大封面(中上)"的对角线飞行。与页面本体从底部升起
+        // 形成对向运动，进场更有"合拢"的感觉。
+        .transition(
+            .offset(y: -140)
+                .combined(with: .opacity)
+        )
         .onTapGesture {
             togglePanel(.lyrics)
         }
@@ -877,6 +870,20 @@ struct NowPlayingView: View {
     private func togglePanel(_ panel: NowPlayingPanel) {
         withAnimation(Motion.panel) {
             activePanel = activePanel == panel ? .none : panel
+        }
+    }
+
+    /// 每个面板自己的进出方向。旧面板离场用它被创建时挂的方向（离场动画读
+    /// 的是它自己的 transition），所以歌词退向右侧、队列沉回底部、封面从
+    /// 左侧滑回，三个方向天然成对。
+    private func panelTransition(for panel: NowPlayingPanel) -> AnyTransition {
+        switch panel {
+        case .none:
+            return .move(edge: .leading)
+        case .lyrics:
+            return .move(edge: .trailing)
+        case .queue:
+            return .move(edge: .bottom)
         }
     }
 

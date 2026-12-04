@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 import UIKit
 
@@ -9,6 +10,9 @@ struct OnlineHomeView: View {
     @Environment(OnlineMusicService.self) private var online
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var library
+    @Environment(AudioPlayerService.self) private var player
+    /// 继续收听的数据源：全部歌曲（本地 + 在线）按最近播放排序。
+    @Query private var allSongs: [Song]
 
     @State private var showsLogin = false
     @State private var showsCreatePlaylist = false
@@ -27,6 +31,10 @@ struct OnlineHomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Sp.xl) {
+
+                if !resumeSongs.isEmpty {
+                    resumeSection
+                }
 
                 if !online.session.isLoggedIn {
                     loginCard
@@ -79,6 +87,63 @@ struct OnlineHomeView: View {
             Button("创建") { createPlaylist() }
         } message: {
             Text("歌单会建在你的网易云账号里，可以在 App 里继续添加歌曲。")
+        }
+    }
+
+    // MARK: - 继续收听
+
+    /// 最近播过的歌（本地 + 在线），横向封面卡片。播放时队列标题用
+    /// 「继续收听」，播放服务会把来源还原成这首歌上次真正所在的列表。
+    private var resumeSongs: [Song] {
+        allSongs
+            .filter { $0.lastPlayedAt != nil }
+            .sorted { ($0.lastPlayedAt ?? .distantPast) > ($1.lastPlayedAt ?? .distantPast) }
+            .prefix(8)
+            .map { $0 }
+    }
+
+    private var resumeSection: some View {
+        VStack(alignment: .leading, spacing: Sp.s) {
+            Text("继续收听")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, Sp.gutter)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(resumeSongs) { song in
+                        resumeCard(song)
+                    }
+                }
+                .padding(.horizontal, Sp.gutter)
+            }
+        }
+    }
+
+    private func resumeCard(_ song: Song) -> some View {
+        VStack(spacing: 5) {
+            ArtworkView(
+                song: song,
+                cornerRadius: CGFloat(settings.artworkCornerRadius),
+                maxSide: 220
+            )
+            .frame(width: 116, height: 116)
+            Text(song.title)
+                .font(.footnote.weight(.medium))
+                .lineLimit(1)
+                .multilineTextAlignment(.center)
+            Text(song.artist)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .multilineTextAlignment(.center)
+        }
+        .frame(width: 116)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            player.play(
+                song: song,
+                in: resumeSongs,
+                title: AudioPlayerService.resumeSourceTitle
+            )
         }
     }
 

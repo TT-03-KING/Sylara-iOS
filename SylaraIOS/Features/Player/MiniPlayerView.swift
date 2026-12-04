@@ -21,13 +21,6 @@ struct MiniPlayerView: View {
     @Environment(AppSettings.self) private var settings
     let openPlayer: () -> Void
 
-    /// 封面的共享几何命名空间。由 `RootView` 传入：打开/关闭播放页时封面在
-    /// 迷你条与播放页之间"飞行"。`nil` = 不参与（比如没有覆盖层的调用方）。
-    var coverNamespace: Namespace.ID? = nil
-    /// 本实例是否是几何源。五个 tab 各有一个迷你条，但只有当前 tab 才能做源，
-    /// 否则多个源会打架。
-    var coverIsSource: Bool = true
-
     /// Supplied by `RootView` from the real tab bar, so the two bars line up.
     var barHeight: CGFloat = LayoutMetrics.miniPlayerHeight
 
@@ -49,15 +42,8 @@ struct MiniPlayerView: View {
 
     /// Explicit because the private stored properties below would otherwise
     /// make the synthesised memberwise initialiser private too.
-    init(
-        barHeight: CGFloat = LayoutMetrics.miniPlayerHeight,
-        coverNamespace: Namespace.ID? = nil,
-        coverIsSource: Bool = true,
-        openPlayer: @escaping () -> Void
-    ) {
+    init(barHeight: CGFloat = LayoutMetrics.miniPlayerHeight, openPlayer: @escaping () -> Void) {
         self.barHeight = barHeight
-        self.coverNamespace = coverNamespace
-        self.coverIsSource = coverIsSource
         self.openPlayer = openPlayer
     }
 
@@ -124,7 +110,7 @@ struct MiniPlayerView: View {
     /// Fixed on purpose: the cover is the left edge of the pager, so it holds
     /// still while the information slides, and cross-fades when the song does.
     private func cover(for song: Song) -> some View {
-        let base = ZStack {
+        ZStack {
             ArtworkView(song: song, cornerRadius: artworkRadius, maxSide: 200)
                 .id(song.id)
                 .transition(.opacity)
@@ -132,17 +118,6 @@ struct MiniPlayerView: View {
         }
         .frame(width: artworkSide, height: artworkSide)
         .animation(miniPlayerCrossfade, value: song.id)
-        return Group {
-            if let coverNamespace {
-                base.matchedGeometryEffect(
-                    id: "sylara.playerCover",
-                    in: coverNamespace,
-                    isSource: coverIsSource
-                )
-            } else {
-                base
-            }
-        }
         // 封面同样可以点开播放页：之前只有中间文字区有 tap 手势
         .contentShape(Rectangle())
         .onTapGesture(perform: openPlayer)

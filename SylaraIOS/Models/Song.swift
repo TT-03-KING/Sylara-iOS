@@ -58,6 +58,10 @@ final class Song {
     var favoritedAt: Date?
     var playCount: Int
     var lastPlayedAt: Date?
+    /// 上一次播放这首歌时所在的队列名（「喜爱」「在线搜索」「每日推荐」…）。
+    /// 「继续收听」卡片用它还原真实来源，而不是把自己盖上去。SwiftData 对
+    /// 新增的可选列做轻量迁移，旧数据为 nil。
+    var lastSourceTitle: String?
     var lastPosition: Double
     @Attribute(.externalStorage) var artworkData: Data?
     var embeddedLyrics: String?
