@@ -1,0 +1,104 @@
+# Bitrise build: unsigned IPA, no Apple Developer account needed.
+#
+# 这是 Codemagic（500 macOS 分钟/月）之外的第二条免费通道：Bitrise Hobby 同样
+# 送 500 macOS 分钟。两个平台额度独立，排队时互相轮换。
+#
+# Setup:
+#   1. Bitrise App → Settings → YML → 改为 "Using the bitrise.yml file in the
+#      repository"，路径默认 bitrise.yml（即本文件）
+#   2. Workflow → Stack & Machinery → 选 Apple Silicon 的 M2 Pro Medium
+#   3. Workflow → Triggers → 关掉 push 触发（只留手动 Start build），
+#      push.bat 的提交信息已带 [skip ci]，双保险
+#   4. 手动 Start build → Artifacts 页下载 Sylara-unsigned.ipa
+#
+# Notes:
+#   * 本仓库没有 .xcodeproj，由 XcodeGen 现场生成（project.yml）。XcodeGen 的
+#     安装与使用放在同一个 Script 步骤里：环境变量不跨步骤存活，和 codemagic.yaml
+#     的做法一致。
+#   * 下载 xcodegen.zip 而不是 brew install：brew 首次要拉几百 MB 依赖，热缓存的
+#     release 压缩包稳定在十秒级别。
+#   * 构建产物与日志路径和 codemagic.yaml 相同，两边的排障经验通用。
+
+format_version: "13"
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+project_type: ios
+
+workflows:
+  ios-unsigned:
+    description: |
+      Sylara unsigned IPA — mirrors codemagic.yaml (xcodegen → xcodebuild → zip).
+      Manual trigger only; see the header notes for stack/trigger setup.
+    meta:
+      bitrise.io:
+        # M2 Pro Medium = Hobby 免费档的 macOS 机器。如果这个 id 在你的
+        # 工作区不可用，删掉 machine_type_id 这一行，去 UI 里选 stack。
+        machine_type_id: g2.mac.pro.medium
+    steps:
+      - git-clone@4: {}
+
+      - script@1:
+          title: Generate Xcode project (XcodeGen)
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -eux
+                cd "$BITRISE_SOURCE"
+                curl -fL --retry 3 --retry-delay 2 --max-time 180 \
+                  -o /tmp/xcodegen.zip \
+                  "https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip"
+                ls -l /tmp/xcodegen.zip
+                rm -rf /tmp/xcodegen-bin
+                mkdir -p /tmp/xcodegen-bin
+                unzip -o /tmp/xcodegen.zip -d /tmp/xcodegen-bin
+                BIN="$(find /tmp/xcodegen-bin -type f -name xcodegen | head -n 1)"
+                test -n "$BIN"
+                chmod +x "$BIN"
+                "$BIN" --version
+                "$BIN" generate
+                ls -d SylaraIOS.xcodeproj
+
+      - script@1:
+          title: Build (unsigned, iPhoneOS Release)
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -eu
+                cd "$BITRISE_SOURCE"
+                set +e
+                xcodebuild build \
+                  -project SylaraIOS.xcodeproj \
+                  -scheme SylaraIOS \
+                  -configuration Release \
+                  -sdk iphoneos \
+                  -destination 'generic/platform=iOS' \
+                  -derivedDataPath ./build \
+                  CODE_SIGNING_ALLOWED=NO > build.log 2>&1
+                STATUS=$?
+                set -e
+                echo "----- xcodebuild exit: $STATUS -----"
+                grep -nE "error:" build.log || echo "(no error: lines)"
+                tail -n 80 build.log
+                exit $STATUS
+
+      - script@1:
+          title: Package unsigned IPA
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -eux
+                cd "$BITRISE_SOURCE"
+                APP="$(find ./build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -n 1)"
+                test -n "$APP"
+                rm -rf artifact
+                mkdir -p artifact/Payload
+                cp -R "$APP" artifact/Payload/
+                cd artifact
+                zip -qry Sylara-unsigned.ipa Payload
+                ls -lh Sylara-unsigned.ipa
+
+      - deploy-to-bitrise-io@2:
+          title: Deploy artifacts
+          inputs:
+            - deploy_path: |-
+                $BITRISE_SOURCE/artifact/Sylara-unsigned.ipa
+                $BITRISE_SOURCE/build.log
