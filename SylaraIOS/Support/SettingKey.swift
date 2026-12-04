@@ -20,6 +20,8 @@ enum SettingKey: String {
     case miniPlayerHorizontalInset = "sylara.ios.miniPlayerHorizontalInset"
     /// Legacy value, still imported so an older settings file round-trips.
     case playerHeaderYOffset = "sylara.ios.playerHeaderYOffset"
+    /// In-app player backdrop using the same full-screen frame as the lock screen.
+    case playerImmersiveCover = "sylara.ios.playerImmersiveCover"
 
     // Sorting
     case librarySort = "sylara.ios.librarySort"

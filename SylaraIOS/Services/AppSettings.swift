@@ -85,6 +85,11 @@ final class AppSettings {
     var playerHeaderYOffset: Double {
         didSet { defaults.set(playerHeaderYOffset, forKey: SettingKey.playerHeaderYOffset.rawValue) }
     }
+    /// 播放页的背景改用锁屏同款全屏封面帧：边缘取色模糊 + 封面溶解进背景。
+    /// 默认关——这是明显的口味偏好，静默改变现有播放页会让人以为是更新弄坏了。
+    var playerImmersiveCover: Bool {
+        didSet { defaults.set(playerImmersiveCover, forKey: SettingKey.playerImmersiveCover.rawValue) }
+    }
     var animatedArtworkEnabled: Bool {
         didSet { defaults.set(animatedArtworkEnabled, forKey: SettingKey.animatedArtworkEnabled.rawValue) }
     }
@@ -221,6 +226,7 @@ final class AppSettings {
         playerTextColorHex = defaults.string(forKey: SettingKey.playerTextColorHex.rawValue) ?? "#FFFFFF"
         playerTextWeight = defaults.object(forKey: SettingKey.playerTextWeight.rawValue) as? Int ?? 800
         playerHeaderYOffset = defaults.object(forKey: SettingKey.playerHeaderYOffset.rawValue) as? Double ?? 0
+        playerImmersiveCover = defaults.object(forKey: SettingKey.playerImmersiveCover.rawValue) as? Bool ?? false
         animatedArtworkEnabled = defaults.object(forKey: SettingKey.animatedArtworkEnabled.rawValue) as? Bool ?? true
         // 锁屏全屏特效与「收藏同步到在线喜欢」都已去掉开关，恒为开。键保留只为
         // 兼容旧导出文件；读到的旧值一律忽略，否则一台机器上关过一次就再也回
@@ -270,6 +276,7 @@ final class AppSettings {
             playerTextColorHex: playerTextColorHex,
             playerTextWeight: playerTextWeight,
             playerHeaderYOffset: playerHeaderYOffset,
+            playerImmersiveCover: playerImmersiveCover,
             animatedArtworkEnabled: animatedArtworkEnabled,
             lockScreenFullScreenEffect: lockScreenFullScreenEffect,
             onlineSearchEnabled: onlineSearchEnabled,
@@ -309,6 +316,7 @@ final class AppSettings {
         playerTextColorHex = snapshot.playerTextColorHex ?? playerTextColorHex
         playerTextWeight = min(900, max(300, snapshot.playerTextWeight ?? playerTextWeight))
         playerHeaderYOffset = min(80, max(0, snapshot.playerHeaderYOffset ?? playerHeaderYOffset))
+        playerImmersiveCover = snapshot.playerImmersiveCover ?? false
         animatedArtworkEnabled = snapshot.animatedArtworkEnabled ?? animatedArtworkEnabled
         // 两个恒开的项：导入旧文件时也不接受 false。
         lockScreenFullScreenEffect = true
@@ -357,6 +365,7 @@ final class AppSettings {
         playerTextColorHex: "#FFFFFF",
         playerTextWeight: 800,
         playerHeaderYOffset: 0,
+        playerImmersiveCover: false,
         animatedArtworkEnabled: true,
         lockScreenFullScreenEffect: true,
         onlineSearchEnabled: true,
