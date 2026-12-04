@@ -1024,6 +1024,32 @@ extension NeteaseMusicProvider {
         return data
     }
 
+    /// weapi 加密体 POST 到 `/api/...`。
+    ///
+    /// 部分老接口（`v1/user/detail/{uid}`、`msg/private/history`）的实际入口是
+    /// `/api/...`，body 仍要 weapi 签名。之前统一拼 `/weapi/...`，这些路径直接
+    /// 返回 404/405；明文 GET 也不会被接受。
+    func weapiAPIData(_ path: String, body: [String: Any]) async throws -> Data {
+        var object = body
+        let token = csrfToken
+        if !token.isEmpty {
+            object["csrf_token"] = token
+        }
+        guard let signed = NeteaseCrypto.sign(object) else {
+            throw OnlineMusicError.encryptionRejected
+        }
+        guard let url = URL(string: "\(baseURL.absoluteString)/api/\(path)") else {
+            throw OnlineMusicError.notConfigured
+        }
+        let data = try await http.post(
+            form: ["params": signed.params, "encSecKey": signed.encSecKey],
+            to: url,
+            headers: headers
+        )
+        try checkCode(in: data, path: path)
+        return data
+    }
+
     /// 一次"明文 api"调用：表单字段直接 POST 到 `/api/...`，只靠 Cookie 鉴权。
     /// 一些老接口（`msg/notices` 通知列表就是）不认 weapi 加密体，只认这种方式。
     func apiData(_ path: String, form: [String: Any]) async throws -> Data {

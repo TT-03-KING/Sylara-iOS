@@ -23,10 +23,9 @@
 workflows:
   ios-unsigned:
     name: Sylara unsigned IPA
-    # No `triggering` block on purpose: GitHub Actions (build-ios.yml) builds on
-    # every push to main. This workflow is started manually from the Codemagic
-    # dashboard, as the backup lane when the Actions runner is unavailable —
-    # keeping it automatic would burn two macOS minutes pools per push.
+    # No `triggering` block on purpose: pushing only syncs code (Actions is
+    # manual-only and `push.bat` marks commits `[skip ci]`). Start this workflow
+    # manually from the Codemagic dashboard whenever a build is actually needed.
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:

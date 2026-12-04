@@ -14,13 +14,13 @@ struct RootView: View {
     /// Launches on the 在线 tab: streaming is what the app is opened for most
     /// days; the library is one tap away and keeps its own order.
     @State private var selectedTab: AppTab = .search
-    /// 每个 tab 自己的导航栈路径。切走再切回来时清空对应 tab 的路径——
-    /// "在线搜完邓紫棋、切到歌单再切回在线，应该回到在线首页"。
-    @State private var libraryPath = NavigationPath()
-    @State private var searchPath = NavigationPath()
-    @State private var favoritesPath = NavigationPath()
-    @State private var playlistsPath = NavigationPath()
-    @State private var profilePath = NavigationPath()
+    /// 切 tab 时递增，强制重建每个 `NavigationStack` 回到根页。
+    ///
+    /// 之前用五个 `@State NavigationPath` 并在切 tab 时清空，但本项目的跳转
+    /// 全是目标视图式 `NavigationLink { destination } label: { … }`，这种链接
+    /// **不会**往绑定的 NavigationPath 里写任何值，path 恒为空，清空自然毫无
+    /// 效果。给栈换 identity 是唯一能可靠 pop 回根页的做法。
+    @State private var navigationResetToken = 0
     @State private var showsNowPlaying = false
     /// Geometry of the system tab bar, read live so the mini player can sit
     /// exactly as wide as it is.
@@ -49,13 +49,14 @@ struct RootView: View {
     var body: some View {
         ZStack {
             TabView(selection: $selectedTab) {
-                NavigationStack(path: $libraryPath) {
+                NavigationStack {
                     LibraryView()
                         .pageNavigationBar()
                         .background {
                             PageBackgroundLayer()
                         }
                 }
+                .id(navigationResetToken)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
                 }
@@ -64,13 +65,14 @@ struct RootView: View {
                 }
                 .tag(AppTab.library)
 
-                NavigationStack(path: $searchPath) {
+                NavigationStack {
                     SearchView()
                         .pageNavigationBar()
                         .background {
                             PageBackgroundLayer()
                         }
                 }
+                .id(navigationResetToken)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
                 }
@@ -79,13 +81,14 @@ struct RootView: View {
                 }
                 .tag(AppTab.search)
 
-                NavigationStack(path: $favoritesPath) {
+                NavigationStack {
                     FavoritesView()
                         .pageNavigationBar()
                         .background {
                             PageBackgroundLayer()
                         }
                 }
+                .id(navigationResetToken)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
                 }
@@ -94,13 +97,14 @@ struct RootView: View {
                 }
                 .tag(AppTab.favorites)
 
-                NavigationStack(path: $playlistsPath) {
+                NavigationStack {
                     PlaylistsView()
                         .pageNavigationBar()
                         .background {
                             PageBackgroundLayer()
                         }
                 }
+                .id(navigationResetToken)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
                 }
@@ -109,12 +113,13 @@ struct RootView: View {
                 }
                 .tag(AppTab.playlists)
 
-                NavigationStack(path: $profilePath) {
+                NavigationStack {
                     // The page paints its own copy of the background; a second
                     // one here would draw the wallpaper twice.
                     ProfileTabView()
                         .pageNavigationBar()
                 }
+                .id(navigationResetToken)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayer
                 }
@@ -171,17 +176,11 @@ struct RootView: View {
         // The animation is scoped to the player overlay rather than the whole
         // ZStack, which used to put the TabView into the same transaction.
         .animation(Motion.sheet, value: showsNowPlaying)
-        // 切到哪个 tab，就把那个 tab 的导航栈清回根页面。之前栈会一直留着，
-        // "在线搜完歌、切去歌单再回来"停在了搜索页而不是在线首页。
-        // 每次切 tab 都把所有栈清回根页面。只清目标 tab 的路径在真机上偶尔
-        // 不生效（到达时清的是刚变空的栈），全清没有歧义——留在中间页的
-        // 场景（"在线搜完邓紫棋、切去歌单再回来"）从此都落在首页。
+        // 目标视图式 NavigationLink 不入 NavigationPath，清空 path 是空操作。
+        // 换 identity 让五个栈整体重建，"在线搜完歌、切去歌单再回来"会落在
+        // 在线首页；切走期间的临时状态（搜索词等）也一并清掉，符合"回首页"。
         .onChange(of: selectedTab) { _, _ in
-            libraryPath = NavigationPath()
-            searchPath = NavigationPath()
-            favoritesPath = NavigationPath()
-            playlistsPath = NavigationPath()
-            profilePath = NavigationPath()
+            navigationResetToken += 1
         }
         .overlay(alignment: .top) {
             if let notice = library.notice {

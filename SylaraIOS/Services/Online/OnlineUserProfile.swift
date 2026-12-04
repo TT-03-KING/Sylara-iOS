@@ -36,21 +36,46 @@ struct OnlineUserSummary: Identifiable, Equatable {
 extension NeteaseMusicProvider {
     /// `v1/user/detail/{uid}` — level, listen stats, follow counts.
     ///
-    /// weapi 路径是 `/weapi/v1/user/detail/{id}`；之前写成 `w/v1/...`，那个路径
-    /// 不存在，整个主页（等级/听歌/关注/粉丝的真实数字）一直是"加载失败"。
-    /// weapi 被拒时退回老的无签名 GET（和关注列表同一套路）。
+    /// 这条路由的入口是 `/api/v1/user/detail/{uid}` + weapi 加密体，而不是
+    /// `/weapi/v1/user/detail/{uid}`（后者实测 404/405，日志里连续八次失败，
+    /// 私信列表的昵称和头像因此全空）。依次尝试三种已验证过的客户端形式，
+    /// 任一成功即返回；全部失败才把最后一个错误抛给界面。
     func userDetail(userID: Int64) async throws -> OnlineUserProfile {
+        var lastError: Error?
+
+        // 1) Web 客户端主流形式：/api + weapi 签名体。
         do {
-            let data = try await weapiData("v1/user/detail/\(userID)", body: [:])
+            let data = try await weapiAPIData("v1/user/detail/\(userID)", body: [:])
             return try userProfile(from: data, fallbackID: userID)
         } catch {
-            AppLog.log("weapi user/detail failed (\(error.localizedDescription)); trying legacy api route")
+            lastError = error
+            AppLog.log("userDetail /api weapi failed (\(error.localizedDescription)); trying eapi")
         }
+
+        // 2) 移动端 fallback：`/w/v1/user/detail/{uid}` + eapi 签名，带 all/userId。
+        do {
+            let data = try await eapiData(
+                "/api/w/v1/user/detail/\(userID)",
+                body: ["all": "true", "userId": userID]
+            )
+            return try userProfile(from: data, fallbackID: userID)
+        } catch {
+            lastError = error
+            AppLog.log("userDetail eapi failed (\(error.localizedDescription)); trying legacy GET")
+        }
+
+        // 3) 老的无签名 GET，只靠 Cookie（关注列表同套路）。
         guard let url = URL(string: "\(baseURL.absoluteString)/api/v1/user/detail/\(userID)") else {
             throw OnlineMusicError.notConfigured
         }
-        let data = try await http.data(for: url, headers: headers)
-        return try userProfile(from: data, fallbackID: userID)
+        do {
+            let data = try await http.data(for: url, headers: headers)
+            return try userProfile(from: data, fallbackID: userID)
+        } catch {
+            lastError = error
+            AppLog.log("userDetail legacy GET failed (\(error.localizedDescription))")
+        }
+        throw lastError ?? OnlineMusicError.malformedResponse
     }
 
     private func userProfile(from data: Data, fallbackID: Int64) throws -> OnlineUserProfile {

@@ -1,12 +1,13 @@
 name: Build iOS Unsigned IPA
 
-# Push-triggered: Codemagic queues too long, this is the fast lane.
-# `workflow_dispatch` stays for a manual run from the Actions tab.
-# `cancel-in-progress` below keeps the queue at one build per branch.
+# Manual-only: GitHub's macOS runner quota is exhausted, so pushing code must
+# never start a build. Run this from the Actions tab when quota is available;
+# Codemagic (codemagic.yaml) is the manual backup lane.
+# To restore push-triggered builds, add back:
+#   push:
+#     branches:
+#       - main
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 # One build per branch, newest wins.
