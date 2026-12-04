@@ -39,13 +39,6 @@ struct NowPlayingView: View {
     @State private var showsOffsetEditor = false
     @State private var backgroundImage: UIImage?
     @State private var backgroundTint: UIColor?
-    /// Full-screen lock-screen style frame, rendered from the current cover.
-    /// Kept separate from `backgroundImage`: switching the setting off must
-    /// fall back to the original backdrop without waiting for a new render.
-    @State private var immersiveFrame: UIImage?
-    /// Song the frame belongs to. The frame arrives asynchronously; without
-    /// this check a fast skip would show the previous cover for one frame.
-    @State private var immersiveFrameSongID: UUID?
     /// The song-action menu's picker sheets. One item-driven sheet, the same
     /// pattern as everywhere else — stacked `.sheet` modifiers on one view are
     /// the trap that makes buttons look dead.
@@ -383,20 +376,7 @@ struct NowPlayingView: View {
         GeometryReader { geometry in
             ScrollView {
                 VStack(spacing: Sp.m) {
-                    // 沉浸模式下封面已经烘进背景帧，再画一张方形封面会重影。
-                    // 保留同样大小的透明点击区，"点封面进歌词"的手感不变。
-                    if usesImmersiveCover {
-                        Color.clear
-                            .frame(
-                                width: coverSide(in: geometry.size),
-                                height: coverSide(in: geometry.size)
-                            )
-                            .contentShape(Rectangle())
-                            .onTapGesture { togglePanel(.lyrics) }
-                            .accessibilityLabel("查看歌词")
-                    } else {
-                        largeArtwork(side: coverSide(in: geometry.size))
-                    }
+                    largeArtwork(side: coverSide(in: geometry.size))
                     nowPlayingCaption
                     largeSongDetails
                         .padding(.top, 14) // 标题部分下移，拉近与进度条的距离
@@ -542,59 +522,37 @@ struct NowPlayingView: View {
         .padding(.top, Sp.s + 2)
         .padding(.bottom, Sp.xxl - Sp.xxs)
     }
-    /// Whether the lock-screen-style full-screen frame is in effect. Only true
-    /// when the setting is on *and* the frame finished rendering — a failed
-    /// render falls back to the original backdrop instead of leaving a hole.
-    private var usesImmersiveCover: Bool {
-        settings.playerImmersiveCover
-            && immersiveFrame != nil
-            && immersiveFrameSongID == player.currentSong?.id
-    }
-
     private var background: some View {
         GeometryReader { geometry in
             ZStack {
                 if player.currentSong != nil {
-                    if usesImmersiveCover, let immersiveFrame {
-                        // The frame already carries the blurred edge colours and
-                        // the top/bottom scrim baked in by the lock-screen
-                        // renderer. Adding the old layers on top would darken it
-                        // a second time and bury the controls.
-                        Image(uiImage: immersiveFrame)
+                    let baseColor = backgroundTint
+                        ?? UIColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 1)
+                    Color(uiColor: baseColor)
+
+                    if let backgroundImage {
+                        Image(uiImage: backgroundImage)
                             .resizable()
                             .scaledToFill()
                             .frame(width: geometry.size.width, height: geometry.size.height)
+                            .opacity(0.96)
                             .clipped()
+                            // One light scrim so text stays legible, instead of a
+                            // heavy one plus a gradient that stacked past 75% dark
+                            // at the bottom.
+                            .overlay(Color.black.opacity(0.10))
                             .transition(.opacity)
-                    } else {
-                        let baseColor = backgroundTint
-                            ?? UIColor(red: 0.08, green: 0.10, blue: 0.12, alpha: 1)
-                        Color(uiColor: baseColor)
-
-                        if let backgroundImage {
-                            Image(uiImage: backgroundImage)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: geometry.size.width, height: geometry.size.height)
-                                .opacity(0.96)
-                                .clipped()
-                                // One light scrim so text stays legible, instead of a
-                                // heavy one plus a gradient that stacked past 75% dark
-                                // at the bottom.
-                                .overlay(Color.black.opacity(0.10))
-                                .transition(.opacity)
-                        }
-
-                        LinearGradient(
-                            colors: [
-                                Color.clear,
-                                Color(uiColor: baseColor).opacity(0.06),
-                                Color(uiColor: baseColor).opacity(0.22)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
                     }
+
+                    LinearGradient(
+                        colors: [
+                            Color.clear,
+                            Color(uiColor: baseColor).opacity(0.06),
+                            Color(uiColor: baseColor).opacity(0.22)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 } else {
                     Color.black
                 }
@@ -604,76 +562,25 @@ struct NowPlayingView: View {
             // them in keeps the backdrop from snapping under the cross-fading
             // artwork.
             .animation(.easeInOut(duration: 0.4), value: backgroundImage)
-            .animation(.easeInOut(duration: 0.4), value: immersiveFrame)
         }
         .ignoresSafeArea()
-        // The task must re-run when the setting flips, otherwise turning the
-        // immersive cover off or on would leave the other backdrop on screen.
-        .task(id: "\(player.currentSong?.id.uuidString ?? "")-\(settings.playerImmersiveCover)") {
+        .task(id: player.currentSong?.id) {
             await loadBackground()
         }
     }
 
     private func loadBackground() async {
-        let immersiveRequested = settings.playerImmersiveCover
         guard let song = player.currentSong else {
             backgroundTint = nil
             backgroundImage = nil
-            immersiveFrame = nil
-            immersiveFrameSongID = nil
             return
         }
-        // Snapshot every model value before the first await: a SwiftData object
-        // read after suspension may already have been invalidated by a merge.
-        let songID = song.id
-        let artworkKey = song.artworkCacheKey
-        let artworkData = song.artworkData
-        let mediaLibraryID = song.mediaLibraryID
-        let onlineArtworkURL = song.onlineArtworkURL.flatMap { URL(string: $0) }
-
-        if !immersiveRequested {
-            immersiveFrame = nil
-            immersiveFrameSongID = nil
-        }
-
         let tint = await ArtworkImageCache.shared.colorAsync(for: song)
         guard !Task.isCancelled else { return }
         backgroundTint = tint
         let image = await ArtworkImageCache.shared.blurredImageAsync(for: song)
         guard !Task.isCancelled else { return }
         backgroundImage = image
-
-        guard immersiveRequested else { return }
-        let cover = await ArtworkImageCache.shared.decodedArtwork(
-            artworkData: artworkData,
-            mediaLibraryID: mediaLibraryID,
-            onlineArtworkURL: onlineArtworkURL,
-            maxSide: 900
-        )
-        guard !Task.isCancelled else { return }
-        guard let cgImage = cover?.cgImage else {
-            immersiveFrame = nil
-            immersiveFrameSongID = nil
-            return
-        }
-        // Cap the render at 2× and 1400pt on the long edge. The renderer does a
-        // full-frame Gaussian blur; a 3× iPad frame cost far more than the
-        // visible difference justified.
-        let bounds = UIScreen.main.bounds.size
-        let scale = min(UIScreen.main.scale, 2)
-        let rawWidth = bounds.width * scale
-        let rawHeight = bounds.height * scale
-        let factor = min(1, 1400 / max(rawWidth, rawHeight))
-        let size = CGSize(width: rawWidth * factor, height: rawHeight * factor)
-        let frame = await AnimatedArtworkService.shared.immersiveFrame(
-            songID: songID,
-            artworkKey: artworkKey,
-            image: cgImage,
-            size: size
-        )
-        guard !Task.isCancelled else { return }
-        immersiveFrame = frame
-        immersiveFrameSongID = songID
     }
 
     private func largeArtwork(side: CGFloat) -> some View {

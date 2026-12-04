@@ -139,7 +139,10 @@ struct PlaybackQueueContent: View {
     private func row(_ entry: QueueEntry, index: Int) -> some View {
         let isDragging = draggingID == entry.id
         return HStack(spacing: LayoutMetrics.songRowSpacing) {
-            ArtworkView(song: entry.song, cornerRadius: 9)
+            // 44pt 的行不需要 420px 的封面：`ArtworkView` 默认 maxSide=420，
+            // 队列一开就把每首歌都按大图解码一次，这是面板迟钝的主因。
+            // 220 是缓存里已有的档位，和迷你播放条共用，命中即可同步出图。
+            ArtworkView(song: entry.song, cornerRadius: 9, maxSide: 220)
                 .frame(width: 44, height: 44)
 
             VStack(alignment: .leading, spacing: 2) {

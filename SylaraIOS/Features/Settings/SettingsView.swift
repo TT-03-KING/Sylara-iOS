@@ -202,14 +202,6 @@ struct SettingsView: View {
             }
             .pageRow()
 
-            // 播放页的封面背景 swappable：开=锁屏同款全屏封面，关=原来的
-            // 模糊主色底。默认关，开关本身不会改动锁屏的观感。
-            SettingsRow(title: "全屏封面", detail: "播放页使用锁屏同款封面背景") {
-                Toggle("全屏封面", isOn: $settings.playerImmersiveCover)
-                    .labelsHidden()
-            }
-            .pageRow()
-
             // 「锁屏全屏特效」和「收藏同步到在线喜欢」都不再有开关：两件事
             // 都是默认且唯一的行为，摆一个永远开着的开关只会让人以为能关。
             NavigationLink {

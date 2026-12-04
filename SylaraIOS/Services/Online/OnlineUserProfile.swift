@@ -223,6 +223,10 @@ extension NeteaseMusicProvider {
     }
 }
 
+/// How long a fetched profile's stats stay fresh when re-entering the profile
+/// screen. Outside the `@Observable` class so it needs no wrapper attribute.
+private let userDetailTTL: TimeInterval = 5 * 60
+
 extension OnlineMusicService {
     /// The signed-in content account's own profile, for the settings header
     /// and the profile screen. Cached by `refreshAccount` on the session; the
@@ -240,6 +244,24 @@ extension OnlineMusicService {
         guard let contentAPI else { throw OnlineMusicError.notConfigured }
         guard userID > 0 else { throw OnlineMusicError.notConfigured }
         return try await contentAPI.userDetail(userID: userID)
+    }
+
+    /// 个人主页入口：短时缓存统计数字。
+    ///
+    /// 只在拿到「有内容」的 profile 时缓存——失败或从账号信息拼出来的空壳
+    /// （level/listenSongs 为 nil）不能存，否则会把加载失败固化五分钟。
+    /// 下拉刷新走 `userDetail` 原路绕过缓存，用户仍可强制更新。
+    func cachedUserDetail(userID: Int64) async throws -> OnlineUserProfile {
+        let now = Date()
+        if let hit = userDetailCache[userID],
+           now.timeIntervalSince(hit.at) < userDetailTTL {
+            return hit.profile
+        }
+        let detail = try await userDetail(userID: userID)
+        if detail.level != nil || detail.listenSongs != nil || detail.followersCount != nil {
+            userDetailCache[userID] = (detail, now)
+        }
+        return detail
     }
 
     /// A user's playlists (created and collected), for the profile screen.

@@ -69,7 +69,10 @@ struct OnlineProfileView: View {
             seedFromCache()
             await load()
         }
-        .refreshable { await load() }
+        // 下拉刷新明确绕过缓存：用户主动拉动就是要新数字。
+        .refreshable {
+            await load(forceRefresh: true)
+        }
         // 注册在 List 层而不是那一行里：List 的行是懒加载的，destination 挂在
         // 行内容上可能注册不上（点了没反应）。
         .navigationDestination(item: $activeFollowList) { destination in
@@ -271,11 +274,15 @@ struct OnlineProfileView: View {
         .listRowBackground(Color.clear)
     }
 
-    private func load() async {
+    private func load(forceRefresh: Bool = false) async {
         isLoading = true
         errorMessage = nil
+        // 数字来自服务层的短期缓存：切 Tab 回来直接命中，不会每次都重发
+        // userDetail 的三级请求（失败时要发三次，切回来一圈明显卡顿）。
         do {
-            let detail = try await online.userDetail(userID: userID)
+            let detail = forceRefresh
+                ? try await online.userDetail(userID: userID)
+                : try await online.cachedUserDetail(userID: userID)
             profile = detail
             isFollowed = detail.followed ?? isFollowed
             if isSelf {

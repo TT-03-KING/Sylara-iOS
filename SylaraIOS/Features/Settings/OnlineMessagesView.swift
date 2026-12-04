@@ -101,8 +101,7 @@ struct OnlineConversationView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .padding(Sp.l)
-                    } else if messages.isEmpty, !isLoading,
-                              !(session.isNotice && !session.lastMessage.isEmpty) {
+                    } else if messages.isEmpty, !isLoading {
                         Text("这段对话没有可显示的内容")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -111,19 +110,6 @@ struct OnlineConversationView: View {
                     ForEach(messages) { message in
                         bubble(message)
                             .id(message.id)
-                    }
-                    // 通知会话没有私信历史（msg/private/history 对官方号是空的），
-                    // 把列表里那条通知文本摆进来，页不至于一片空白。
-                    if messages.isEmpty, !isLoading, errorMessage == nil,
-                       session.isNotice, !session.lastMessage.isEmpty {
-                        bubble(
-                            OnlineDMMessage(
-                                messageID: -1,
-                                fromUserID: session.userID,
-                                content: session.lastMessage,
-                                time: session.updatedAt
-                            )
-                        )
                     }
                     Color.clear
                         .frame(height: 1)
@@ -248,6 +234,20 @@ struct OnlineConversationView: View {
     private func load() async {
         isLoading = true
         errorMessage = nil
+        defer { isLoading = false }
+        // 通知来自官方号，msg/private/history 对这些 uid 一律返回错误。
+        // 列表里已经带着通知正文，直接摆进对话页，不发出注定失败的请求。
+        if session.isNotice {
+            messages = session.lastMessage.isEmpty ? [] : [
+                OnlineDMMessage(
+                    messageID: -1,
+                    fromUserID: session.userID,
+                    content: session.lastMessage,
+                    time: session.updatedAt
+                )
+            ]
+            return
+        }
         do {
             // The parser hands back oldest first, which is the order a
             // transcript reads in.
@@ -255,7 +255,6 @@ struct OnlineConversationView: View {
         } catch {
             errorMessage = "消息读取失败：\(error.localizedDescription)"
         }
-        isLoading = false
     }
 }
 

@@ -55,6 +55,10 @@ final class OnlineMusicService {
     @ObservationIgnored private var lyricsCache: [String: OnlineLyricsPayload] = [:]
     @ObservationIgnored private var lyricsMisses: Set<String> = []
     @ObservationIgnored private var artworkCache: [String: Data] = [:]
+    /// 个人主页的统计数字（等级/听歌/关注/粉丝）。这些数字 rarely change in a
+    /// session, but `userDetail` 的三级回退失败时要发三次请求；没有缓存时每次
+    /// 切回「我的」都会重放这一串，页面明显卡顿。
+    @ObservationIgnored private var userDetailCache: [Int64: (profile: OnlineUserProfile, at: Date)] = [:]
 
     /// Tracks the provider said cannot be played, with the reason.
     ///
@@ -964,6 +968,7 @@ final class OnlineMusicService {
         hasLoadedHome = false
         playlistTrackCache.removeAll()
         unplayableTracks.removeAll()
+        userDetailCache.removeAll()
         // Search results and lyrics are not account-scoped, but the resolved
         // entitlement is; a stale warning about the old account would be wrong.
         entitlementWarning = nil

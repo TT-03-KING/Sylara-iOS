@@ -20,26 +20,11 @@ enum AnimatedArtworkAspect: String {
     }
 }
 
-/// Crosses into a detached render task explicitly. `CGImage`/`UIImage` are not
-/// declared `Sendable`, so the box makes the hand-off intentional rather than
-/// relying on Swift 5's permissive concurrency checking.
-private struct ImmersiveFrameInput: @unchecked Sendable {
-    let image: CGImage
-    let size: CGSize
-}
-
-private struct ImmersiveFrameOutput: @unchecked Sendable {
-    let image: UIImage
-}
-
 actor AnimatedArtworkService {
     static let shared = AnimatedArtworkService()
 
     private var generatedURLs: [String: URL] = [:]
     private var generationTasks: [String: Task<URL?, Never>] = [:]
-    /// Player-only still frames. Separate from `generatedURLs`: the lock screen
-    /// caches mp4 files, the player needs one full-resolution UIImage per song.
-    private var immersiveFrames: [String: ImmersiveFrameOutput] = [:]
 
     nonisolated static func previewImage(
         from image: CGImage,
@@ -49,44 +34,6 @@ actor AnimatedArtworkService {
             return nil
         }
         return UIImage(cgImage: frame)
-    }
-
-    /// The same renderer as the lock screen, at the app's screen dimensions.
-    ///
-    /// `makeStaticFrame` is deliberately size-agnostic; the lock screen asks for
-    /// 720×720 or 720×960, the player asks for its own point size × scale. The
-    /// cover is still aspect-filled to the full width and centred, so the two
-    /// look identical apart from how much blurred edge is visible.
-    /// Rendering runs off the main actor and is cached by the same identity the
-    /// lock screen uses: song + cover key + renderer version.
-    func immersiveFrame(
-        songID: UUID,
-        artworkKey: String,
-        image: CGImage,
-        size: CGSize
-    ) async -> UIImage? {
-        let width = Int(size.width.rounded())
-        let height = Int(size.height.rounded())
-        let key = "\(songID.uuidString)-\(width)x\(height)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion)"
-        if let cached = immersiveFrames[key] { return cached.image }
-
-        let input = ImmersiveFrameInput(image: image, size: size)
-        let output = await Task.detached(priority: .utility) { () -> ImmersiveFrameOutput? in
-            guard let frame = Self.makeStaticFrame(from: input.image, size: input.size) else {
-                return nil
-            }
-            return ImmersiveFrameOutput(image: UIImage(cgImage: frame))
-        }.value
-        guard let output else { return nil }
-
-        // Bounded: a long listening session must not pin one full-screen bitmap
-        // per song forever. Clearing all is fine — a flung-away frame simply
-        // renders again when that song comes back.
-        if immersiveFrames.count >= 4 {
-            immersiveFrames.removeAll()
-        }
-        immersiveFrames[key] = output
-        return output.image
     }
 
     func videoURL(
@@ -146,7 +93,6 @@ actor AnimatedArtworkService {
         }
         generationTasks.removeAll()
         generatedURLs.removeAll()
-        immersiveFrames.removeAll()
 
         let directory = AppDirectories.animatedArtworkDirectory
         try? FileManager.default.removeItem(at: directory)

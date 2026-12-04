@@ -36,7 +36,10 @@ struct OnlineDMSession: Identifiable, Equatable {
             avatarURL: avatarURL ?? self.avatarURL,
             lastMessage: lastMessage,
             updatedAt: updatedAt,
-            unreadCount: unreadCount
+            unreadCount: unreadCount,
+            // 不带着它，补全昵称后通知会话会退回 false，点进去走 history
+            // 撞 400——这正是"列表有内容、点进去报错"的一类根因。
+            isNotice: isNotice
         )
     }
 }
@@ -95,16 +98,14 @@ extension NeteaseMusicProvider {
 
     /// Messages exchanged with one user, oldest first.
     ///
-    /// 真实入口是 `/api/msg/private/history` + weapi 加密体；之前走 `/weapi/...`
-    /// 拿不到可用响应，而 `checkCode` 对无 JSON code 的响应放行，空解析被 UI
-    /// 当成"没有消息"，所以这里先记响应摘要再显式校验信封。
-    /// `time=-1` 是首次拉取（同时承担已读上报），`time=0` 不等价。
+    /// 参数严格照 Binaryify 的标准实现：`userId / offset / limit / total`。
+    /// 之前额外塞了 `time=-1`（那是 eapi 通道的分页参数），weapi 直接回 400。
+    /// `checkCode` 对无 JSON code 的响应放行，所以这里显式校验信封并记录摘要。
     func dmMessages(userID: Int64, limit: Int = 30, offset: Int = 0) async throws -> [OnlineDMMessage] {
         let data = try await weapiAPIData("msg/private/history", body: [
             "userId": userID,
             "limit": limit,
             "offset": offset,
-            "time": offset == 0 ? -1 : offset,
             "total": "true"
         ])
 
@@ -151,11 +152,17 @@ extension NeteaseMusicProvider {
             "lasttime": -1
         ])
         let sessions = Self.parseDMNoticeSessions(from: data)
+        // 昵称/头像是否为空要从原始行看。截屏里都是"网易云用户"，说明发件人
+        // 对象在行里的位置和我们猜的不一样；打一行键名与样例，下一版即可对齐。
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let rows = (root["notices"] as? [[String: Any]]) ?? []
+        if let first = rows.first {
+            AppLog.log("DM notice row keys: \(first.keys.sorted().joined(separator: ","))")
+            let sample = String(describing: first).prefix(600)
+            AppLog.log("DM notice row sample: \(sample)")
+        }
         if sessions.isEmpty {
-            let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-            AppLog.log(
-                "DM notice rows did not match any known shape; top-level keys: \(root.keys.sorted().joined(separator: ","))"
-            )
+            AppLog.log("DM notice rows did not match any known shape; top-level keys: \(root.keys.sorted().joined(separator: ","))")
         }
         return sessions
     }
@@ -323,11 +330,19 @@ extension NeteaseMusicProvider {
             text = string(raw["msg"]) ?? string(raw["content"]) ?? string(raw["text"])
         }
         guard let resolved = text else { return "" }
-        if resolved.hasPrefix("{"),
-           let object = (try? JSONSerialization.jsonObject(with: Data(resolved.utf8))) as? [String: Any] {
-            return string(object["msg"]) ?? string(object["content"]) ?? string(object["text"]) ?? resolved
+        return unwrapNoticeText(resolved, depth: 0)
+    }
+
+    /// 通知正文经常是 JSON 套 JSON（外层 `{"msg":"{\"msg\":\"会员已过期\"}"}`）。
+    /// 一层一层剥到没有 `msg/content/text` 可解为止，避免界面显示原始花括号。
+    private static func unwrapNoticeText(_ text: String, depth: Int) -> String {
+        guard depth < 4, text.hasPrefix("{"),
+              let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else {
+            return text
         }
-        return resolved
+        let inner = string(object["msg"]) ?? string(object["content"]) ?? string(object["text"])
+        guard let inner else { return text }
+        return unwrapNoticeText(inner, depth: depth + 1)
     }
 
     private static func parseDMMessages(from data: Data) -> [OnlineDMMessage] {
@@ -377,12 +392,19 @@ extension NeteaseMusicProvider {
     }
 
     private static func lastMessageText(_ raw: [String: Any]) -> String {
-        if let text = string(raw["lastMsg"]) { return text }
-        if let nested = raw["lastMsg"] as? [String: Any],
-           let text = string(nested["msg"]) ?? string(nested["text"]) {
-            return text
+        var text: String?
+        if let direct = string(raw["lastMsg"]) {
+            text = direct
+        } else if let nested = raw["lastMsg"] as? [String: Any] {
+            text = string(nested["msg"]) ?? string(nested["text"])
         }
-        return string(raw["msg"]) ?? string(raw["lastMessage"]) ?? ""
+        if text == nil {
+            text = string(raw["msg"]) ?? string(raw["lastMessage"])
+        }
+        guard let resolved = text else { return "" }
+        // 列表预览里 `lastMsg` 常是 `{"msg":"会员已过期…"}` 这样的 JSON 串，
+        // 直接显示就是截屏里的原始花括号。复用通知正文的逐层解包。
+        return unwrapNoticeText(resolved, depth: 0)
     }
 
     /// Text of a message row. Non-text messages (shared songs, playlists) carry
@@ -441,13 +463,17 @@ extension NeteaseMusicProvider {
                 if let value = string(nested[key]) { return value }
             }
         }
-        for outer in ["noticeAccount", "fromUser"] {
+        for outer in ["noticeAccount", "fromUser", "user", "sender", "noticeUser"] {
             guard let dict = raw[outer] as? [String: Any] else { continue }
             for key in keys {
                 if let value = string(dict[key]) { return value }
             }
         }
+        // 平铺字段：不同版本的通知会把发件人详情直接摊在行上。
         for key in keys {
+            if let value = string(raw[key]) { return value }
+        }
+        for key in ["senderNickname", "fromUserName", "nick", "userName"] {
             if let value = string(raw[key]) { return value }
         }
         return ""

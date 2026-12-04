@@ -99,9 +99,6 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var playerTextColorHex: String?
     var playerTextWeight: Int?
     var playerHeaderYOffset: Double?
-    /// Optional so an exported file from before the immersive cover existed
-    /// still decodes; a missing value leaves the preference off.
-    var playerImmersiveCover: Bool?
     var animatedArtworkEnabled: Bool?
     var lockScreenFullScreenEffect: Bool?
     var onlineSearchEnabled: Bool?
@@ -145,7 +142,6 @@ struct AppSettingsSnapshot: Codable, Equatable {
         playerTextColorHex: String?,
         playerTextWeight: Int?,
         playerHeaderYOffset: Double?,
-        playerImmersiveCover: Bool?,
         animatedArtworkEnabled: Bool?,
         lockScreenFullScreenEffect: Bool?,
         onlineSearchEnabled: Bool? = nil,
@@ -179,7 +175,6 @@ struct AppSettingsSnapshot: Codable, Equatable {
         self.playerTextColorHex = playerTextColorHex
         self.playerTextWeight = playerTextWeight
         self.playerHeaderYOffset = playerHeaderYOffset
-        self.playerImmersiveCover = playerImmersiveCover
         self.animatedArtworkEnabled = animatedArtworkEnabled
         self.lockScreenFullScreenEffect = lockScreenFullScreenEffect
         self.onlineSearchEnabled = onlineSearchEnabled
@@ -215,7 +210,6 @@ struct AppSettingsSnapshot: Codable, Equatable {
         playerTextColorHex = try container.decodeIfPresent(String.self, forKey: .playerTextColorHex)
         playerTextWeight = try container.decodeIfPresent(Int.self, forKey: .playerTextWeight)
         playerHeaderYOffset = try container.decodeIfPresent(Double.self, forKey: .playerHeaderYOffset)
-        playerImmersiveCover = try container.decodeIfPresent(Bool.self, forKey: .playerImmersiveCover)
         animatedArtworkEnabled = try container.decodeIfPresent(Bool.self, forKey: .animatedArtworkEnabled)
         lockScreenFullScreenEffect = try container.decodeIfPresent(Bool.self, forKey: .lockScreenFullScreenEffect)
         onlineSearchEnabled = try container.decodeIfPresent(Bool.self, forKey: .onlineSearchEnabled)
