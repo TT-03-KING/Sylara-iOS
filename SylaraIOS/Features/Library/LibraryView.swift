@@ -59,11 +59,6 @@ struct LibraryView: View {
     /// as long as a song was playing.
     @State private var displayedSongs: [Song] = []
 
-    /// 曲库首页头部的横向卡片列。缓存成状态而不是每次 body 重算：
-    /// 播放中的歌曲每 0.2 s 发一次进度更新，头部若内联排序整个曲库，
-    /// 播放期间就会以那个频率全量排序。
-    @State private var recentlyAdded: [Song] = []
-
     private var filteredSongs: [Song] { displayedSongs }
 
     private var selectedSongs: [Song] {
@@ -274,7 +269,6 @@ struct LibraryView: View {
         }
         .onAppear {
             refreshDisplayedSongs()
-            refreshRecents()
         }
         .onChange(of: searchText) { _, _ in refreshDisplayedSongs() }
         .onChange(of: settings.librarySort) { _, _ in refreshDisplayedSongs() }
@@ -282,82 +276,11 @@ struct LibraryView: View {
         // The store bumps this whenever a value that takes part in the sort
         // changes — a repaired tag, a backfilled timestamp — so the cached order
         // is rebuilt without re-sorting on every redraw.
-        .onChange(of: library.sortRevision) { _, _ in
-            refreshDisplayedSongs()
-            refreshRecents()
-        }
-        // 切歌时 lastPlayedAt 变化，继续收听的顺序跟着走。
-        .onChange(of: player.currentSong?.id) { _, _ in refreshRecents() }
+        .onChange(of: library.sortRevision) { _, _ in refreshDisplayedSongs() }
     }
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    // MARK: - 曲库首页头部
-
-    /// 最近添加的横向卡片排。继续收听移去了在线首页（它更像"接着上次"的
-    /// 在线场景）；曲库保留导入视角的"最近添加"。搜索时整块让位。
-    @ViewBuilder
-    private var libraryHeader: some View {
-        if !recentlyAdded.isEmpty {
-            headerSection(title: "最近添加", songs: recentlyAdded)
-                .padding(.top, Sp.m)
-                .padding(.bottom, Sp.s)
-        }
-    }
-
-    private func headerSection(title: String, songs: [Song]) -> some View {
-        VStack(alignment: .leading, spacing: Sp.s) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, Sp.gutter)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(songs) { song in
-                        headerCard(song, queueTitle: title)
-                    }
-                }
-                .padding(.horizontal, Sp.gutter)
-            }
-        }
-    }
-
-    /// 一张头部卡片。固定 116 pt 宽的方形封面 + 居中的单行标题/歌手，横向滑动。
-    private func headerCard(_ song: Song, queueTitle: String) -> some View {
-        VStack(spacing: 5) {
-            ArtworkView(
-                song: song,
-                cornerRadius: CGFloat(settings.artworkCornerRadius),
-                maxSide: 220
-            )
-            .frame(width: 116, height: 116)
-            Text(song.title)
-                .font(.footnote.weight(.medium))
-                .lineLimit(1)
-                .multilineTextAlignment(.center)
-            Text(song.artist)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .multilineTextAlignment(.center)
-        }
-        .frame(width: 116)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            player.play(song: song, in: songs, title: queueTitle)
-            Self.endSearchEditing()
-        }
-    }
-
-    /// 重算头部列表。只在输入（曲库、排序版本、当前歌）变化时调用。
-    private func refreshRecents() {
-        let added = songs
-            .sorted { $0.dateAdded > $1.dateAdded }
-            .prefix(12)
-        if added.map(\.id) != recentlyAdded.map(\.id) {
-            recentlyAdded = Array(added)
-        }
     }
 
     /// Explains the confirmation for a mixed selection.
@@ -392,9 +315,6 @@ struct LibraryView: View {
     private var songContent: some View {
         ScrollView {
             VStack(spacing: 0) {
-                if !isSearching {
-                    libraryHeader
-                }
                 switch viewStyle {
                 case .grid:
                     LazyVGrid(
