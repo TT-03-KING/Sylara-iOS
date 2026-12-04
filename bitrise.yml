@@ -41,8 +41,7 @@ workflows:
           inputs:
             - content: |-
                 #!/usr/bin/env bash
-                set -eux
-                cd "$BITRISE_SOURCE"
+                set -ex
                 curl -fL --retry 3 --retry-delay 2 --max-time 180 \
                   -o /tmp/xcodegen.zip \
                   "https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip"
@@ -62,8 +61,7 @@ workflows:
           inputs:
             - content: |-
                 #!/usr/bin/env bash
-                set -eu
-                cd "$BITRISE_SOURCE"
+                set -e
                 set +e
                 xcodebuild build \
                   -project SylaraIOS.xcodeproj \
@@ -85,8 +83,7 @@ workflows:
           inputs:
             - content: |-
                 #!/usr/bin/env bash
-                set -eux
-                cd "$BITRISE_SOURCE"
+                set -ex
                 APP="$(find ./build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -n 1)"
                 test -n "$APP"
                 rm -rf artifact
@@ -100,5 +97,5 @@ workflows:
           title: Deploy artifacts
           inputs:
             - deploy_path: |-
-                $BITRISE_SOURCE/artifact/Sylara-unsigned.ipa
-                $BITRISE_SOURCE/build.log
+                artifact/Sylara-unsigned.ipa
+                build.log
