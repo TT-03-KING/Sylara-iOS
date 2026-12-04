@@ -98,6 +98,9 @@ final class AudioPlayerService {
     /// Resolves stream URLs for songs that live on an online provider. Never
     /// asked to do anything unless the current song's source is `.online`.
     @ObservationIgnored private let onlineService: OnlineMusicService
+    /// Read live for the crossfade preference; never cached, so flipping the
+    /// setting takes effect on the very next track switch.
+    @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let nowPlayingService = NowPlayingService()
     /// Identifies the latest system-player switch request.
     @ObservationIgnored private var systemSwitchToken = 0
@@ -106,6 +109,9 @@ final class AudioPlayerService {
     /// Collapses the several timer ticks that all see "the song ended".
     @ObservationIgnored private var lastSystemEndHandled: (songID: UUID, at: Date)?
     @ObservationIgnored private var avPlayer: AVPlayer?
+    /// 本首歌已经提前交叉切换过一次。防止淡出窗口内的多个 tick 重复触发切歌，
+    /// 也防止往回 seek 后又重复触发——重新进入窗口前它会被复位。
+    @ObservationIgnored private var crossfadeTriggered = false
     @ObservationIgnored private let systemPlayer = MPMusicPlayerController.applicationQueuePlayer
     /// The persistent ids last handed to `setQueue(with:)`, in order.
     ///
@@ -254,10 +260,16 @@ final class AudioPlayerService {
     /// new song.
     @ObservationIgnored private var onlineResolveToken = 0
 
-    init(library: LibraryStore, lyricsService: LyricsService, onlineService: OnlineMusicService) {
+    init(
+        library: LibraryStore,
+        lyricsService: LyricsService,
+        onlineService: OnlineMusicService,
+        settings: AppSettings
+    ) {
         self.library = library
         self.lyricsService = lyricsService
         self.onlineService = onlineService
+        self.settings = settings
         playbackMode = PlaybackMode.stored(
             UserDefaults.standard.string(forKey: SettingKey.playbackMode.rawValue)
         )
@@ -1243,7 +1255,9 @@ final class AudioPlayerService {
         preciseTiming: Bool = true
     ) {
         AppLog.log("Preparing AVPlayer: \(url.absoluteString)")
+        carryOverPlayerForCrossfade()
         teardownCurrentBackend()
+        crossfadeTriggered = false
         // Precise timing, not approximate.
         //
         // `AVURLAssetPreferPreciseDurationAndTimingKey` is what makes random access
@@ -1544,26 +1558,78 @@ final class AudioPlayerService {
         }
     }
 
-    /// Starts (or restarts) the audio with a short fade-in.
+    /// Starts (or restarts) the audio with a fade-in.
     ///
     /// `play()` begins at full volume on the first sample of whatever the decoder
     /// produces, which is audible as a faint click on loud masters and after a
     /// pause; a short ramp removes it without making the start feel slow.
     /// `AVPlayer.volume` has no fade-aware setter, so the ramp is stepped.
+    /// 交叉淡入淡出开启时，淡入用同一时长，与旧曲的淡出对称重叠。
     private func startPlaybackWithFade() {
         guard let avPlayer else { return }
         let target = Float(rate)
         avPlayer.volume = 0
         avPlayer.rate = target
-        let steps = 6
-        for step in 1...steps {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.015 * Double(step)) { [weak avPlayer] in
-                avPlayer?.volume = Float(step) / Float(steps)
+        let fade = settings.playerCrossfadeSeconds
+        if fade > 0 {
+            let steps = 30
+            let interval = fade / Double(steps)
+            for step in 1...steps {
+                DispatchQueue.main.asyncAfter(deadline: .now() + interval * Double(step)) { [weak avPlayer] in
+                    avPlayer?.volume = Float(step) / Float(steps)
+                }
+            }
+        } else {
+            let steps = 6
+            for step in 1...steps {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.015 * Double(step)) { [weak avPlayer] in
+                    avPlayer?.volume = Float(step) / Float(steps)
+                }
             }
         }
         isPlaying = true
         isBuffering = avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
         syncPlaybackAnchor()
+    }
+
+    /// 真正的交叉淡入淡出需要两个播放器重叠：旧曲淡出的同时新曲淡入。
+    ///
+    /// `teardownCurrentBackend` 会立刻暂停并丢弃当前播放器，所以在这里先"搬家"：
+    /// 摘掉旧播放器的 timeObserver 和两个 KVO 观察（新曲的状态不能再被旧曲的
+    /// 回调污染——尤其 `handleTimeControlStatus` 没有 item 守卫），把 `avPlayer`
+    /// 指向 nil，让紧随其后的 teardown 碰不到它，然后按设置的时长把音量分步
+    /// 斜坡到 0 再释放。关闭设置或旧曲没在响时什么都不做，行为与之前完全一致。
+    private func carryOverPlayerForCrossfade() {
+        let fade = settings.playerCrossfadeSeconds
+        guard backend == .avPlayer, fade > 0,
+              let outgoing = avPlayer,
+              outgoing.timeControlStatus == .playing,
+              let observer = timeObserver else { return }
+        outgoing.removeTimeObserver(observer)
+        timeObserver = nil
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        timeControlObservation?.invalidate()
+        timeControlObservation = nil
+        avPlayer = nil
+        // 30 步在 1–5 s 的档位上听不出阶梯感。
+        let steps = 30
+        let interval = fade / Double(steps)
+        for step in 1...steps {
+            let volume = Float(steps - step) / Float(steps)
+            DispatchQueue.main.asyncAfter(deadline: .now() + interval * Double(step)) { [weak outgoing] in
+                guard let outgoing else { return }
+                if step == steps {
+                    outgoing.pause()
+                    outgoing.volume = 1
+                } else {
+                    outgoing.volume = volume
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + fade + 0.2) { [weak outgoing] in
+            outgoing?.replaceCurrentItem(with: nil)
+        }
     }
 
     /// Gives up on a buffer that never resolves.
@@ -1851,7 +1917,32 @@ final class AudioPlayerService {
             updateLyricIndex()
         }
         updateNowPlayingElapsed()
+        maybeTriggerCrossfade(at: seconds)
         checkPlaybackEnd(at: seconds)
+    }
+
+    /// 交叉淡入淡出的提前切歌判定。
+    ///
+    /// 进入歌曲收尾的淡出窗口（`duration - seconds <= fade`）且有下一首可切时，
+    /// 立刻走 `next()`：旧播放器在 `prepareAVPlayer` 里被搬去做淡出，新曲同时
+    /// 淡入，两段声音重叠。没有下一首（队列末尾、无循环）就不提前切，让原曲
+    /// 自然播完——静默切歌只会显得像跳针。
+    private func maybeTriggerCrossfade(at seconds: TimeInterval) {
+        let fade = settings.playerCrossfadeSeconds
+        guard backend == .avPlayer, fade > 0, duration > 0, seconds.isFinite else { return }
+        // 滑回窗口之外（往回 seek）时重新武装，允许下一次进入窗口再触发。
+        if seconds < duration - fade - 0.5 {
+            crossfadeTriggered = false
+            return
+        }
+        guard !crossfadeTriggered, isPlaying else { return }
+        // 睡眠定时"播完这首停止"的意图优先：提前切歌会把它清掉。
+        guard !stopAfterCurrentTrack else { return }
+        guard duration > fade + 0.5, duration - seconds <= fade else { return }
+        guard resolvedNextIndex() != nil else { return }
+        crossfadeTriggered = true
+        AppLog.log("Crossfade: advancing \(String(format: "%.1f", max(0, duration - seconds)))s before track end")
+        next()
     }
 
     /// Last resort for a preview flag that outlived its gesture.

@@ -74,7 +74,8 @@ struct SettingsView: View {
     // MARK: - 播放
 
     private var playbackSection: some View {
-        Section {
+        @Bindable var settings = settings
+        return Section {
             SettingsRow(title: "播放模式") {
                 Picker("播放模式", selection: playbackModeBinding) {
                     ForEach(PlaybackMode.allCases) { mode in
@@ -97,6 +98,16 @@ struct SettingsView: View {
                 Picker("播放速度", selection: rateBinding) {
                     ForEach(Self.playbackRates, id: \.self) { value in
                         Text(Self.rateTitle(value)).tag(value)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+            }
+            SettingsRow(title: "歌曲间交叉淡入淡出") {
+                Picker("歌曲间交叉淡入淡出", selection: $settings.playerCrossfadeSeconds) {
+                    Text("关闭").tag(0.0)
+                    ForEach([1.0, 2.0, 3.0, 5.0], id: \.self) { seconds in
+                        Text("\(Int(seconds)) 秒").tag(seconds)
                     }
                 }
                 .labelsHidden()

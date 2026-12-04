@@ -32,6 +32,10 @@ struct NowPlayingView: View {
     @Environment(OnlineMusicService.self) private var online
     @Environment(AudioPlayerService.self) private var player
     private let onClose: (() -> Void)?
+    /// 与迷你播放条封面共享的几何命名空间。打开/关闭播放页时，封面沿同一条
+    /// 路径"飞"进/飞出——两端各持有一次匹配，过渡事务里由 SwiftUI 插值。
+    /// `nil` 表示调用方没有提供（例如死代码路径），封面按普通方式渲染。
+    private let coverNamespace: Namespace.ID?
 
     @State private var isScrubbing = false
     @State private var scrubProgress = 0.0
@@ -52,8 +56,9 @@ struct NowPlayingView: View {
     /// button stays grey instead of opening an empty sheet a second time.
     @State private var unavailableCommentSongs: Set<UUID> = []
 
-    init(onClose: (() -> Void)? = nil) {
+    init(onClose: (() -> Void)? = nil, coverNamespace: Namespace.ID? = nil) {
         self.onClose = onClose
+        self.coverNamespace = coverNamespace
     }
 
     var body: some View {
@@ -584,7 +589,7 @@ struct NowPlayingView: View {
     }
 
     private func largeArtwork(side: CGFloat) -> some View {
-        ArtworkView(
+        let base = ArtworkView(
             song: player.currentSong,
             cornerRadius: Rd.artworkLarge,
             symbolScale: 0.20,
@@ -598,6 +603,13 @@ struct NowPlayingView: View {
         .clipShape(RoundedRectangle(cornerRadius: Rd.artworkLarge, style: .continuous))
         .shadow(color: .black.opacity(0.42), radius: 32, y: 16)
         .transition(.opacity)
+        return Group {
+            if let coverNamespace {
+                base.matchedGeometryEffect(id: "sylara.playerCover", in: coverNamespace)
+            } else {
+                base
+            }
+        }
         .onTapGesture {
             togglePanel(.lyrics)
         }

@@ -37,6 +37,8 @@ enum SettingKey: String {
     case playbackMode = "sylara.ios.playbackMode"
     case repeatMode = "sylara.ios.repeatMode"
     case playbackRate = "sylara.ios.playbackRate"
+    /// 歌曲间的交叉淡入淡出时长（秒，0 = 关闭）。
+    case playerCrossfadeSeconds = "sylara.ios.playerCrossfadeSeconds"
     /// Finish of the floating mini player: frosted material or Liquid Glass.
     case miniPlayerMaterial = "sylara.ios.miniPlayerMaterial"
     case lastSongID = "sylara.ios.lastSongID"

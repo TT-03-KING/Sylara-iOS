@@ -22,6 +22,10 @@ struct RootView: View {
     /// 效果。给栈换 identity 是唯一能可靠 pop 回根页的做法。
     @State private var navigationResetToken = 0
     @State private var showsNowPlaying = false
+    /// 迷你条封面与播放页封面共享的几何命名空间。打开/关闭播放页的同一个动画
+    /// 事务里，两端封面互换匹配身份，封面随之"飞行"。只有当前 tab 的迷你条
+    /// 持有这个修饰符，其余 tab 用普通渲染，避免多源冲突。
+    @Namespace private var playerCoverNamespace
     /// Geometry of the system tab bar, read live so the mini player can sit
     /// exactly as wide as it is.
     @State private var tabBarMetrics: TabBarMetrics?
@@ -58,7 +62,7 @@ struct RootView: View {
                 }
                 .id(navigationResetToken)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    miniPlayer
+                    miniPlayer(for: .library)
                 }
                 .tabItem {
                     Label("音乐", systemImage: "music.note.house")
@@ -74,7 +78,7 @@ struct RootView: View {
                 }
                 .id(navigationResetToken)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    miniPlayer
+                    miniPlayer(for: .search)
                 }
                 .tabItem {
                     Label("在线", systemImage: "globe")
@@ -90,7 +94,7 @@ struct RootView: View {
                 }
                 .id(navigationResetToken)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    miniPlayer
+                    miniPlayer(for: .favorites)
                 }
                 .tabItem {
                     Label("喜爱", systemImage: "heart")
@@ -106,7 +110,7 @@ struct RootView: View {
                 }
                 .id(navigationResetToken)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    miniPlayer
+                    miniPlayer(for: .playlists)
                 }
                 .tabItem {
                     Label("歌单", systemImage: "rectangle.stack")
@@ -121,7 +125,7 @@ struct RootView: View {
                 }
                 .id(navigationResetToken)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    miniPlayer
+                    miniPlayer(for: .profile)
                 }
                 .tabItem {
                     // The conditional wraps the whole `Label`, not just its
@@ -147,11 +151,14 @@ struct RootView: View {
             // background here used to win over any appearance set on the bar.
 
             if showsNowPlaying {
-                NowPlayingView {
-                    withAnimation(Motion.sheet) {
-                        showsNowPlaying = false
-                    }
-                }
+                NowPlayingView(
+                    onClose: {
+                        withAnimation(Motion.sheet) {
+                            showsNowPlaying = false
+                        }
+                    },
+                    coverNamespace: playerCoverNamespace
+                )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .zIndex(10)
             }
@@ -286,10 +293,16 @@ struct RootView: View {
         return rendered.withRenderingMode(.alwaysOriginal)
     }
 
+    /// `tab` 用来决定哪个迷你条持有封面的匹配几何：只有当前 tab 的迷你条参与
+    /// "飞行"，其余四个用普通渲染（它们反正不可见），避免同一 id 多源打架。
     @ViewBuilder
-    private var miniPlayer: some View {
+    private func miniPlayer(for tab: AppTab) -> some View {
         if player.hasCurrentSong {
-            MiniPlayerView(barHeight: miniPlayerHeight) {
+            MiniPlayerView(
+                barHeight: miniPlayerHeight,
+                coverNamespace: playerCoverNamespace,
+                coverIsSource: tab == selectedTab && !showsNowPlaying
+            ) {
                 showsNowPlaying = true
             }
             .padding(.horizontal, miniPlayerInset)

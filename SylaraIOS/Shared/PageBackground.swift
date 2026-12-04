@@ -317,16 +317,14 @@ private struct PageSurfaceModifier: ViewModifier {
 /// no material at all there is nothing to flash — the wallpaper shows straight
 /// through the bar, which is what the custom background promised anyway.
 private struct PageNavigationBarModifier: ViewModifier {
-    @Environment(AppSettings.self) private var settings
-
     @ViewBuilder
     func body(content: Content) -> some View {
-        if settings.pageBackgroundStyle == .system {
-            content
-        } else {
-            content
-                .toolbarBackground(.hidden, for: .navigationBar)
-        }
+        // 两种背景风格统一隐藏导航栏自身的材质。之前只在壁纸分支隐藏；系统
+        // 背景的页面上滑时，栏的毛玻璃和发丝分隔线就露出来，和页面背景接不上。
+        // 隐藏后页面自己的背景层一直延伸到栏下面（栏保持固定），滚动内容从
+        // 标题底下穿过，不再有那道线。
+        content
+            .toolbarBackground(.hidden, for: .navigationBar)
     }
 }
 

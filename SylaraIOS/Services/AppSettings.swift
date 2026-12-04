@@ -26,6 +26,11 @@ final class AppSettings {
     var miniPlayerMaterial: PlayerPanelMaterial {
         didSet { defaults.set(miniPlayerMaterial.rawValue, forKey: SettingKey.miniPlayerMaterial.rawValue) }
     }
+    /// 歌曲间的交叉淡入淡出时长（秒）。0 = 关闭；开启后自动切歌与手动切歌都会
+    /// 让旧播放器先行淡出、新播放器同步淡入。
+    var playerCrossfadeSeconds: Double {
+        didSet { defaults.set(playerCrossfadeSeconds, forKey: SettingKey.playerCrossfadeSeconds.rawValue) }
+    }
     var lyricsFontSize: Double {
         didSet { defaults.set(lyricsFontSize, forKey: SettingKey.lyricsFontSize.rawValue) }
     }
@@ -204,6 +209,8 @@ final class AppSettings {
         miniPlayerMaterial = PlayerPanelMaterial(
             rawValue: defaults.string(forKey: SettingKey.miniPlayerMaterial.rawValue) ?? ""
         ) ?? .frosted
+        playerCrossfadeSeconds = defaults.object(forKey: SettingKey.playerCrossfadeSeconds.rawValue)
+            as? Double ?? 0
         lyricsFontSize = defaults.object(forKey: SettingKey.lyricsFontSize.rawValue) as? Double ?? 22
         lyricsFontWeight = defaults.object(forKey: SettingKey.lyricsFontWeight.rawValue) as? Int ?? 800
         translationFontSize = defaults.object(forKey: SettingKey.translationFontSize.rawValue) as? Double ?? 16
@@ -279,7 +286,8 @@ final class AppSettings {
             pageBackgroundImageName: nil,
             pageBackgroundDim: nil,
             pageBackgroundLift: nil,
-            pageBackgroundBlur: nil
+            pageBackgroundBlur: nil,
+            playerCrossfadeSeconds: nil
         )
     }
 
@@ -326,6 +334,7 @@ final class AppSettings {
         pageBackgroundDim = min(0.7, max(0, snapshot.pageBackgroundDim ?? pageBackgroundDim))
         pageBackgroundLift = min(0.7, max(0, snapshot.pageBackgroundLift ?? pageBackgroundLift))
         pageBackgroundBlur = min(30, max(0, snapshot.pageBackgroundBlur ?? pageBackgroundBlur))
+        playerCrossfadeSeconds = min(5, max(0, snapshot.playerCrossfadeSeconds ?? playerCrossfadeSeconds))
     }
 
     /// Restores every setting to the value a fresh install would read. The
@@ -365,7 +374,8 @@ final class AppSettings {
         pageBackgroundImageName: nil,
         pageBackgroundDim: 0.35,
         pageBackgroundLift: 0.15,
-        pageBackgroundBlur: 12
+        pageBackgroundBlur: 12,
+        playerCrossfadeSeconds: 0
     )
 
     func setPlayerTextColor(_ color: Color) {

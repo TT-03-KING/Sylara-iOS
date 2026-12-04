@@ -23,7 +23,8 @@ struct SylaraApp: App {
         let player = AudioPlayerService(
             library: library,
             lyricsService: lyricsService,
-            onlineService: onlineService
+            onlineService: onlineService,
+            settings: settings
         )
         library.onMediaLibrarySongsDeleted = { [weak player] songs in
             player?.handleDeletedSongs(songs)

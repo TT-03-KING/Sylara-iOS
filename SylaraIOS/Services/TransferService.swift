@@ -120,6 +120,8 @@ struct AppSettingsSnapshot: Codable, Equatable {
     var pageBackgroundDim: Double?
     var pageBackgroundLift: Double?
     var pageBackgroundBlur: Double?
+    /// Optional so an older settings file still decodes; missing = keep current.
+    var playerCrossfadeSeconds: Double?
 
     init(
         appearance: String,
@@ -153,7 +155,8 @@ struct AppSettingsSnapshot: Codable, Equatable {
         pageBackgroundImageName: String? = nil,
         pageBackgroundDim: Double? = nil,
         pageBackgroundLift: Double? = nil,
-        pageBackgroundBlur: Double? = nil
+        pageBackgroundBlur: Double? = nil,
+        playerCrossfadeSeconds: Double? = nil
     ) {
         self.appearance = appearance
         self.launchAnimationDuration = launchAnimationDuration
@@ -187,6 +190,7 @@ struct AppSettingsSnapshot: Codable, Equatable {
         self.pageBackgroundDim = pageBackgroundDim
         self.pageBackgroundLift = pageBackgroundLift
         self.pageBackgroundBlur = pageBackgroundBlur
+        self.playerCrossfadeSeconds = playerCrossfadeSeconds
     }
 
     init(from decoder: Decoder) throws {
@@ -244,6 +248,10 @@ struct AppSettingsSnapshot: Codable, Equatable {
         pageBackgroundBlur = try container.decodeIfPresent(
             Double.self,
             forKey: .pageBackgroundBlur
+        )
+        playerCrossfadeSeconds = try container.decodeIfPresent(
+            Double.self,
+            forKey: .playerCrossfadeSeconds
         )
     }
 }
