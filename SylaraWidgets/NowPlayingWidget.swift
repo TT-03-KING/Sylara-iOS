@@ -7,6 +7,63 @@ import WidgetKit
 struct SylaraWidgetBundle: WidgetBundle {
     var body: some Widget {
         NowPlayingWidget()
+        HelloWidget()
+    }
+}
+
+// MARK: - HELLO 字标样式（锁屏 1×2 装饰组件）
+
+/// 斜体花字 "HELLO~"，占满 1×2，磨砂底。作为独立 widget 出现在添加列表里，
+/// 和"正在播放"并存，不依赖快照。
+struct HelloWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "SylaraHello", provider: HelloProvider()) { entry in
+            HelloWidgetView()
+        }
+        .configurationDisplayName("HELLO 字标")
+        .description("斜体花字装饰，占满锁屏 1×2。")
+        .supportedFamilies([.accessoryRectangular])
+    }
+}
+
+private struct HelloProvider: TimelineProvider {
+    func placeholder(in context: Context) -> HelloEntry { HelloEntry(date: Date()) }
+    func getSnapshot(in context: Context, completion: @escaping (HelloEntry) -> Void) {
+        completion(HelloEntry(date: Date()))
+    }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<HelloEntry>) -> Void) {
+        // 静态装饰：一个永不过期的 entry，不产生任何刷新开销。
+        completion(Timeline(entries: [HelloEntry(date: Date())], policy: .never))
+    }
+}
+
+private struct HelloEntry: TimelineEntry {
+    let date: Date
+}
+
+private struct HelloWidgetView: View {
+    var body: some View {
+        Text("HELLO~")
+            .font(helloFont)
+            .lineLimit(1)
+            .minimumScaleFactor(0.55)
+            .foregroundStyle(Color.primary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .containerBackground(for: .widget) {
+                Rectangle().fill(.ultraThinMaterial)
+            }
+    }
+
+    /// 系统自带手写花体：Snell Roundhand 最接近参考图的粗斜花字，
+    /// 没有则用粗斜体系统字兜底。都不需要往 bundle 里塞字体文件。
+    private var helloFont: Font {
+        if UIFont(name: "SnellRoundhand-Bold", size: 34) != nil {
+            return .custom("SnellRoundhand-Bold", size: 34).italic()
+        }
+        if UIFont(name: "SnellRoundhand", size: 34) != nil {
+            return .custom("SnellRoundhand", size: 34).italic()
+        }
+        return .system(size: 30, weight: .black, design: .rounded).italic()
     }
 }
 
