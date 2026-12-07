@@ -1986,9 +1986,10 @@ final class AudioPlayerService {
         lastWidgetKey = key
 
         // App Group 不可用是无签名直装下小组件空白的根因：必须打进日志，
-        // 否则"没写"和"写了读不到"无法区分。
+        // 否则"没写"和"写了读不到"无法区分。containerURL 现在基于可读容器，
+        // 不再要求写探针成功——探针失败导致的整段跳过正是之前小组件全空的元凶。
         guard WidgetSnapshotStore.containerURL != nil else {
-            AppLog.log("Widget snapshot skipped: no writable App Group (\(WidgetSnapshotStore.groupDiagnostics))")
+            AppLog.log("Widget snapshot skipped: no readable App Group (\(WidgetSnapshotStore.groupDiagnostics))")
             return
         }
 

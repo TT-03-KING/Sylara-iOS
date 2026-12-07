@@ -17,8 +17,12 @@ struct SylaraWidgetBundle: WidgetBundle {
 
 // MARK: - HELLO 字标样式（锁屏 1×2 装饰组件）
 
-/// 每套都用系统自带字体，且都是斜体；不往 bundle 里塞字体文件。
-/// 注册成多个独立 widget，添加小组件时可以逐个挑选喜欢的字样。
+/// 字标设计三要素：**粗字重**（细字在 1×2 小尺寸下糊成一团）、
+/// **收紧字距**（字母咬合成一个整体标志，而不是五个散字）、
+/// **渐变 + 柔光**（纯平白字发飘、显廉价）。全部用系统自带字体，
+/// 不往 bundle 里塞字体文件；每套注册成独立 widget 供逐个挑选。
+///
+/// kind 保持稳定：旧的 "SylaraHello" 与 user 已添加的各套不会失联。
 enum HelloWordmarkStyle: String, CaseIterable, Equatable {
     case bold
     case rounded
@@ -26,60 +30,115 @@ enum HelloWordmarkStyle: String, CaseIterable, Equatable {
     case script
     case mono
 
-    /// 第一套沿用旧 kind，已经添加到锁屏的 HELLO 不会失联。
     var kind: String {
         self == .bold ? "SylaraHello" : "SylaraHello.\(rawValue)"
     }
 
     var displayName: String {
         switch self {
-        case .bold: return "HELLO 柔圆斜"
-        case .rounded: return "HELLO 圆润斜"
-        case .serif: return "HELLO 圆体斜"
-        case .script: return "HELLO 花体斜"
-        case .mono: return "HELLO 窄圆斜"
+        case .bold: return "HELLO 柔银圆斜"
+        case .rounded: return "HELLO 奶霜厚圆"
+        case .serif: return "HELLO 柔光圆体"
+        case .script: return "HELLO 香槟花体"
+        case .mono: return "HELLO 雾白圆斜"
         }
     }
 
     var description: String {
         switch self {
-        case .bold: return "圆润无衬线斜体。"
-        case .rounded: return "柔圆无衬线斜体。"
-        case .serif: return "系统圆体斜体。"
-        case .script: return "手写花体，笔画柔和。"
-        case .mono: return "窄身圆润斜体。"
+        case .bold: return "粗圆黑体斜，冷银渐变。"
+        case .rounded: return "厚圆斜体，奶霜暖渐变。"
+        case .serif: return "圆体粗斜，柔和辉光。"
+        case .script: return "手写花体，香槟金渐变。"
+        case .mono: return "圆润粗斜，雾白柔光。"
         }
     }
 
-    /// 全部用系统自带的圆润字体，无尖角、全部斜体。
-    /// 候选 PostScript 名按优先级排列；缺失时用系统圆体合成斜体兜底。
+    /// 字重一律 Pull to Black/Heavy——字标在小尺寸下靠"块面"取胜，细笔画会消失。
+    /// 候选 PostScript 名按优先级排列；缺失时用系统圆体黑体合成斜体兜底。
     var font: Font {
         let names: [String]
         let size: CGFloat
+        let fallbackWeight: Font.Weight
         switch self {
         case .bold:
-            names = ["AvenirNext-DemiBoldItalic", "AvenirNext-MediumItalic"]
-            size = 38
-        case .rounded:
-            names = ["AvenirNext-MediumItalic", "AvenirNext-Italic"]
-            size = 38
-        case .serif:
-            // 系统圆体（SF Pro Rounded），笔画末端全圆，没有衬线尖角。
-            names = []
+            names = ["AvenirNext-HeavyItalic", "AvenirNext-BoldItalic"]
             size = 40
+            fallbackWeight = .black
+        case .rounded:
+            names = ["AvenirNext-HeavyItalic", "AvenirNext-BoldItalic"]
+            size = 42
+            fallbackWeight = .heavy
+        case .serif:
+            // 系统圆体 SF Pro Rounded，笔画末端全圆，无衬线尖角。
+            names = []
+            size = 42
+            fallbackWeight = .bold
         case .script:
             names = ["SnellRoundhand-Bold", "SnellRoundhand"]
-            size = 46
+            size = 50
+            fallbackWeight = .black
         case .mono:
-            names = ["AvenirNextCondensed-MediumItalic", "AvenirNextCondensed-Italic"]
+            names = ["AvenirNext-BoldItalic", "AvenirNext-DemiBoldItalic"]
             size = 40
+            fallbackWeight = .bold
         }
         if let name = names.first(where: { UIFont(name: $0, size: size) != nil }) {
             // 候选本身已是 Italic，不再叠合成斜体，避免双重倾斜。
             return .custom(name, size: size)
         }
-        // 圆体兜底：design .rounded + 合成斜体，绝不用 serif / monospaced 的硬角字。
-        return .system(size: size, weight: .semibold, design: .rounded).italic()
+        return .system(size: size, weight: fallbackWeight, design: .rounded).italic()
+    }
+
+    /// 负字距让字母互相咬合。花体本身连笔，收得最少。
+    var kerning: CGFloat {
+        switch self {
+        case .bold: return -1.8
+        case .rounded: return -2.0
+        case .serif: return -1.4
+        case .script: return -0.6
+        case .mono: return -1.6
+        }
+    }
+
+    /// 渐变填充：深色锁屏用亮色渐变，浅色锁屏反转成深色，保证两种模式都清晰。
+    func gradient(_ scheme: ColorScheme) -> LinearGradient {
+        let stops: [Color]
+        switch scheme {
+        case .dark:
+            switch self {
+            case .bold: stops = [.white, Color(red: 0.85, green: 0.88, blue: 0.94)]
+            case .rounded: stops = [Color(red: 1.0, green: 0.99, blue: 0.95), Color(red: 0.94, green: 0.89, blue: 0.78)]
+            case .serif: stops = [.white, Color(red: 0.79, green: 0.84, blue: 1.0)]
+            case .script: stops = [Color(red: 1.0, green: 0.95, blue: 0.82), Color(red: 0.91, green: 0.77, blue: 0.46)]
+            case .mono: stops = [.white, Color(red: 0.86, green: 0.86, blue: 0.88)]
+            }
+        case .light:
+            switch self {
+            case .bold: stops = [Color(red: 0.16, green: 0.18, blue: 0.24), Color(red: 0.35, green: 0.39, blue: 0.48)]
+            case .rounded: stops = [Color(red: 0.28, green: 0.24, blue: 0.18), Color(red: 0.48, green: 0.40, blue: 0.28)]
+            case .serif: stops = [Color(red: 0.15, green: 0.19, blue: 0.32), Color(red: 0.36, green: 0.42, blue: 0.58)]
+            case .script: stops = [Color(red: 0.46, green: 0.32, blue: 0.12), Color(red: 0.68, green: 0.51, blue: 0.20)]
+            case .mono: stops = [Color(red: 0.18, green: 0.18, blue: 0.20), Color(red: 0.40, green: 0.40, blue: 0.43)]
+            }
+        @unknown default:
+            stops = [.white, .white.opacity(0.8)]
+        }
+        return LinearGradient(colors: stops, startPoint: .top, endPoint: .bottom)
+    }
+
+    /// 柔光半径与颜色：深色模式用白色辉光提亮，浅色模式用深色轻阴影压边。
+    func glow(_ scheme: ColorScheme) -> (color: Color, radius: CGFloat) {
+        switch scheme {
+        case .dark:
+            return (self == .script
+                ? Color(red: 1.0, green: 0.82, blue: 0.42).opacity(0.35)
+                : Color.white.opacity(0.30), 8)
+        case .light:
+            return (Color.black.opacity(0.16), 4)
+        @unknown default:
+            return (Color.white.opacity(0.20), 6)
+        }
     }
 }
 
@@ -131,13 +190,16 @@ private struct HelloEntry: TimelineEntry {
 
 private struct HelloWidgetView: View {
     let style: HelloWordmarkStyle
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Text("HELLO~")
             .font(style.font)
+            .kerning(style.kerning)
             .lineLimit(1)
-            .minimumScaleFactor(0.55)
-            .foregroundStyle(Color.primary)
+            .minimumScaleFactor(0.6)
+            .foregroundStyle(style.gradient(colorScheme))
+            .shadow(color: style.glow(colorScheme).color, radius: style.glow(colorScheme).radius)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .containerBackground(for: .widget) {
                 Rectangle().fill(.ultraThinMaterial)

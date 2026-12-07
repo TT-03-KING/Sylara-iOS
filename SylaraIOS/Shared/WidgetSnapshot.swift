@@ -77,8 +77,15 @@ enum WidgetSnapshotStore {
     /// 其实就在容器里，所以读路径绝不能带写探针。
     static let readableGroups: [UsableGroup] = buildReadableGroups()
 
-    /// 写入目标（必须可写）。
-    static var containerURLs: [URL] { usableGroups.map { $0.url } }
+    /// 写入目标：只要系统认可这个 group 并返回容器路径就写，不再要求预先
+    /// 建探针目录。侧载签名下容器往往已经存在且可写，但创建临时探针目录
+    /// 会因为权限细节失败；旧实现把它当成"容器不可用"，直接跳过**全部**
+    /// 快照与封面写入，主 App 一个字节都不落盘——扩展读路径再正确也读到
+    /// 空。真正能不能写，交给下面 `write` 里的 `try?` 结果说话。
+    static var containerURLs: [URL] { readableGroups.map { $0.url } }
+
+    /// 探针探测出的"确实可写"容器，仅用于诊断对比，不再作为写入门槛。
+    static var writableGroupIDs: [String] { usableGroups.map(\.id) }
 
     /// 读取来源（可读即可，包含暂时不可写的容器）。
     static var readContainerURLs: [URL] { readableGroups.map { $0.url } }
@@ -118,10 +125,13 @@ enum WidgetSnapshotStore {
         }
     }
 
-    /// 一行诊断，导出日志里能直接看出签名到底给了哪些 group。
+    /// 一行诊断，导出日志里能直接看出签名/沙箱到底给了哪些 group。
+    /// readable = containerURL 拿得到（读写都靠它）；writable = 探针建目录
+    /// 成功。两者分开，才能区分"签名没授权"和"探针误判"——后者会导致主
+    /// App 跳过全部写入，是小组件全空的隐藏根因。
     static var groupDiagnostics: String {
-        let usable = usableGroups.map(\.id).joined(separator: ",")
-        return "resolved=[\(usable.isEmpty ? "none" : usable)] candidates=[\(candidateGroupIDs.joined(separator: ","))]"
+        func join(_ ids: [String]) -> String { ids.isEmpty ? "none" : ids.joined(separator: ",") }
+        return "readable=[\(join(readableGroups.map(\.id)))] writable=[\(join(writableGroupIDs))] candidates=[\(join(candidateGroupIDs))]"
     }
 
     /// 遍历所有可读容器读第一份有效快照。
