@@ -211,10 +211,11 @@ struct NowPlayingWidgetView: View {
     /// 它在 Xcode 27 的显式模块编译下会让 @Environment 推不出 key path 类型。
     private var smallView: some View {
         GeometryReader { geo in
-            let side = max(64, min(geo.size.width, geo.size.height) - 42)
-            VStack(spacing: 8) {
+            let side = max(64, min(geo.size.width, geo.size.height) - 36)
+            VStack(spacing: 0) {
                 coverImage
                     .frame(width: side, height: side)
+                Spacer(minLength: 2)
                 titleText
                 artistText
             }
@@ -225,13 +226,14 @@ struct NowPlayingWidgetView: View {
     /// 桌面 2×4：左边当前歌（封面 + 居中文字），右边接下来前三首。
     private var mediumView: some View {
         HStack(spacing: 16) {
-            VStack(spacing: 8) {
+            VStack(spacing: 0) {
                 coverImage
-                    .frame(width: 100, height: 100)
+                    .frame(width: 112, height: 112)
+                Spacer(minLength: 3)
                 titleText
                 artistText
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 4) {
