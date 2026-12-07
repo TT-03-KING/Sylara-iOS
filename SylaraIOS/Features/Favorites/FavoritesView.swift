@@ -59,13 +59,13 @@ struct FavoritesView: View {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let source: [Song]
         if query.isEmpty {
-            source = favorites
+            source = dedupeFavorites(favorites)
         } else {
-            source = favorites.filter {
+            source = dedupeFavorites(favorites.filter {
                 $0.title.localizedCaseInsensitiveContains(query)
                     || $0.artist.localizedCaseInsensitiveContains(query)
                     || $0.album.localizedCaseInsensitiveContains(query)
-            }
+            })
         }
         // `.followLibrary` uses the library's own choice, which is what this tab
         // used to do unconditionally. `.recent` here means 最近**收藏**——
@@ -74,6 +74,42 @@ struct FavoritesView: View {
         if sorted.map(\.id) != displayedSongs.map(\.id) {
             displayedSongs = sorted
         }
+    }
+
+    /// 喜爱页去重：把这一页当成「本地收藏 + 在线我喜欢」两个歌单的合并视图。
+    ///
+    /// 同一首歌可能同时有两行——本地文件行和在线流媒体行（搜过/播过的歌都会
+    /// 在资料库里留一行）——两行都带红心时页面就出现重复。这里按规范化的
+    /// 「标题|歌手」合并成一行：**本地文件优先**（听它不碰网络），在线行只在
+    /// 本地没有这份录音时显示。排序在去重之后做，顺序不受影响。
+    private func dedupeFavorites(_ list: [Song]) -> [Song] {
+        var best: [String: Song] = [:]
+        var order: [String] = []
+        for song in list {
+            let key = Self.favoriteKey(song)
+            if let current = best[key] {
+                if current.source == .online, song.source != .online {
+                    best[key] = song
+                }
+            } else {
+                best[key] = song
+                order.append(key)
+            }
+        }
+        return order.compactMap { best[$0] }
+    }
+
+    private static func favoriteKey(_ song: Song) -> String {
+        let options: String.FoldingOptions = [.caseInsensitive, .diacriticInsensitive]
+        let title = song.title
+            .folding(options: options, locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let artist = song.artist
+            .folding(options: options, locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return title + "|" + artist
     }
 
     /// This tab's effective sort.
