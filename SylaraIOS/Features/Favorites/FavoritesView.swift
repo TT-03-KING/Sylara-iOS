@@ -100,7 +100,7 @@ struct FavoritesView: View {
     }
 
     private static func favoriteKey(_ song: Song) -> String {
-        let options: String.FoldingOptions = [.caseInsensitive, .diacriticInsensitive]
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
         let title = song.title
             .folding(options: options, locale: .current)
             .trimmingCharacters(in: .whitespacesAndNewlines)
