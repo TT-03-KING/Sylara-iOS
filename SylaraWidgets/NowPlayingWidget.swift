@@ -7,21 +7,95 @@ import WidgetKit
 struct SylaraWidgetBundle: WidgetBundle {
     var body: some Widget {
         NowPlayingWidget()
-        HelloWidget()
+        HelloWidget(style: .bold)
+        HelloWidget(style: .rounded)
+        HelloWidget(style: .serif)
+        HelloWidget(style: .script)
+        HelloWidget(style: .mono)
     }
 }
 
 // MARK: - HELLO 字标样式（锁屏 1×2 装饰组件）
 
-/// 斜体花字 "HELLO~"，占满 1×2，磨砂底。作为独立 widget 出现在添加列表里，
-/// 和"正在播放"并存，不依赖快照。
-struct HelloWidget: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "SylaraHello", provider: HelloProvider()) { entry in
-            HelloWidgetView()
+/// 每套都用系统自带字体，且都是斜体；不往 bundle 里塞字体文件。
+/// 注册成多个独立 widget，添加小组件时可以逐个挑选喜欢的字样。
+enum HelloWordmarkStyle: String, CaseIterable, Equatable {
+    case bold
+    case rounded
+    case serif
+    case script
+    case mono
+
+    /// 第一套沿用旧 kind，已经添加到锁屏的 HELLO 不会失联。
+    var kind: String {
+        self == .bold ? "SylaraHello" : "SylaraHello.\(rawValue)"
+    }
+
+    var displayName: String {
+        switch self {
+        case .bold: return "HELLO 粗斜"
+        case .rounded: return "HELLO 圆润斜"
+        case .serif: return "HELLO 衬线斜"
+        case .script: return "HELLO 花体斜"
+        case .mono: return "HELLO 等宽斜"
         }
-        .configurationDisplayName("HELLO 字标")
-        .description("粗体字标，占满锁屏 1×2。")
+    }
+
+    var description: String {
+        switch self {
+        case .bold: return "系统无衬线粗斜体。"
+        case .rounded: return "系统圆润无衬线斜体。"
+        case .serif: return "系统衬线粗斜体。"
+        case .script: return "系统手写花体。"
+        case .mono: return "系统等宽粗斜体。"
+        }
+    }
+
+    /// 候选 PostScript 字体名按优先级排列；全部缺失时用系统字体合成斜体。
+    var font: Font {
+        let names: [String]
+        let size: CGFloat
+        switch self {
+        case .bold:
+            names = ["Helvetica-BoldOblique", "Arial-BoldItalicMT"]
+            size = 38
+        case .rounded:
+            names = ["AvenirNext-BoldItalic", "AvenirNext-DemiBoldItalic", "Arial-BoldItalicMT"]
+            size = 38
+        case .serif:
+            names = ["Georgia-BoldItalic", "TimesNewRomanPS-BoldItalicMT"]
+            size = 40
+        case .script:
+            names = ["SnellRoundhand-Bold", "SnellRoundhand"]
+            size = 46
+        case .mono:
+            names = ["Courier-BoldOblique", "Menlo-BoldItalic"]
+            size = 32
+        }
+        if let name = names.first(where: { UIFont(name: $0, size: size) != nil }) {
+            // 候选本身已是 Oblique/Italic，不再叠合成斜体，避免双重倾斜。
+            return .custom(name, size: size)
+        }
+        let design: Font.Design
+        switch self {
+        case .serif: design = .serif
+        case .mono: design = .monospaced
+        case .script, .rounded: design = .rounded
+        case .bold: design = .default
+        }
+        return .system(size: size, weight: .bold, design: design).italic()
+    }
+}
+
+struct HelloWidget: Widget {
+    let style: HelloWordmarkStyle
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: style.kind, provider: HelloProvider()) { _ in
+            HelloWidgetView(style: style)
+        }
+        .configurationDisplayName(style.displayName)
+        .description(style.description)
         .supportedFamilies([.accessoryRectangular])
     }
 }
@@ -42,9 +116,11 @@ private struct HelloEntry: TimelineEntry {
 }
 
 private struct HelloWidgetView: View {
+    let style: HelloWordmarkStyle
+
     var body: some View {
         Text("HELLO~")
-            .font(helloFont)
+            .font(style.font)
             .lineLimit(1)
             .minimumScaleFactor(0.55)
             .foregroundStyle(Color.primary)
@@ -53,37 +129,59 @@ private struct HelloWidgetView: View {
                 Rectangle().fill(.ultraThinMaterial)
             }
     }
-
-    /// 粗黑体字标：花体在小尺寸锁屏上笔画太细、难辨认，
-    /// 改成粗圆黑体，不倾斜、不依赖 bundle 里的字体文件。
-    private var helloFont: Font {
-        .system(size: 34, weight: .black, design: .rounded)
-    }
 }
 
 // MARK: - 数据源
 
-/// 快照驱动的 Timeline：数据全靠主 App 写快照 + reload 请求，这里拿到什么
-/// 显示什么，时间线永远"到时间线末尾再要一次"，没有定时刷新的电量开销。
+/// 快照驱动的 Timeline：数据靠主 App 写快照 + reload 请求。播放中额外预排
+/// 一串 entry 让锁屏进度条随时间推进；暂停/无时长时只给一条，不做无效刷新。
 struct NowPlayingProvider: TimelineProvider {
     func placeholder(in context: Context) -> NowPlayingEntry {
-        NowPlayingEntry(snapshot: WidgetSnapshotStore.read() ?? WidgetSnapshot())
+        let snapshot = WidgetSnapshotStore.read() ?? WidgetSnapshot()
+        return NowPlayingEntry(date: Date(), snapshot: snapshot)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (NowPlayingEntry) -> Void) {
-        completion(NowPlayingEntry(snapshot: WidgetSnapshotStore.read() ?? WidgetSnapshot()))
+        let snapshot = WidgetSnapshotStore.read() ?? WidgetSnapshot()
+        completion(NowPlayingEntry(date: Date(), snapshot: snapshot))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<NowPlayingEntry>) -> Void) {
-        let entry = NowPlayingEntry(snapshot: WidgetSnapshotStore.read() ?? WidgetSnapshot())
-        // atEnd：快照更新时会主动 reload，不靠时间线自己滚动。
-        completion(Timeline(entries: [entry], policy: .atEnd))
+        let snapshot = WidgetSnapshotStore.read() ?? WidgetSnapshot()
+        let now = Date()
+        var entries: [NowPlayingEntry] = []
+
+        // 播放中预排一串 entry，让锁屏横条随时间推进，主 App 不用每 0.2 s 写盘。
+        // 切歌 / 播放暂停 / seek 时主 App 会重写快照并 reload，这里随即重新排。
+        if snapshot.isPlaying, snapshot.playbackDuration > 0 {
+            let elapsed = snapshot.playbackPosition + max(0, now.timeIntervalSince(snapshot.updatedAt))
+            let remaining = max(0, snapshot.playbackDuration - elapsed)
+            let step: TimeInterval = 15
+            let slots = min(40, Int(ceil(remaining / step)))
+            for index in 0...slots {
+                let date = now.addingTimeInterval(Double(index) * step)
+                let position = snapshot.playbackPosition + max(0, date.timeIntervalSince(snapshot.updatedAt))
+                if position >= snapshot.playbackDuration { break }
+                entries.append(NowPlayingEntry(date: date, snapshot: snapshot))
+            }
+        }
+        if entries.isEmpty {
+            entries.append(NowPlayingEntry(date: now, snapshot: snapshot))
+        }
+        completion(Timeline(entries: entries, policy: .after(entries.last!.date)))
     }
 }
 
 struct NowPlayingEntry: TimelineEntry {
-    let date: Date = Date()
+    let date: Date
     let snapshot: WidgetSnapshot
+
+    /// 由“快照写入时的播放位置 + entry 排定时刻”推算的进度，范围 0...1。
+    var progress: Double {
+        guard snapshot.playbackDuration > 0 else { return 0 }
+        let elapsed = snapshot.playbackPosition + max(0, date.timeIntervalSince(snapshot.updatedAt))
+        return min(max(elapsed / snapshot.playbackDuration, 0), 1)
+    }
 }
 
 // MARK: - Widget 声明
@@ -91,7 +189,7 @@ struct NowPlayingEntry: TimelineEntry {
 struct NowPlayingWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "SylaraNowPlaying", provider: NowPlayingProvider()) { entry in
-            NowPlayingWidgetView(snapshot: entry.snapshot)
+            NowPlayingWidgetView(snapshot: entry.snapshot, progress: entry.progress)
         }
         .configurationDisplayName("正在播放")
         .description("当前播放的歌曲与接下来的队列。")
@@ -181,6 +279,7 @@ enum CoverArtwork {
 
 struct NowPlayingWidgetView: View {
     let snapshot: WidgetSnapshot
+    var progress: Double = 0
     @Environment(\.widgetFamily) private var widgetFamily
 
     var body: some View {
@@ -338,7 +437,7 @@ struct NowPlayingWidgetView: View {
         }
     }
 
-    /// 锁屏 1×2：不要封面，歌名/歌手居中、加大加粗。
+    /// 锁屏 1×2：不要封面，歌名/歌手居中、加大加粗，下方一条无数字进度横条。
     private var lockScreenView: some View {
         VStack(spacing: 1) {
             Text(snapshot.title)
@@ -351,8 +450,26 @@ struct NowPlayingWidgetView: View {
                 .foregroundStyle(Color.primary.opacity(0.9))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+            if snapshot.playbackDuration > 0 {
+                progressBar
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 纯横条，不显示任何数字；填充宽度由时间线推算出的 progress 决定。
+    private var progressBar: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.22))
+                Capsule()
+                    .fill(Color.primary.opacity(0.9))
+                    .frame(width: geo.size.width * min(max(progress, 0), 1))
+            }
+        }
+        .frame(height: 3)
+        .padding(.top, 3)
     }
 
     /// 没有快照时的占位：音符 + 字标。

@@ -752,6 +752,7 @@ final class AudioPlayerService {
         lastSeekRequestTime = now
         currentTime = target
         syncPlaybackAnchor()
+        updateWidgetSnapshot(force: true)
         switch backend {
         case .avPlayer:
             // In-place seek, on the item that is already `.readyToPlay`.
@@ -1965,7 +1966,7 @@ final class AudioPlayerService {
     ///
     /// 内容变化才写（JSON 落盘 5 次/秒不可接受，系统播放器的 0.2 s tick 会
     /// 频繁到达）；封面单独异步导出，拿到字节再回写文件名。
-    private func updateWidgetSnapshot() {
+    private func updateWidgetSnapshot(force: Bool = false) {
         if !didLogWidgetGroup {
             didLogWidgetGroup = true
             AppLog.log("Widget App Group: \(WidgetSnapshotStore.groupDiagnostics)")
@@ -1979,7 +1980,9 @@ final class AudioPlayerService {
             )
         }
         let key = "\(song?.id.uuidString ?? "-")|\(isPlaying)|\(queueTitle)|\(upcoming.first?.title ?? "-")"
-        guard key != lastWidgetKey else { return }
+        // seek 不改变 key，但会重设进度条的起点：强制重写一次快照，
+        // 否则锁屏进度条要等到下次切歌/播放状态变化才校准。
+        guard force || key != lastWidgetKey else { return }
         lastWidgetKey = key
 
         // App Group 不可用是无签名直装下小组件空白的根因：必须打进日志，
@@ -1993,6 +1996,8 @@ final class AudioPlayerService {
         snapshot.title = song?.title ?? ""
         snapshot.artist = song?.displayArtist ?? ""
         snapshot.isPlaying = isPlaying
+        snapshot.playbackPosition = max(0, currentTime)
+        snapshot.playbackDuration = max(0, duration)
         snapshot.queueTitle = queueTitle
         snapshot.upcoming = upcoming
         snapshot.songID = song?.id.uuidString

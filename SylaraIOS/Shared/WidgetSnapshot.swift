@@ -12,6 +12,10 @@ struct WidgetSnapshot: Codable {
     var title: String = ""
     var artist: String = ""
     var isPlaying: Bool = false
+    /// 写入快照那一刻的播放位置 / 总时长（秒）。锁屏进度条靠它 + 快照时间
+    /// 在扩展里自行推算，主 App 不必每 0.2 s 写一次磁盘。
+    var playbackPosition: Double = 0
+    var playbackDuration: Double = 0
     var queueTitle: String = ""
     /// App Group 容器里的封面文件名（"widget-artwork.png"）。nil = 无封面占位。
     var artworkFile: String?
