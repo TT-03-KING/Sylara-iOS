@@ -1972,6 +1972,13 @@ final class AudioPlayerService {
         guard key != lastWidgetKey else { return }
         lastWidgetKey = key
 
+        // App Group 不可用是无签名直装下小组件空白的根因：必须打进日志，
+        // 否则"没写"和"写了读不到"无法区分。
+        guard WidgetSnapshotStore.containerURL != nil else {
+            AppLog.log("Widget snapshot skipped: App Group unavailable (安装方式未授予 App Group)")
+            return
+        }
+
         var snapshot = WidgetSnapshot()
         snapshot.title = song?.title ?? ""
         snapshot.artist = song?.displayArtist ?? ""
@@ -1980,6 +1987,7 @@ final class AudioPlayerService {
         snapshot.upcoming = upcoming
         snapshot.songID = song?.id.uuidString
         WidgetSnapshotStore.write(snapshot)
+        AppLog.log("Widget snapshot written: '\(snapshot.title)' isPlaying=\(snapshot.isPlaying) upcoming=\(snapshot.upcoming.count)")
 
         widgetArtworkTask?.cancel()
         guard let song else { return }

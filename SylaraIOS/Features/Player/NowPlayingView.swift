@@ -45,6 +45,10 @@ struct NowPlayingView: View {
     @State private var sheet: NowPlayingSheet?
     /// 歌手主页：点歌名/歌手那两行弹出，自带一层 NavigationStack。
     @State private var showsArtistPage = false
+    /// 多人合作时待选择的歌手列表：非空 = 正在弹选择框。
+    @State private var pendingArtistChoice: [String] = []
+    /// 用户选中的歌手（覆盖默认的主唱）。
+    @State private var chosenArtist: String?
     /// True while a local file is being matched to its provider copy, before
     /// the comment sheet can open.
     @State private var resolvingComments = false
@@ -111,16 +115,32 @@ struct NowPlayingView: View {
             // was searching right before.
             Self.endSearchEditing()
         }
-        .sheet(isPresented: $showsArtistPage) {
+        .sheet(isPresented: $showsArtistPage, onDismiss: { chosenArtist = nil }) {
             // 播放页不在任何 NavigationStack 里，所以歌手主页放进自己的栈里。
             NavigationStack {
-                ArtistDetailView(artistName: player.currentSong?.primaryArtist ?? "")
+                ArtistDetailView(artistName: chosenArtist ?? player.currentSong?.primaryArtist ?? "")
                     .environment(online)
                     .environment(library)
                     .environment(player)
             }
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
+        }
+        // 多人合作：让用户挑要看哪一位，而不是默认第一位。
+        .confirmationDialog(
+            "查看哪位歌手",
+            isPresented: Binding(
+                get: { !pendingArtistChoice.isEmpty },
+                set: { if !$0 { pendingArtistChoice = [] } }
+            ),
+            titleVisibility: .visible
+        ) {
+            ForEach(pendingArtistChoice, id: \.self) { name in
+                Button(name) {
+                    chosenArtist = name
+                    showsArtistPage = true
+                }
+            }
         }
         .onDisappear {
             // Closing the player with a finger on the progress bar cancels the
@@ -622,7 +642,7 @@ struct NowPlayingView: View {
         HStack(alignment: .center, spacing: 16) {
             // 歌名 + 歌手整块可点：进歌手主页（当前歌手名搜到的第一位）。
             Button {
-                showsArtistPage = true
+                handleArtistTap()
             } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(player.currentSong?.title ?? "未在播放")
@@ -664,7 +684,7 @@ struct NowPlayingView: View {
 
     private var compactSongDetails: some View {
         Button {
-            showsArtistPage = true
+            handleArtistTap()
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(player.currentSong?.title ?? "未在播放")
@@ -869,6 +889,16 @@ struct NowPlayingView: View {
     private func togglePanel(_ panel: NowPlayingPanel) {
         withAnimation(Motion.panel) {
             activePanel = activePanel == panel ? .none : panel
+        }
+    }
+
+    /// 点歌名/歌手进歌手主页。多人合作时弹选择框让用户挑一位；单人直接进。
+    private func handleArtistTap() {
+        let artists = player.currentSong?.artistList ?? []
+        if artists.count > 1 {
+            pendingArtistChoice = artists
+        } else {
+            showsArtistPage = true
         }
     }
 
