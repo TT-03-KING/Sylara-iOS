@@ -119,7 +119,6 @@ enum CoverArtwork {
 struct NowPlayingWidgetView: View {
     let snapshot: WidgetSnapshot
     @Environment(\.widgetFamily) private var widgetFamily
-    @Environment(\.displaySize) private var displaySize
 
     var body: some View {
         Group {
@@ -184,19 +183,19 @@ struct NowPlayingWidgetView: View {
     }
 
     /// 桌面 2×2：大封面居上，歌名/歌手居中对齐在封面正下方。
+    /// 尺寸用 GeometryReader 现场量——不用 WidgetKit 的 \.displaySize，
+    /// 它在 Xcode 27 的显式模块编译下会让 @Environment 推不出 key path 类型。
     private var smallView: some View {
-        VStack(spacing: 8) {
-            coverImage
-                .frame(width: coverSide, height: coverSide)
-            titleText
-            artistText
+        GeometryReader { geo in
+            let side = max(64, min(geo.size.width, geo.size.height) - 56)
+            VStack(spacing: 8) {
+                coverImage
+                    .frame(width: side, height: side)
+                titleText
+                artistText
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    /// 2×2 内容区约 158pt：封面吃掉大部分高度，余下两行文字。
-    private var coverSide: CGFloat {
-        max(64, min(displaySize.width, displaySize.height) - 56)
     }
 
     /// 桌面 2×4：左边当前歌（封面 + 居中文字），右边接下来前三首。
