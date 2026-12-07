@@ -7,11 +7,11 @@ import WidgetKit
 struct SylaraWidgetBundle: WidgetBundle {
     var body: some Widget {
         NowPlayingWidget()
-        HelloWidget(style: .bold)
-        HelloWidget(style: .rounded)
-        HelloWidget(style: .serif)
-        HelloWidget(style: .script)
-        HelloWidget(style: .mono)
+        HelloBoldWidget()
+        HelloRoundedWidget()
+        HelloSerifWidget()
+        HelloScriptWidget()
+        HelloMonoWidget()
     }
 }
 
@@ -87,17 +87,35 @@ enum HelloWordmarkStyle: String, CaseIterable, Equatable {
     }
 }
 
-struct HelloWidget: Widget {
-    let style: HelloWordmarkStyle
-
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: style.kind, provider: HelloProvider()) { _ in
-            HelloWidgetView(style: style)
-        }
-        .configurationDisplayName(style.displayName)
-        .description(style.description)
-        .supportedFamilies([.accessoryRectangular])
+/// Widget 协议要求无参 `init()`，所以每种字样各用一个独立的 Widget 类型，
+/// 而不是给同一个类型加 style 存储属性（那会丢掉合成的无参初始化器）。
+private func helloConfiguration(_ style: HelloWordmarkStyle) -> some WidgetConfiguration {
+    StaticConfiguration(kind: style.kind, provider: HelloProvider()) { _ in
+        HelloWidgetView(style: style)
     }
+    .configurationDisplayName(style.displayName)
+    .description(style.description)
+    .supportedFamilies([.accessoryRectangular])
+}
+
+struct HelloBoldWidget: Widget {
+    var body: some WidgetConfiguration { helloConfiguration(.bold) }
+}
+
+struct HelloRoundedWidget: Widget {
+    var body: some WidgetConfiguration { helloConfiguration(.rounded) }
+}
+
+struct HelloSerifWidget: Widget {
+    var body: some WidgetConfiguration { helloConfiguration(.serif) }
+}
+
+struct HelloScriptWidget: Widget {
+    var body: some WidgetConfiguration { helloConfiguration(.script) }
+}
+
+struct HelloMonoWidget: Widget {
+    var body: some WidgetConfiguration { helloConfiguration(.mono) }
 }
 
 private struct HelloProvider: TimelineProvider {
