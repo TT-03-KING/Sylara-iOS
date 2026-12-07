@@ -120,7 +120,7 @@ struct NowPlayingWidgetView: View {
                 content
             }
         }
-        .widgetBackground(background: blurredCoverBackground(for: snapshot))
+        .widgetBackground(backdrop: blurredCoverBackground(for: snapshot))
         .widgetURL(URL(string: "sylara://nowplaying"))
     }
 
@@ -275,16 +275,13 @@ struct NowPlayingWidgetView: View {
     }
 }
 
-/// iOS 17 起 widget 背景由 containerBackground 提供；17 以下退回普通 background。
+/// 扩展 target 最低 iOS 17：containerBackground 无需可用性检查。
+/// 参数名刻意避开 `background`——否则遮蔽 SwiftUI 自带的 `.background()`。
 private extension View {
     @ViewBuilder
-    func widgetBackground(background: some View) -> some View {
-        if #available(iOSApplicationExtension 17.0, *) {
-            containerBackground(for: .widget) {
-                background
-            }
-        } else {
-            background(background)
+    func widgetBackground(backdrop: some View) -> some View {
+        containerBackground(for: .widget) {
+            backdrop
         }
     }
 }
