@@ -103,6 +103,21 @@ jobs:
         run: |
           APP_PATH=$(find ./build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -type d | head -n 1)
           echo "Found app: $APP_PATH"
+          test -n "$APP_PATH"
+
+          # CODE_SIGNING_ALLOWED=NO builds binaries with NO embedded entitlements.
+          # SideStore/AltStore read the entitlements from the binary at resign time
+          # to decide which App Groups to grant. Without this step the resigned app
+          # gets zero groups -> containerURL returns nil -> widgets show no artwork
+          # or song info. This is the exact parity step Codemagic has had since
+          # e361f3e; the GitHub Actions lane was missing it.
+          brew list ldid >/dev/null 2>&1 || brew install ldid
+          ldid -S"$PWD/SylaraIOS/Support/SylaraIOS.entitlements" "$APP_PATH/Sylara"
+          if [ -d "$APP_PATH/PlugIns/SylaraWidgets.appex" ]; then
+            ldid -S"$PWD/SylaraWidgets/SylaraWidgets.entitlements" \
+              "$APP_PATH/PlugIns/SylaraWidgets.appex/SylaraWidgets"
+          fi
+
           mkdir -p "${{ github.workspace }}/artifact/Payload"
           cp -R "$APP_PATH" "${{ github.workspace }}/artifact/Payload/"
           cd "${{ github.workspace }}/artifact"
