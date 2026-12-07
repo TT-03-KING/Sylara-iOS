@@ -130,11 +130,9 @@ struct NowPlayingWidgetView: View {
                 content
             }
         }
-        // 桌面形态磨砂玻璃打底（半透明，透出壁纸）；锁屏 accessory 形态由
-        // 系统单色渲染、保持透明底。
-        .widgetBackground(backdrop: widgetFamily == .accessoryRectangular
-            ? AnyView(Color.clear)
-            : AnyView(Rectangle().fill(.ultraThinMaterial)))
+        // 所有形态统一磨砂玻璃打底（半透明）：桌面透出壁纸，锁屏 accessory
+        // 同样磨砂。
+        .widgetBackground(backdrop: AnyView(Rectangle().fill(.ultraThinMaterial)))
         .widgetURL(URL(string: "sylara://nowplaying"))
     }
 
@@ -238,19 +236,26 @@ struct NowPlayingWidgetView: View {
         .padding(.vertical, 4)
     }
 
-    /// 锁屏 1×2（accessoryRectangular）：透明底、系统单色渲染，两行 primary。
+    /// 锁屏 1×2：磨砂底，左小封面 + 右歌名/歌手两行居中。
     private var lockScreenView: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(snapshot.title)
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(Color.primary)
-                .lineLimit(1)
-            Text(snapshot.artist)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.primary.opacity(0.88))
-                .lineLimit(1)
+        HStack(spacing: 8) {
+            coverImage
+                .frame(width: 30, height: 30)
+            VStack(spacing: 1) {
+                Text(snapshot.title)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(snapshot.artist)
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// 没有快照时的占位：音符 + 字标。
