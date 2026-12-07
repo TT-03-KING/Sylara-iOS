@@ -1166,13 +1166,6 @@ final class LibraryStore {
         // changed=0，云端顺序永远写不进库。同一秒内视为相同，避免每次拉取
         // 都白白写一遍。
         var orderChanged = false
-        func applyCloudOrder(to song: Song, group: LikedGroup) {
-            let date = cloudFavoritedDate(for: group)
-            if let current = song.favoritedAt,
-               abs(current.timeIntervalSince(date)) < 0.5 { return }
-            song.favoritedAt = date
-            orderChanged = true
-        }
 
         var changed = 0
         do {
@@ -1192,6 +1185,29 @@ final class LibraryStore {
                     idToRow[externalID] = row
                 }
                 rowsByTitle[row.titleKey, default: []].append(row)
+            }
+
+            /// 把云端顺序写进 `favoritedAt`，**同时盖到所有同歌行上**。
+            /// 喜爱页展示时按「标题|歌手」去重、优先保留本地文件行；如果只给
+            /// 匹配到的那一行（往往是在线行）盖章，去重后留下来的本地行还是旧
+            /// 时间戳，最近收藏顺序就会乱。所有同歌行盖同一个云端时间戳，
+            /// 无论去重留下哪一行，顺序都与网易云一致。
+            func applyCloudOrder(to song: Song, group: LikedGroup) {
+                let date = cloudFavoritedDate(for: group)
+                func stamp(_ target: Song) {
+                    if let current = target.favoritedAt,
+                       abs(current.timeIntervalSince(date)) < 0.5 { return }
+                    target.favoritedAt = date
+                    orderChanged = true
+                }
+                stamp(song)
+                // 本地表里同歌的所有行（本地文件版、在线流媒体版）一起盖章。
+                let titleKey = normalizedForMatch(song.title)
+                let artistKey = normalizedForMatch(song.artist)
+                for row in rowsByTitle[titleKey] ?? []
+                    where artistKeysCompatible(row.artistKey, artistKey) && row.song.id != song.id {
+                    stamp(row.song)
+                }
             }
 
             // 已被认领的本地行：一行只能代表一组。同一首歌的几个版本各自成组

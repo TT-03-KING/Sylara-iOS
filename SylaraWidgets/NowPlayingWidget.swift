@@ -433,47 +433,68 @@ struct NowPlayingWidgetView: View {
         }
     }
 
-    /// 桌面 2×2：大封面居上，歌名/歌手居中对齐在封面正下方。
+    /// 桌面 2×2：封面占组件约 90%，四周只留一圈窄边；歌名/歌手压在封面底部
+    /// （渐隐黑罩保证可读）。满铺会把文字挤到组件最边缘，留出窄边更耐看。
     /// 尺寸用 GeometryReader 现场量——不用 WidgetKit 的 \.displaySize，
     /// 它在 Xcode 27 的显式模块编译下会让 @Environment 推不出 key path 类型。
     private var smallView: some View {
         GeometryReader { geo in
-            let side = max(64, min(geo.size.width, geo.size.height) - 36)
-            VStack(spacing: 0) {
+            let coverSide = min(geo.size.width, geo.size.height) * 0.9
+            ZStack(alignment: .bottom) {
                 coverImage
-                    .frame(width: side, height: side)
-                Spacer(minLength: 2)
-                titleText
-                artistText
+                    .frame(width: coverSide, height: coverSide)
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.78)],
+                    startPoint: .center,
+                    endPoint: .bottom
+                )
+                VStack(spacing: 2) {
+                    titleText
+                    artistText
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 8)
             }
+            .frame(width: coverSide, height: coverSide)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    /// 桌面 2×4：左边当前歌（封面 + 居中文字），右边接下来四首。
-    /// 封面按组件实际尺寸撑到半栏宽度 / 可用高度上限，四周不再留一圈空；
-    /// 队列四行等分整栏高度，行内封面与文字同步放大。
+    /// 桌面 2×4：左边当前歌封面占整栏约 90%（留一圈窄边），文字压在封面底部；
+    /// 右边接下来四首。队列四行等分整栏高度，行内封面同步放大到接近行高。
     private var mediumView: some View {
         GeometryReader { geo in
-            let gap: CGFloat = 12
+            let gap: CGFloat = 8
             let columnWidth = max(0, (geo.size.width - gap) / 2)
-            let coverSide = max(72, min(columnWidth, geo.size.height - 30))
+            let coverSide = min(columnWidth, geo.size.height) * 0.9
             let rowHeight = geo.size.height / 4
 
             HStack(alignment: .top, spacing: gap) {
-                VStack(spacing: 2) {
+                ZStack(alignment: .bottom) {
                     coverImage
                         .frame(width: coverSide, height: coverSide)
-                    titleText
-                    artistText
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(0.78)],
+                        startPoint: .center,
+                        endPoint: .bottom
+                    )
+                    VStack(spacing: 2) {
+                        titleText
+                        artistText
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 8)
                 }
-                .frame(width: columnWidth, alignment: .top)
+                .frame(width: coverSide, height: coverSide)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .frame(width: columnWidth, height: geo.size.height, alignment: .center)
 
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(snapshot.upcoming.prefix(4).enumerated()), id: \.offset) { _, song in
-                        HStack(spacing: 8) {
+                        HStack(spacing: 10) {
                             queueCover(for: song)
-                                .frame(width: 32, height: 32)
+                                .frame(width: rowHeight - 4, height: rowHeight - 4)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(song.title)
                                     .font(.system(size: 12, weight: .semibold))
