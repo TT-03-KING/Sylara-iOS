@@ -485,10 +485,11 @@ struct NowPlayingWidgetView: View {
                                     .lineLimit(1)
                             }
                         }
-                        .frame(maxWidth: .infinity, height: rowHeight, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight, alignment: .leading)
                     }
                 }
-                .frame(width: columnWidth, maxHeight: .infinity, alignment: .topLeading)
+                .frame(width: columnWidth)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
