@@ -63,8 +63,8 @@ workflows:
                 #!/usr/bin/env bash
                 set -e
                 set +e
-                # Ad-hoc 签名（identity "-"）而非禁签：entitlements 必须嵌进
-                # 二进制，SideStore/AltStore 重签时才能读到并注册 App Group。
+                # 禁签构建：entitlements 由打包步骤用 ldid 嵌入（新版 Xcode
+                # 禁止设备构建 ad-hoc 签名）。
                 xcodebuild build \
                   -project SylaraIOS.xcodeproj \
                   -scheme SylaraIOS \
@@ -72,8 +72,7 @@ workflows:
                   -sdk iphoneos \
                   -destination 'generic/platform=iOS' \
                   -derivedDataPath ./build \
-                  CODE_SIGN_IDENTITY=- \
-                  CODE_SIGNING_ALLOWED=YES > build.log 2>&1
+                  CODE_SIGNING_ALLOWED=NO > build.log 2>&1
                 STATUS=$?
                 set -e
                 echo "----- xcodebuild exit: $STATUS -----"
@@ -82,13 +81,21 @@ workflows:
                 exit $STATUS
 
       - script@1:
-          title: Package unsigned IPA
+          title: Package IPA (ldid entitlements)
           inputs:
             - content: |-
                 #!/usr/bin/env bash
                 set -ex
                 APP="$(find ./build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -n 1)"
                 test -n "$APP"
+                # ldid 伪签名把 entitlements 嵌进主 App 与小组件扩展的二进制：
+                # SideStore/AltStore 重签时读取它们，自动注册 App Group。
+                brew list ldid >/dev/null 2>&1 || brew install ldid
+                ldid -S"$PWD/SylaraIOS/Support/SylaraIOS.entitlements" "$APP/Sylara"
+                if [ -d "$APP/PlugIns/SylaraWidgets.appex" ]; then
+                  ldid -S"$PWD/SylaraWidgets/SylaraWidgets.entitlements" \
+                    "$APP/PlugIns/SylaraWidgets.appex/SylaraWidgets"
+                fi
                 rm -rf artifact
                 mkdir -p artifact/Payload
                 cp -R "$APP" artifact/Payload/

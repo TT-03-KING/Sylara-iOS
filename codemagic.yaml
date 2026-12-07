@@ -57,10 +57,9 @@ workflows:
         # tee's status instead of xcodebuild's, hiding a failed compile. The exit
         # code is captured explicitly and the tail is printed either way.
         #
-        # Ad-hoc signature（CODE_SIGN_IDENTITY="-"）而不是完全禁签：无签名构建
-        # 不把 entitlements 嵌进二进制，SideStore/AltStore 重签时就读不到
-        # App Group 声明，小组件拿不到数据。ad-hoc 不需要任何证书，只把
-        # entitlements 写进签名块，安装工具重签时会保留并注册它们。
+        # 禁签构建（entitlements 由打包步骤用 ldid 嵌入）：新版 Xcode 禁止设备
+        # 构建用 ad-hoc 签名，而 SideStore/AltStore 注册 App Group 需要从二进制
+        # 里读到 entitlements——由打包步骤的 `ldid -S` 补上。
         script: |
           set -eu
           set +e
@@ -71,8 +70,7 @@ workflows:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath ./build \
-            CODE_SIGN_IDENTITY=- \
-            CODE_SIGNING_ALLOWED=YES > build.log 2>&1
+            CODE_SIGNING_ALLOWED=NO > build.log 2>&1
           STATUS=$?
           set -e
           echo "----- xcodebuild exit: $STATUS -----"
@@ -80,11 +78,20 @@ workflows:
           tail -n 80 build.log
           exit $STATUS
 
-      - name: Package unsigned IPA
+      - name: Package IPA
         script: |
           set -eux
           APP="$(find ./build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -n 1)"
           test -n "$APP"
+          # ldid 伪签名把 entitlements 嵌进主 App 与小组件扩展的二进制：
+          # SideStore/AltStore 重签时读取它们，自动注册 App Group。
+          # 不做这步，SideStore 读不到 group 声明，小组件拿不到数据。
+          brew list ldid >/dev/null 2>&1 || brew install ldid
+          ldid -S"$PWD/SylaraIOS/Support/SylaraIOS.entitlements" "$APP/Sylara"
+          if [ -d "$APP/PlugIns/SylaraWidgets.appex" ]; then
+            ldid -S"$PWD/SylaraWidgets/SylaraWidgets.entitlements" \
+              "$APP/PlugIns/SylaraWidgets.appex/SylaraWidgets"
+          fi
           rm -rf artifact
           mkdir -p artifact/Payload
           cp -R "$APP" artifact/Payload/

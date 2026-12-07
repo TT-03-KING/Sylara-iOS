@@ -120,7 +120,10 @@ struct NowPlayingWidgetView: View {
                 content
             }
         }
-        .widgetBackground(backdrop: blurredCoverBackground(for: snapshot))
+        // 锁屏 accessory 形态由系统单色渲染、透明底即可；桌面形态用模糊封面打底。
+        .widgetBackground(backdrop: widgetFamily == .accessoryRectangular
+            ? AnyView(Color.clear)
+            : AnyView(blurredCoverBackground(for: snapshot)))
         .widgetURL(URL(string: "sylara://nowplaying"))
     }
 
