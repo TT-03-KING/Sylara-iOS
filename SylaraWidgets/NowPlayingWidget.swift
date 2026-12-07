@@ -34,70 +34,57 @@ enum HelloWordmarkStyle: String, CaseIterable, Equatable {
         self == .bold ? "SylaraHello" : "SylaraHello.\(rawValue)"
     }
 
+    /// 5 套全部是「圆体加粗加斜」或「花体」的变体——用户认可的柔光圆体、
+    /// 香槟花体原样保留，其余三套改成同族不同字重/配色的变体，不再出现
+    /// Avenir / Courier / Georgia 这类几何硬角或衬线尖角字体。
     var displayName: String {
         switch self {
-        case .bold: return "HELLO 柔银圆斜"
-        case .rounded: return "HELLO 奶霜厚圆"
+        case .bold: return "HELLO 银霞圆斜"
+        case .rounded: return "HELLO 奶霜厚圆斜"
         case .serif: return "HELLO 柔光圆体"
         case .script: return "HELLO 香槟花体"
-        case .mono: return "HELLO 雾白圆斜"
+        case .mono: return "HELLO 玫瑰花体"
         }
     }
 
     var description: String {
         switch self {
-        case .bold: return "粗圆黑体斜，冷银渐变。"
-        case .rounded: return "厚圆斜体，奶霜暖渐变。"
+        case .bold: return "圆体特粗斜，冷银渐变。"
+        case .rounded: return "圆体加粗斜，奶霜暖渐变。"
         case .serif: return "圆体粗斜，柔和辉光。"
         case .script: return "手写花体，香槟金渐变。"
-        case .mono: return "圆润粗斜，雾白柔光。"
+        case .mono: return "手写花体，玫瑰金渐变。"
         }
     }
 
-    /// 字重一律 Pull to Black/Heavy——字标在小尺寸下靠"块面"取胜，细笔画会消失。
-    /// 候选 PostScript 名按优先级排列；缺失时用系统圆体黑体合成斜体兜底。
+    /// 圆体一律走系统 SF Pro Rounded（笔画末端全圆，无尖角）+ 合成斜体；
+    /// 花体走系统 Snell Roundhand。都不依赖 bundle 里的字体文件。
     var font: Font {
-        let names: [String]
-        let size: CGFloat
-        let fallbackWeight: Font.Weight
         switch self {
         case .bold:
-            names = ["AvenirNext-HeavyItalic", "AvenirNext-BoldItalic"]
-            size = 40
-            fallbackWeight = .black
+            return .system(size: 44, weight: .heavy, design: .rounded).italic()
         case .rounded:
-            names = ["AvenirNext-HeavyItalic", "AvenirNext-BoldItalic"]
-            size = 42
-            fallbackWeight = .heavy
+            return .system(size: 46, weight: .black, design: .rounded).italic()
         case .serif:
-            // 系统圆体 SF Pro Rounded，笔画末端全圆，无衬线尖角。
-            names = []
-            size = 42
-            fallbackWeight = .bold
-        case .script:
-            names = ["SnellRoundhand-Bold", "SnellRoundhand"]
-            size = 50
-            fallbackWeight = .black
-        case .mono:
-            names = ["AvenirNext-BoldItalic", "AvenirNext-DemiBoldItalic"]
-            size = 40
-            fallbackWeight = .bold
+            return .system(size: 42, weight: .bold, design: .rounded).italic()
+        case .script, .mono:
+            let size: CGFloat = self == .script ? 50 : 52
+            if let name = ["SnellRoundhand-Bold", "SnellRoundhand"]
+                .first(where: { UIFont(name: $0, size: size) != nil }) {
+                return .custom(name, size: size)
+            }
+            return .system(size: size, weight: .bold, design: .rounded).italic()
         }
-        if let name = names.first(where: { UIFont(name: $0, size: size) != nil }) {
-            // 候选本身已是 Italic，不再叠合成斜体，避免双重倾斜。
-            return .custom(name, size: size)
-        }
-        return .system(size: size, weight: fallbackWeight, design: .rounded).italic()
     }
 
     /// 负字距让字母互相咬合。花体本身连笔，收得最少。
     var kerning: CGFloat {
         switch self {
-        case .bold: return -1.8
-        case .rounded: return -2.0
+        case .bold: return -2.0
+        case .rounded: return -2.4
         case .serif: return -1.4
         case .script: return -0.6
-        case .mono: return -1.6
+        case .mono: return -0.4
         }
     }
 
@@ -107,19 +94,19 @@ enum HelloWordmarkStyle: String, CaseIterable, Equatable {
         switch scheme {
         case .dark:
             switch self {
-            case .bold: stops = [.white, Color(red: 0.85, green: 0.88, blue: 0.94)]
-            case .rounded: stops = [Color(red: 1.0, green: 0.99, blue: 0.95), Color(red: 0.94, green: 0.89, blue: 0.78)]
+            case .bold: stops = [.white, Color(red: 0.84, green: 0.88, blue: 0.98)]
+            case .rounded: stops = [Color(red: 1.0, green: 0.99, blue: 0.95), Color(red: 0.95, green: 0.88, blue: 0.72)]
             case .serif: stops = [.white, Color(red: 0.79, green: 0.84, blue: 1.0)]
             case .script: stops = [Color(red: 1.0, green: 0.95, blue: 0.82), Color(red: 0.91, green: 0.77, blue: 0.46)]
-            case .mono: stops = [.white, Color(red: 0.86, green: 0.86, blue: 0.88)]
+            case .mono: stops = [Color(red: 1.0, green: 0.88, blue: 0.92), Color(red: 0.92, green: 0.60, blue: 0.70)]
             }
         case .light:
             switch self {
-            case .bold: stops = [Color(red: 0.16, green: 0.18, blue: 0.24), Color(red: 0.35, green: 0.39, blue: 0.48)]
+            case .bold: stops = [Color(red: 0.16, green: 0.18, blue: 0.26), Color(red: 0.34, green: 0.38, blue: 0.50)]
             case .rounded: stops = [Color(red: 0.28, green: 0.24, blue: 0.18), Color(red: 0.48, green: 0.40, blue: 0.28)]
             case .serif: stops = [Color(red: 0.15, green: 0.19, blue: 0.32), Color(red: 0.36, green: 0.42, blue: 0.58)]
             case .script: stops = [Color(red: 0.46, green: 0.32, blue: 0.12), Color(red: 0.68, green: 0.51, blue: 0.20)]
-            case .mono: stops = [Color(red: 0.18, green: 0.18, blue: 0.20), Color(red: 0.40, green: 0.40, blue: 0.43)]
+            case .mono: stops = [Color(red: 0.48, green: 0.22, blue: 0.32), Color(red: 0.70, green: 0.40, blue: 0.50)]
             }
         @unknown default:
             stops = [.white, .white.opacity(0.8)]
@@ -131,9 +118,14 @@ enum HelloWordmarkStyle: String, CaseIterable, Equatable {
     func glow(_ scheme: ColorScheme) -> (color: Color, radius: CGFloat) {
         switch scheme {
         case .dark:
-            return (self == .script
-                ? Color(red: 1.0, green: 0.82, blue: 0.42).opacity(0.35)
-                : Color.white.opacity(0.30), 8)
+            switch self {
+            case .script:
+                return (Color(red: 1.0, green: 0.82, blue: 0.42).opacity(0.35), 8)
+            case .mono:
+                return (Color(red: 1.0, green: 0.62, blue: 0.74).opacity(0.32), 8)
+            default:
+                return (Color.white.opacity(0.30), 8)
+            }
         case .light:
             return (Color.black.opacity(0.16), 4)
         @unknown default:
@@ -232,8 +224,10 @@ struct NowPlayingProvider: TimelineProvider {
         if snapshot.isPlaying, snapshot.playbackDuration > 0 {
             let elapsed = snapshot.playbackPosition + max(0, now.timeIntervalSince(snapshot.updatedAt))
             let remaining = max(0, snapshot.playbackDuration - elapsed)
-            let step: TimeInterval = 15
-            let slots = min(40, Int(ceil(remaining / step)))
+            // 5 秒一格：15 秒一格时横条会明显“一顿一顿”，视觉上像延迟。
+            // 条目上限同步放宽，避免长歌后半段没有预排条目。
+            let step: TimeInterval = 5
+            let slots = min(120, Int(ceil(remaining / step)))
             for index in 0...slots {
                 let date = now.addingTimeInterval(Double(index) * step)
                 let position = snapshot.playbackPosition + max(0, date.timeIntervalSince(snapshot.updatedAt))
@@ -457,41 +451,47 @@ struct NowPlayingWidgetView: View {
     }
 
     /// 桌面 2×4：左边当前歌（封面 + 居中文字），右边接下来四首。
-    /// 两侧都顶部对齐，让队列第一行封面与左侧大封面顶端齐平；
-    /// 不再显示“接下来”标题，四行铺满右栏。
+    /// 封面按组件实际尺寸撑到半栏宽度 / 可用高度上限，四周不再留一圈空；
+    /// 队列四行等分整栏高度，行内封面与文字同步放大。
     private var mediumView: some View {
-        HStack(alignment: .top, spacing: 14) {
-            VStack(spacing: 0) {
-                coverImage
-                    .frame(width: 112, height: 112)
-                Spacer(minLength: 3)
-                titleText
-                artistText
+        GeometryReader { geo in
+            let gap: CGFloat = 12
+            let columnWidth = max(0, (geo.size.width - gap) / 2)
+            let coverSide = max(72, min(columnWidth, geo.size.height - 30))
+            let rowHeight = geo.size.height / 4
+
+            HStack(alignment: .top, spacing: gap) {
+                VStack(spacing: 2) {
+                    coverImage
+                        .frame(width: coverSide, height: coverSide)
+                    titleText
+                    artistText
+                }
+                .frame(width: columnWidth, alignment: .top)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(snapshot.upcoming.prefix(4).enumerated()), id: \.offset) { _, song in
+                        HStack(spacing: 8) {
+                            queueCover(for: song)
+                                .frame(width: 32, height: 32)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(song.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Text(song.artist)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.white.opacity(0.72))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, height: rowHeight, alignment: .leading)
+                    }
+                }
+                .frame(width: columnWidth, maxHeight: .infinity, alignment: .topLeading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(snapshot.upcoming.prefix(4).enumerated()), id: \.offset) { _, song in
-                    HStack(spacing: 7) {
-                        queueCover(for: song)
-                            .frame(width: 26, height: 26)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(song.title)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                            Text(song.artist)
-                                .font(.system(size: 9))
-                                .foregroundStyle(.white.opacity(0.72))
-                                .lineLimit(1)
-                        }
-                    }
-                    .frame(height: 26)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .padding(.vertical, 4)
     }
 
     /// 队列里每首歌的小封面（异步导出到 App Group，还没写好时显示音符占位）。
@@ -534,18 +534,18 @@ struct NowPlayingWidgetView: View {
     }
 
     /// 纯横条，不显示任何数字；填充宽度由时间线推算出的 progress 决定。
+    /// 短而粗：1×2 宽度有限，满宽细条既显眼又容易和文字挤在一起。
     private var progressBar: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.22))
-                Capsule()
-                    .fill(Color.primary.opacity(0.9))
-                    .frame(width: geo.size.width * min(max(progress, 0), 1))
-            }
+        let width: CGFloat = 84
+        return ZStack(alignment: .leading) {
+            Capsule()
+                .fill(Color.primary.opacity(0.24))
+            Capsule()
+                .fill(Color.primary.opacity(0.92))
+                .frame(width: width * min(max(progress, 0), 1))
         }
-        .frame(height: 3)
-        .padding(.top, 3)
+        .frame(width: width, height: 5)
+        .padding(.top, 4)
     }
 
     /// 没有快照时的占位：音符 + 字标。
