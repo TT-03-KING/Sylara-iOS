@@ -1,12 +1,12 @@
 name: Build iOS Unsigned IPA
 
-# Manual-only: run this from the Actions tab; Codemagic (codemagic.yaml) is the
-# backup lane. Public repo standard macOS runners are free and unlimited.
-# To restore push-triggered builds, add back:
-#   push:
-#     branches:
-#       - main
+# Push-triggered builds: public repo standard macOS runners are free and
+# unlimited. Manual trigger still available from the Actions tab;
+# Codemagic (codemagic.yaml) is the backup lane.
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 # One build per branch, newest wins.
