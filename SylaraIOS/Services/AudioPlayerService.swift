@@ -120,6 +120,8 @@ final class AudioPlayerService {
     @ObservationIgnored private var heartFeelSeededFor: UUID?
     /// 小组件快照的去重键：歌、状态、队列、下一首都没变就不重写。
     @ObservationIgnored private var lastWidgetKey = ""
+    /// App Group 解析结果每次启动只打一条，导出日志里能看出签名给了哪些 group。
+    @ObservationIgnored private var didLogWidgetGroup = false
     /// 在途的封面导出任务（写进 App Group 给小组件用）。
     @ObservationIgnored private var widgetArtworkTask: Task<Void, Never>?
     @ObservationIgnored private let systemPlayer = MPMusicPlayerController.applicationQueuePlayer
@@ -1964,6 +1966,10 @@ final class AudioPlayerService {
     /// 内容变化才写（JSON 落盘 5 次/秒不可接受，系统播放器的 0.2 s tick 会
     /// 频繁到达）；封面单独异步导出，拿到字节再回写文件名。
     private func updateWidgetSnapshot() {
+        if !didLogWidgetGroup {
+            didLogWidgetGroup = true
+            AppLog.log("Widget App Group: \(WidgetSnapshotStore.groupDiagnostics)")
+        }
         let song = currentSong
         let upcoming = upcomingEntries.prefix(5).map {
             WidgetSnapshot.UpcomingSong(title: $0.song.title, artist: $0.song.displayArtist)
@@ -1975,7 +1981,7 @@ final class AudioPlayerService {
         // App Group 不可用是无签名直装下小组件空白的根因：必须打进日志，
         // 否则"没写"和"写了读不到"无法区分。
         guard WidgetSnapshotStore.containerURL != nil else {
-            AppLog.log("Widget snapshot skipped: App Group unavailable (安装方式未授予 App Group)")
+            AppLog.log("Widget snapshot skipped: no writable App Group (\(WidgetSnapshotStore.groupDiagnostics))")
             return
         }
 
@@ -1997,13 +2003,15 @@ final class AudioPlayerService {
                 data = await CoverDiskCache.dataOrFetch(for: url)
             }
             guard !Task.isCancelled, let data else { return }
-            guard let container = WidgetSnapshotStore.containerURL else { return }
-            let fileURL = container.appendingPathComponent(WidgetSnapshotStore.artworkFileName)
-            do {
-                try data.write(to: fileURL, options: .atomic)
-            } catch {
-                AppLog.log("Widget artwork write failed: \(error.localizedDescription)")
-                return
+            // 写入所有可写容器：侧载签名可能给主 App 与扩展签了不同的 group。
+            let targets = WidgetSnapshotStore.artworkURLs
+            guard !targets.isEmpty else { return }
+            for fileURL in targets {
+                do {
+                    try data.write(to: fileURL, options: .atomic)
+                } catch {
+                    AppLog.log("Widget artwork write failed: \(error.localizedDescription)")
+                }
             }
             // 回写文件名前确认快照还是这首歌，避免慢 fetch 把旧封面贴给新歌。
             guard var snapshot = WidgetSnapshotStore.read(),

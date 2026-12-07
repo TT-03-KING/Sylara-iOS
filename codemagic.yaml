@@ -57,9 +57,10 @@ workflows:
         # tee's status instead of xcodebuild's, hiding a failed compile. The exit
         # code is captured explicitly and the tail is printed either way.
         #
-        # 禁签构建（entitlements 由打包步骤用 ldid 嵌入）：新版 Xcode 禁止设备
-        # 构建用 ad-hoc 签名，而 SideStore/AltStore 注册 App Group 需要从二进制
-        # 里读到 entitlements——由打包步骤的 `ldid -S` 补上。
+        # 禁签构建：Xcode 26+ 禁止设备构建用 ad-hoc 签名。entitlements 由打包
+        # 步骤的 `ldid -S` 伪签名嵌进二进制，供 SideStore/AltStore 重签时识别
+        # App Group 声明。注意重签后 group ID 可能被改名，真正的 ID 由 App
+        # 运行时解析 ALTAppGroups / embedded.mobileprovision 得到。
         script: |
           set -eu
           set +e
@@ -85,7 +86,8 @@ workflows:
           test -n "$APP"
           # ldid 伪签名把 entitlements 嵌进主 App 与小组件扩展的二进制：
           # SideStore/AltStore 重签时读取它们，自动注册 App Group。
-          # 不做这步，SideStore 读不到 group 声明，小组件拿不到数据。
+          # 不做这步，SideStore 读不到 group 声明。group 若被改名，App 会
+          # 自行从 Info.plist / mobileprovision 找到新名字，无需改这里。
           brew list ldid >/dev/null 2>&1 || brew install ldid
           ldid -S"$PWD/SylaraIOS/Support/SylaraIOS.entitlements" "$APP/Sylara"
           if [ -d "$APP/PlugIns/SylaraWidgets.appex" ]; then

@@ -33,11 +33,24 @@
 - **播放/暂停按钮做不了**：iOS 17 的交互式小组件里，AppIntent 在扩展进程执行，
   拿不到主 App 的 `AudioPlayerService`。要做控制按钮需要把播放内核迁到系统
   级共享（重大架构改动），一期不做——小组件是"看一眼 + 深链"，不是遥控器。
-- **免签 + App Group（已解决）**：无签名构建不嵌 entitlements，SideStore 读不到
-  group 声明。改为 **ad-hoc 签名**（`CODE_SIGN_IDENTITY=-`，无需证书）——
-  entitlements 嵌进签名块，SideStore/AltStore 重签时读取并自动注册 group
-  （与 AltStore 自身机制相同）。PlumeImpactor 直签不支持 group 注册，安装
-  渠道需用 SideStore/AltStore。
+- **侧载 + App Group（真因与解法）**：SideStore/AltStore 用免费账号重签时，
+  若 `group.com.sylara.ios` 已被别的团队注册，会另注册「原名 + 你的 Team ID」
+  的 group，并**把新名字只写进 `Info.plist` 的 `ALTAppGroups`**。代码里写死
+  原名时 `containerURL(forSecurityApplicationGroupIdentifier:)` 返回 nil，
+  主 App 跳过写快照，小组件永远占位——日志表现为
+  `Widget snapshot skipped: App Group unavailable`。
+  因此 `WidgetSnapshotStore` **运行时解析** group：候选来自源码声明、
+  `ALTAppGroups`、Info.plist 全表、以及 `embedded.mobileprovision` 里明文的
+  `group.*`，逐个用 `containerURL` + 可写探针验证，并把快照写进**所有**可用
+  容器（主 App 与扩展被签进不同 group 时也能读到同一份数据）。
+  两个 Info.plist 预置 `ALTAppGroups = [group.com.SideStore.SideStore]`，
+  两个 .entitlements 也声明该 group：这是 LiveContainer 验证过的通道，
+  SideStore 重签时会把它授权给主 App 与扩展。
+  构建侧保留 ldid 伪签名（Xcode 26+ 禁止设备构建 ad-hoc 签名）；
+  PlumeImpactor 直签不支持 group 注册，安装渠道统一 SideStore/AltStore。
+  安装后建议在 SideStore 里长按 App 执行一次 **Resign/Refresh**，
+  确保 group 注册流程完整跑过。日志首行 `Widget App Group: resolved=[...]`
+  直接给出签名实际授予的 group。
 - **锁屏小组件需要 iOS 16+**（我们是 17+，无问题）。
 
 ## 四、实施顺序（约 2-2.5 天）
