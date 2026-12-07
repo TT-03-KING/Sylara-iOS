@@ -114,7 +114,7 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showsArtistPage) {
             // 播放页不在任何 NavigationStack 里，所以歌手主页放进自己的栈里。
             NavigationStack {
-                ArtistDetailView(artistName: player.currentSong?.displayArtist ?? "")
+                ArtistDetailView(artistName: player.currentSong?.primaryArtist ?? "")
                     .environment(online)
                     .environment(library)
                     .environment(player)

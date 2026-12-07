@@ -158,6 +158,31 @@ final class Song {
         artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知歌手" : artist
     }
 
+    /// 多人合作时拆出的第一位主唱。
+    ///
+    /// 歌手页按整串搜索不吃分隔符——"邓紫棋/林俊杰"作为一个词去搜是空的。
+    /// 常见分隔符（/ ／ 、 ; ， , & |）以及 feat./featuring 后面的人都拆掉，
+    /// 取第一段；拆不出来（单个歌手）就原样返回。
+    var primaryArtist: String {
+        var text = artist
+        // "feat. xxx" 之类：截到关键字之前。
+        if let range = text.range(
+            of: "feat",
+            options: [.caseInsensitive, .diacriticInsensitive]
+        ) {
+            text = String(text[..<range.lowerBound])
+        }
+        let separators = CharacterSet(charactersIn: "/／、;；,，&|")
+        let parts = text
+            .components(separatedBy: separators)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if let first = parts.first, !first.isEmpty {
+            return first
+        }
+        return displayArtist
+    }
+
     var displayAlbum: String {
         album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知专辑" : album
     }
