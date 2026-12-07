@@ -1294,7 +1294,15 @@ final class OnlineMusicService {
             while index < ids.endIndex {
                 let end = ids.index(index, offsetBy: 200, limitedBy: ids.endIndex) ?? ids.endIndex
                 let chunk = Array(ids[index..<end])
-                tracks.append(contentsOf: try await api.trackDetails(externalIDs: chunk))
+                // 详情接口不保证按请求顺序返回，而 ids 的顺序正是网易云
+                // “我喜欢的音乐”的收藏顺序。这里按 chunk 重排，才能让
+                // 喜爱页的「最近收藏」复现云端顺序。
+                let detailed = try await api.trackDetails(externalIDs: chunk)
+                var byID: [String: OnlineTrack] = [:]
+                for track in detailed { byID[track.externalID] = track }
+                for id in chunk {
+                    if let track = byID[id] { tracks.append(track) }
+                }
                 index = end
             }
             return tracks

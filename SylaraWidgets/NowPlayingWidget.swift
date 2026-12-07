@@ -21,7 +21,7 @@ struct HelloWidget: Widget {
             HelloWidgetView()
         }
         .configurationDisplayName("HELLO 字标")
-        .description("斜体花字装饰，占满锁屏 1×2。")
+        .description("粗体字标，占满锁屏 1×2。")
         .supportedFamilies([.accessoryRectangular])
     }
 }
@@ -54,16 +54,10 @@ private struct HelloWidgetView: View {
             }
     }
 
-    /// 系统自带手写花体：Snell Roundhand 最接近参考图的粗斜花字，
-    /// 没有则用粗斜体系统字兜底。都不需要往 bundle 里塞字体文件。
+    /// 粗黑体字标：花体在小尺寸锁屏上笔画太细、难辨认，
+    /// 改成粗圆黑体，不倾斜、不依赖 bundle 里的字体文件。
     private var helloFont: Font {
-        if UIFont(name: "SnellRoundhand-Bold", size: 34) != nil {
-            return .custom("SnellRoundhand-Bold", size: 34).italic()
-        }
-        if UIFont(name: "SnellRoundhand", size: 34) != nil {
-            return .custom("SnellRoundhand", size: 34).italic()
-        }
-        return .system(size: 30, weight: .black, design: .rounded).italic()
+        .system(size: 34, weight: .black, design: .rounded)
     }
 }
 
@@ -118,8 +112,10 @@ enum CoverArtwork {
     private static let colorCache = NSCache<NSString, UIColor>()
 
     private static func cacheKey(_ file: String, snapshot: WidgetSnapshot, prefix: String) -> NSString {
-        let stamp = Int(snapshot.updatedAt.timeIntervalSince1970)
-        return "\(prefix)|\(file)|\(stamp)" as NSString
+        // 毫秒 + 歌曲 id：同一秒内连续切歌时，秒级时间戳会让缓存命中上一首
+        // 的封面，表现为“歌已经换了、组件还显示上一首”。
+        let stamp = Int(snapshot.updatedAt.timeIntervalSince1970 * 1000)
+        return "\(prefix)|\(file)|\(snapshot.songID ?? "-")|\(stamp)" as NSString
     }
 
     static func image(for snapshot: WidgetSnapshot) -> UIImage? {
@@ -158,16 +154,21 @@ enum CoverArtwork {
                 colorSpace: nil
             )
         }
-        // 全黑封面等极端情况兜底一个中性深色。
+        // 全黑封面等极端情况兜底一个中性色——比原来的 0.16 亮一档。
         let minComponent = min(rgba[0], min(rgba[1], rgba[2]))
         let color: UIColor
         if minComponent < 12 {
-            color = UIColor(white: 0.16, alpha: 1)
+            color = UIColor(white: 0.30, alpha: 1)
         } else {
+            // 平均色整体偏暗（暗色封面尤其明显），做一次 gamma 提亮，
+            // 保留色相的同时把桌面背景从“发黑”拉到“有色”。
+            func lifted(_ byte: UInt8) -> CGFloat {
+                min(1, pow(CGFloat(byte) / 255, 0.78) * 1.10)
+            }
             color = UIColor(
-                red: CGFloat(rgba[0]) / 255,
-                green: CGFloat(rgba[1]) / 255,
-                blue: CGFloat(rgba[2]) / 255,
+                red: lifted(rgba[0]),
+                green: lifted(rgba[1]),
+                blue: lifted(rgba[2]),
                 alpha: 1
             )
         }
@@ -231,7 +232,7 @@ struct NowPlayingWidgetView: View {
     private var titleText: some View {
         Text(snapshot.title)
             .font(.system(size: 13, weight: .bold))
-            .foregroundStyle(Color.primary)
+            .foregroundStyle(.white)
             .lineLimit(1)
             .minimumScaleFactor(0.75)
             .frame(maxWidth: .infinity)
@@ -240,7 +241,7 @@ struct NowPlayingWidgetView: View {
     private var artistText: some View {
         Text(snapshot.artist)
             .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Color.secondary)
+            .foregroundStyle(.white.opacity(0.78))
             .lineLimit(1)
             .frame(maxWidth: .infinity)
     }
@@ -280,9 +281,11 @@ struct NowPlayingWidgetView: View {
         }
     }
 
-    /// 桌面 2×4：左边当前歌（封面 + 居中文字），右边接下来前三首。
+    /// 桌面 2×4：左边当前歌（封面 + 居中文字），右边接下来四首。
+    /// 两侧都顶部对齐，让队列第一行封面与左侧大封面顶端齐平；
+    /// 不再显示“接下来”标题，四行铺满右栏。
     private var mediumView: some View {
-        HStack(spacing: 16) {
+        HStack(alignment: .top, spacing: 14) {
             VStack(spacing: 0) {
                 coverImage
                     .frame(width: 112, height: 112)
@@ -290,34 +293,28 @@ struct NowPlayingWidgetView: View {
                 titleText
                 artistText
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 4) {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("接下来")
-                        .font(.system(size: 11, weight: .bold))
-                }
-                .foregroundStyle(Color.secondary)
-                ForEach(Array(snapshot.upcoming.prefix(3).enumerated()), id: \.offset) { _, song in
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(snapshot.upcoming.prefix(4).enumerated()), id: \.offset) { _, song in
                     HStack(spacing: 7) {
                         queueCover(for: song)
-                            .frame(width: 30, height: 30)
+                            .frame(width: 26, height: 26)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(song.title)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Color.primary)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white)
                                 .lineLimit(1)
                             Text(song.artist)
-                                .font(.system(size: 10))
-                                .foregroundStyle(Color.secondary)
+                                .font(.system(size: 9))
+                                .foregroundStyle(.white.opacity(0.72))
                                 .lineLimit(1)
                         }
                     }
+                    .frame(height: 26)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .padding(.vertical, 4)
     }
@@ -333,10 +330,10 @@ struct NowPlayingWidgetView: View {
         } else {
             ZStack {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.primary.opacity(0.10))
+                    .fill(Color.white.opacity(0.16))
                 Image(systemName: "music.note")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.secondary)
+                    .foregroundStyle(.white.opacity(0.8))
             }
         }
     }
@@ -378,7 +375,7 @@ struct NowPlayingWidgetView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .tracking(0.6)
             }
-            .foregroundStyle(Color.secondary)
+            .foregroundStyle(.white.opacity(0.85))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }

@@ -1996,18 +1996,44 @@ final class AudioPlayerService {
         snapshot.queueTitle = queueTitle
         snapshot.upcoming = upcoming
         snapshot.songID = song?.id.uuidString
+        // 播放/暂停、队列标题变化也会重写快照。若还是同一首歌，必须把已经
+        // 导出好的封面文件名带过来——否则每次写快照都把 artworkFile 清空，
+        // 小组件会退回音符占位，看起来就是“封面永远不出现/跟不上切歌”。
+        if let previous = WidgetSnapshotStore.read(), previous.songID == snapshot.songID {
+            snapshot.artworkFile = previous.artworkFile
+            var filesByID: [String: String] = [:]
+            for item in previous.upcoming {
+                if let file = item.artworkFile { filesByID[item.songID] = file }
+            }
+            for index in snapshot.upcoming.indices {
+                snapshot.upcoming[index].artworkFile = filesByID[snapshot.upcoming[index].songID]
+            }
+        }
         WidgetSnapshotStore.write(snapshot)
         AppLog.log("Widget snapshot written: '\(snapshot.title)' isPlaying=\(snapshot.isPlaying) upcoming=\(snapshot.upcoming.count)")
 
         widgetArtworkTask?.cancel()
         guard let song else { return }
+        // 在主 actor 上把模型字段取成值：await 之后 SwiftData 可能已失效。
+        let artworkData = song.artworkData
+        let mediaLibraryID = song.mediaLibraryID
+        let onlineArtworkURL = song.onlineArtworkURL
+        let songID = song.id.uuidString
+        let queueSources: [(id: String, data: Data?, mediaID: String?, url: String?)] = upcomingEntries.prefix(4).map {
+            ($0.song.id.uuidString, $0.song.artworkData, $0.song.mediaLibraryID, $0.song.onlineArtworkURL)
+        }
         widgetArtworkTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            var data = song.artworkData
-            if data == nil, let urlString = song.onlineArtworkURL, let url = URL(string: urlString) {
-                data = await CoverDiskCache.dataOrFetch(for: url)
-            }
-            guard !Task.isCancelled, let data else { return }
+            // decodedArtwork 依次尝试 artworkData → 在线 URL → 系统媒体库。
+            // 重装后第一首歌正是媒体库歌曲：artworkData 为空，旧代码只查
+            // artworkData/在线 URL，于是直接放弃，封面永久缺失。
+            guard let image = await ArtworkImageCache.shared.decodedArtwork(
+                artworkData: artworkData,
+                mediaLibraryID: mediaLibraryID,
+                onlineArtworkURL: onlineArtworkURL.flatMap { URL(string: $0) },
+                maxSide: 480
+            ), let data = image.pngData() else { return }
+            guard !Task.isCancelled else { return }
             // 写入所有可写容器：侧载签名可能给主 App 与扩展签了不同的 group。
             let targets = WidgetSnapshotStore.artworkURLs
             guard !targets.isEmpty else { return }
@@ -2018,29 +2044,29 @@ final class AudioPlayerService {
                     AppLog.log("Widget artwork write failed: \(error.localizedDescription)")
                 }
             }
+            AppLog.log("Widget artwork exported for \(songID)")
 
-            // 队列封面（2×4 用）：每首歌按 songID 导出一张，先清旧图避免
+            // 队列封面（2×4 四行用）：每首歌按 songID 导出一张，先清旧图避免
             // 切歌不断累积 PNG 到共享容器。
             WidgetSnapshotStore.clearQueueArtwork()
             var queueFiles: [String: String] = [:]
-            for entry in Array(upcomingEntries.prefix(3)) {
-                if Task.isCancelled { return }
-                var coverData = entry.song.artworkData
-                if coverData == nil, let urlString = entry.song.onlineArtworkURL,
-                   let url = URL(string: urlString) {
-                    coverData = await CoverDiskCache.dataOrFetch(for: url)
-                }
-                guard let coverData else { continue }
-                let file = "widget-queue-\(entry.song.id.uuidString).png"
+            for entry in queueSources where !Task.isCancelled {
+                guard let cover = await ArtworkImageCache.shared.decodedArtwork(
+                    artworkData: entry.data,
+                    mediaLibraryID: entry.mediaID,
+                    onlineArtworkURL: entry.url.flatMap { URL(string: $0) },
+                    maxSide: 160
+                ), let coverData = cover.pngData() else { continue }
+                let file = "widget-queue-\(entry.id).png"
                 for url in WidgetSnapshotStore.artworkURLs(for: file) {
                     try? coverData.write(to: url, options: .atomic)
                 }
-                queueFiles[entry.song.id.uuidString] = file
+                queueFiles[entry.id] = file
             }
 
             // 回写文件名前确认快照还是这首歌，避免慢 fetch 把旧封面贴给新歌。
             guard var snapshot = WidgetSnapshotStore.read(),
-                  snapshot.songID == song.id.uuidString else { return }
+                  snapshot.songID == songID else { return }
             snapshot.artworkFile = WidgetSnapshotStore.artworkFileName
             for index in snapshot.upcoming.indices {
                 if let file = queueFiles[snapshot.upcoming[index].songID] {

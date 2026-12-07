@@ -1148,6 +1148,32 @@ final class LibraryStore {
             }
         }
 
+        // ids 数组在网易云里就是“我喜欢的音乐”的收藏顺序（越靠前越新）。
+        // 用递减时间戳把这个顺序编码进 favoritedAt，喜爱页「最近收藏」才能
+        // 按云端顺序排列，而不是全部挤在合并发生的同一秒再按 id 乱排。
+        let orderBase = Date()
+        var cloudPositionByID: [String: Int] = [:]
+        for (position, track) in usableTracks.enumerated() {
+            if cloudPositionByID[track.externalID] == nil {
+                cloudPositionByID[track.externalID] = position
+            }
+        }
+        func cloudFavoritedDate(for group: LikedGroup) -> Date {
+            let position = group.tracks.compactMap { cloudPositionByID[$0.externalID] }.min() ?? 0
+            return orderBase.addingTimeInterval(-Double(position))
+        }
+        // 只有收藏时间变化（没有新增/取消收藏）也要落盘，否则第二次拉取
+        // changed=0，云端顺序永远写不进库。同一秒内视为相同，避免每次拉取
+        // 都白白写一遍。
+        var orderChanged = false
+        func applyCloudOrder(to song: Song, group: LikedGroup) {
+            let date = cloudFavoritedDate(for: group)
+            if let current = song.favoritedAt,
+               abs(current.timeIntervalSince(date)) < 0.5 { return }
+            song.favoritedAt = date
+            orderChanged = true
+        }
+
         var changed = 0
         do {
             let all = try fetchSongs()
@@ -1186,9 +1212,9 @@ final class LibraryStore {
                     claimed.insert(row.song.id)
                     if !row.song.isFavorite {
                         row.song.isFavorite = true
-                        row.song.favoritedAt = Date()
                         changed += 1
                     }
+                    applyCloudOrder(to: row.song, group: group)
                     continue
                 }
 
@@ -1201,9 +1227,9 @@ final class LibraryStore {
                     claimed.insert(best.song.id)
                     if !best.song.isFavorite {
                         best.song.isFavorite = true
-                        best.song.favoritedAt = Date()
                         changed += 1
                     }
+                    applyCloudOrder(to: best.song, group: group)
                     continue
                 }
 
@@ -1222,9 +1248,9 @@ final class LibraryStore {
                 if let existing = variant {
                     if !existing.isFavorite {
                         existing.isFavorite = true
-                        existing.favoritedAt = Date()
                         changed += 1
                     }
+                    applyCloudOrder(to: existing, group: group)
                     continue
                 }
 
@@ -1245,17 +1271,17 @@ final class LibraryStore {
                 context.insert(song)
                 importedOnlineSongs[representative.externalID] = song
                 song.isFavorite = true
-                song.favoritedAt = Date()
+                applyCloudOrder(to: song, group: group)
                 createdSongs.append(song)
                 changed += 1
             }
 
-            if changed > 0 {
+            if changed > 0 || orderChanged {
                 persist("保存收藏失败")
                 notifyFavoriteStateChanged(for: all.filter { $0.isFavorite })
             }
             AppLog.log(
-                "Online liked merge: \(changed) rows changed, cloud had \(usableTracks.count) entries in \(groups.count) groups, created \(createdSongs.count)"
+                "Online liked merge: \(changed) rows changed, \(orderChanged ? "order refreshed" : "order unchanged"), cloud had \(usableTracks.count) entries in \(groups.count) groups, created \(createdSongs.count)"
             )
         } catch {
             AppLog.log("Online liked merge failed: \(error.localizedDescription)")
