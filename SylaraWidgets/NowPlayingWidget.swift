@@ -50,26 +50,35 @@ struct NowPlayingWidget: Widget {
 
 // MARK: - 封面与取色
 
-/// 封面字节与平均色的进程内缓存：小组件每次渲染都读文件 + 解码的话，
-/// 系统预览阶段就会连续几十次磁盘 IO。
+/// 封面字节与平均色的进程内缓存。
+///
+/// 缓存 key **必须带快照的 updatedAt**：封面文件名固定（widget-artwork.png），
+/// 切歌后文件内容被主 App 覆盖，而扩展进程一直活着——按文件名缓存会把第一首
+/// 歌的图一直用下去，封面和背景全部停在第一首。updatedAt 在每次写快照时刷新，
+/// key 变了缓存自然失效。
 enum CoverArtwork {
     private static let imageCache = NSCache<NSString, UIImage>()
     private static let colorCache = NSCache<NSString, UIColor>()
 
+    private static func cacheKey(_ snapshot: WidgetSnapshot, prefix: String) -> NSString {
+        let stamp = Int(snapshot.updatedAt.timeIntervalSince1970)
+        return "\(prefix)|\(snapshot.artworkFile ?? "none")|\(stamp)" as NSString
+    }
+
     static func image(for snapshot: WidgetSnapshot) -> UIImage? {
         guard let file = snapshot.artworkFile,
               let url = WidgetSnapshotStore.existingArtworkURL(for: file) else { return nil }
-        let key = file as NSString
+        let key = cacheKey(snapshot, prefix: "img")
         if let cached = imageCache.object(forKey: key) { return cached }
         let image = UIImage(contentsOfFile: url.path)
         if let image { imageCache.setObject(image, forKey: key) }
         return image
     }
 
-    /// 封面的平均色（CIAverageColor）：做小组件的背景主色。
+    /// 封面的平均色（CIAverageColor）。
     static func tint(for snapshot: WidgetSnapshot) -> Color {
         guard let image = image(for: snapshot) else { return Color(white: 0.16) }
-        let key = (snapshot.artworkFile ?? "none") as NSString
+        let key = cacheKey(snapshot, prefix: "tint")
         if let cached = colorCache.object(forKey: key) {
             return Color(cached)
         }
@@ -110,56 +119,141 @@ enum CoverArtwork {
 struct NowPlayingWidgetView: View {
     let snapshot: WidgetSnapshot
     @Environment(\.widgetFamily) private var widgetFamily
+    @Environment(\.displaySize) private var displaySize
 
     var body: some View {
         Group {
             if snapshot.title.isEmpty && snapshot.artist.isEmpty {
-                // 没有快照：品牌渐变 + 音符字标，锁屏则是透明底的单色字标。
+                // 没有快照：音符 + 字标占位。
                 musicNotePlaceholder
             } else {
                 content
             }
         }
-        // 锁屏 accessory 形态由系统单色渲染、透明底即可；桌面形态用模糊封面打底。
+        // 桌面形态磨砂玻璃打底（半透明，透出壁纸）；锁屏 accessory 形态由
+        // 系统单色渲染、保持透明底。
         .widgetBackground(backdrop: widgetFamily == .accessoryRectangular
             ? AnyView(Color.clear)
-            : AnyView(blurredCoverBackground(for: snapshot)))
+            : AnyView(Rectangle().fill(.ultraThinMaterial)))
         .widgetURL(URL(string: "sylara://nowplaying"))
     }
 
-    /// 模糊封面打底 + 平均色罩一层，保证文字可读。
-    private func blurredCoverBackground(for snapshot: WidgetSnapshot) -> some View {
-        ZStack {
-            if let image = CoverArtwork.image(for: snapshot) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: 42)
-                    .overlay(CoverArtwork.tint(for: snapshot).opacity(0.42))
-                    .saturation(1.25)
-            } else {
-                // 没有封面时不再是一整块死黑，换成带光晕的品牌渐变。
-                ZStack {
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.17, green: 0.19, blue: 0.30),
-                            Color(red: 0.08, green: 0.09, blue: 0.14)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    Circle()
-                        .fill(Color(red: 0.42, green: 0.38, blue: 0.72).opacity(0.30))
-                        .frame(width: 150, height: 150)
-                        .blur(radius: 46)
-                        .offset(x: -40, y: -50)
-                }
-            }
+    @ViewBuilder
+    private var content: some View {
+        switch widgetFamily {
+        case .systemMedium:
+            mediumView
+        case .accessoryRectangular:
+            lockScreenView
+        default:
+            smallView
         }
-        .clipped()
     }
 
-    /// 没有快照时的占位：音符 + 字标，锁屏走系统单色、透明底。
+    private var titleText: some View {
+        Text(snapshot.title)
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(Color.primary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .frame(maxWidth: .infinity)
+    }
+
+    private var artistText: some View {
+        Text(snapshot.artist)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Color.secondary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var coverImage: some View {
+        if let image = CoverArtwork.image(for: snapshot) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.primary.opacity(0.08))
+                Image(systemName: "music.note")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Color.secondary)
+            }
+        }
+    }
+
+    /// 桌面 2×2：大封面居上，歌名/歌手居中对齐在封面正下方。
+    private var smallView: some View {
+        VStack(spacing: 8) {
+            coverImage
+                .frame(width: coverSide, height: coverSide)
+            titleText
+            artistText
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 2×2 内容区约 158pt：封面吃掉大部分高度，余下两行文字。
+    private var coverSide: CGFloat {
+        max(64, min(displaySize.width, displaySize.height) - 56)
+    }
+
+    /// 桌面 2×4：左边当前歌（封面 + 居中文字），右边接下来前三首。
+    private var mediumView: some View {
+        HStack(spacing: 16) {
+            VStack(spacing: 8) {
+                coverImage
+                    .frame(width: 100, height: 100)
+                titleText
+                artistText
+            }
+            .frame(maxWidth: .infinity)
+
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 4) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 10, weight: .bold))
+                    Text("接下来")
+                        .font(.system(size: 11, weight: .bold))
+                }
+                .foregroundStyle(Color.secondary)
+                ForEach(Array(snapshot.upcoming.prefix(3).enumerated()), id: \.offset) { _, song in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(song.title)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                        Text(song.artist)
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 4)
+    }
+
+    /// 锁屏 1×2（accessoryRectangular）：透明底、系统单色渲染，两行 primary。
+    private var lockScreenView: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(snapshot.title)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+            Text(snapshot.artist)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.primary.opacity(0.88))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    /// 没有快照时的占位：音符 + 字标。
     @ViewBuilder
     private var musicNotePlaceholder: some View {
         if widgetFamily == .accessoryRectangular {
@@ -179,136 +273,9 @@ struct NowPlayingWidgetView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .tracking(0.6)
             }
-            .foregroundStyle(Color.white.opacity(0.92))
+            .foregroundStyle(Color.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        switch widgetFamily {
-        case .systemMedium:
-            mediumView
-        case .accessoryRectangular:
-            lockScreenView
-        default:
-            smallView
-        }
-    }
-
-    private func statusIcon(color: Color) -> some View {
-        Image(systemName: snapshot.isPlaying ? "play.fill" : "pause.fill")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(color)
-    }
-
-    private var titleText: some View {
-        Text(snapshot.title)
-            .font(.system(size: 14, weight: .bold))
-            .foregroundStyle(.white)
-            .lineLimit(1)
-            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
-    }
-
-    private var artistText: some View {
-        Text(snapshot.artist)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.white.opacity(0.8))
-            .lineLimit(1)
-            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
-    }
-
-    @ViewBuilder
-    private var coverImage: some View {
-        if let image = CoverArtwork.image(for: snapshot) {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
-        } else {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.white.opacity(0.14))
-                Image(systemName: "music.note")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.8))
-            }
-        }
-    }
-
-    /// 桌面 2×2：封面 + 歌名 + 歌手，无其他说明。
-    private var smallView: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            coverImage
-                .frame(width: 62, height: 62)
-            HStack(spacing: 5) {
-                statusIcon(color: .white.opacity(0.8))
-                titleText
-            }
-            artistText
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    /// 桌面 2×4：左边当前歌，右边接下来前三首。
-    private var mediumView: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-                coverImage
-                    .frame(width: 76, height: 76)
-                HStack(spacing: 5) {
-                    statusIcon(color: .white.opacity(0.8))
-                    titleText
-                }
-                artistText
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 4) {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("接下来")
-                        .font(.system(size: 11, weight: .bold))
-                }
-                .foregroundStyle(.white.opacity(0.72))
-                ForEach(Array(snapshot.upcoming.prefix(3).enumerated()), id: \.offset) { _, song in
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(song.title)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
-                        Text(song.artist)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.white.opacity(0.72))
-                            .lineLimit(1)
-                            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    /// 锁屏 1×2（accessoryRectangular）：透明底、系统单色渲染。
-    /// 两行都用 primary 系，不再用 .secondary 让歌手灰到看不清。
-    private var lockScreenView: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
-                statusIcon(color: Color.primary)
-                Text(snapshot.title)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
-            }
-            Text(snapshot.artist)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.primary.opacity(0.88))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 }
 

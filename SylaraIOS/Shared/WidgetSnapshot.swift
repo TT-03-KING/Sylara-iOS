@@ -98,7 +98,13 @@ enum WidgetSnapshotStore {
     }
 
     /// 写快照并请求系统立刻刷新小组件（主 App 进程调用）。
+    ///
+    /// 每次写入都强制刷新 updatedAt：封面文件名固定（widget-artwork.png），
+    /// 扩展进程的封面缓存靠这个版本戳区分切歌后变化的新图，否则一直显示
+    /// 旧封面。
     static func write(_ snapshot: WidgetSnapshot) {
+        var snapshot = snapshot
+        snapshot.updatedAt = Date()
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         for container in containerURLs {
             try? data.write(
