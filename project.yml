@@ -33,3 +33,21 @@ targets:
     dependencies:
       - sdk: AVFoundation.framework
       - sdk: MediaPlayer.framework
+      - target: SylaraWidgets
+  SylaraWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: SylaraWidgets
+      - path: SylaraIOS/Shared/WidgetSnapshot.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sylara.ios.widgets
+        PRODUCT_NAME: SylaraWidgets
+        INFOPLIST_FILE: SylaraWidgets/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework

@@ -2,6 +2,8 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 import Observation
+import UIKit
+import WidgetKit
 
 /// Failures that stop playback from starting, surfaced to the user instead of
 /// leaving the UI claiming a song is playing when nothing can be heard.
@@ -116,6 +118,10 @@ final class AudioPlayerService {
     /// 心动模式的在途补队列任务与"这首歌已经补过"的标记。
     @ObservationIgnored private var heartFeelTask: Task<Void, Never>?
     @ObservationIgnored private var heartFeelSeededFor: UUID?
+    /// 小组件快照的去重键：歌、状态、队列、下一首都没变就不重写。
+    @ObservationIgnored private var lastWidgetKey = ""
+    /// 在途的封面导出任务（写进 App Group 给小组件用）。
+    @ObservationIgnored private var widgetArtworkTask: Task<Void, Never>?
     @ObservationIgnored private let systemPlayer = MPMusicPlayerController.applicationQueuePlayer
     /// The persistent ids last handed to `setQueue(with:)`, in order.
     ///
@@ -326,6 +332,7 @@ final class AudioPlayerService {
         queueRevision += 1
         currentIndex = queue.firstIndex(where: { $0.id == song.id }) ?? 0
         persistQueueContext()
+        updateWidgetSnapshot()
         playCurrent(startAt: 0, autoplay: true)
     }
 
@@ -1070,6 +1077,7 @@ final class AudioPlayerService {
         currentIndex = queue.firstIndex { $0.id == restoredSong.id } ?? 0
         playCurrent(startAt: 0, autoplay: false)
         updateLyricIndex()
+        updateWidgetSnapshot()
     }
 
     func restoreLastSession(from songs: [Song]) async {
@@ -1760,6 +1768,7 @@ final class AudioPlayerService {
         _ status: AVPlayer.TimeControlStatus,
         forced: Bool = false
     ) {
+        updateWidgetSnapshot()
         switch status {
         case .playing:
             bufferWatchdog?.cancel()
@@ -1950,6 +1959,52 @@ final class AudioPlayerService {
         backend = .none
     }
 
+    /// 把快照写进 App Group 供桌面/锁屏小组件读取。
+    ///
+    /// 内容变化才写（JSON 落盘 5 次/秒不可接受，系统播放器的 0.2 s tick 会
+    /// 频繁到达）；封面单独异步导出，拿到字节再回写文件名。
+    private func updateWidgetSnapshot() {
+        let song = currentSong
+        let upcoming = upcomingEntries.prefix(5).map {
+            WidgetSnapshot.UpcomingSong(title: $0.song.title, artist: $0.song.displayArtist)
+        }
+        let key = "\(song?.id.uuidString ?? "-")|\(isPlaying)|\(queueTitle)|\(upcoming.first?.title ?? "-")"
+        guard key != lastWidgetKey else { return }
+        lastWidgetKey = key
+
+        var snapshot = WidgetSnapshot()
+        snapshot.title = song?.title ?? ""
+        snapshot.artist = song?.displayArtist ?? ""
+        snapshot.isPlaying = isPlaying
+        snapshot.queueTitle = queueTitle
+        snapshot.upcoming = upcoming
+        snapshot.songID = song?.id.uuidString
+        WidgetSnapshotStore.write(snapshot)
+
+        widgetArtworkTask?.cancel()
+        guard let song else { return }
+        widgetArtworkTask = Task { @MainActor [weak self] in
+            var data = song.artworkData
+            if data == nil, let urlString = song.onlineArtworkURL, let url = URL(string: urlString) {
+                data = await CoverDiskCache.dataOrFetch(for: url)
+            }
+            guard !Task.isCancelled, let data else { return }
+            guard let container = WidgetSnapshotStore.containerURL else { return }
+            let fileURL = container.appendingPathComponent(WidgetSnapshotStore.artworkFileName)
+            do {
+                try data.write(to: fileURL, options: .atomic)
+            } catch {
+                AppLog.log("Widget artwork write failed: \(error.localizedDescription)")
+                return
+            }
+            // 回写文件名前确认快照还是这首歌，避免慢 fetch 把旧封面贴给新歌。
+            guard var snapshot = WidgetSnapshotStore.read(),
+                  snapshot.songID == song.id.uuidString else { return }
+            snapshot.artworkFile = WidgetSnapshotStore.artworkFileName
+            WidgetSnapshotStore.write(snapshot)
+        }
+    }
+
     private func handleAVPlayerItemStatus(_ item: AVPlayerItem, autoplay: Bool) {
         switch item.status {
         case .readyToPlay:
@@ -2017,6 +2072,7 @@ final class AudioPlayerService {
             updateLyricIndex()
         }
         updateNowPlayingElapsed()
+        updateWidgetSnapshot()
         maybeTriggerCrossfade(at: seconds)
         checkPlaybackEnd(at: seconds)
     }
@@ -2134,6 +2190,7 @@ final class AudioPlayerService {
             updateLyricIndex()
         }
         updateNowPlayingElapsed()
+        updateWidgetSnapshot()
         checkSystemPlaybackEnd(at: time)
     }
 

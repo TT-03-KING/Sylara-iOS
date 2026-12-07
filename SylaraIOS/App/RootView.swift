@@ -176,6 +176,13 @@ struct RootView: View {
         // The animation is scoped to the player overlay rather than the whole
         // ZStack, which used to put the TabView into the same transaction.
         .animation(Motion.sheet, value: showsNowPlaying)
+        // 小组件深链：sylara://nowplaying —— 桌面/锁屏小组件点进播放页。
+        .onOpenURL { url in
+            guard url.scheme == "sylara", url.host == "nowplaying" else { return }
+            withAnimation(Motion.sheet) {
+                showsNowPlaying = true
+            }
+        }
         // 目标视图式 NavigationLink 不入 NavigationPath，清空 path 是空操作。
         // 换 identity 让五个栈整体重建，"在线搜完歌、切去歌单再回来"会落在
         // 在线首页；切走期间的临时状态（搜索词等）也一并清掉，符合"回首页"。
