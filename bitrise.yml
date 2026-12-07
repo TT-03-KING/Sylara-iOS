@@ -63,6 +63,8 @@ workflows:
                 #!/usr/bin/env bash
                 set -e
                 set +e
+                # Ad-hoc 签名（identity "-"）而非禁签：entitlements 必须嵌进
+                # 二进制，SideStore/AltStore 重签时才能读到并注册 App Group。
                 xcodebuild build \
                   -project SylaraIOS.xcodeproj \
                   -scheme SylaraIOS \
@@ -70,7 +72,8 @@ workflows:
                   -sdk iphoneos \
                   -destination 'generic/platform=iOS' \
                   -derivedDataPath ./build \
-                  CODE_SIGNING_ALLOWED=NO > build.log 2>&1
+                  CODE_SIGN_IDENTITY=- \
+                  CODE_SIGNING_ALLOWED=YES > build.log 2>&1
                 STATUS=$?
                 set -e
                 echo "----- xcodebuild exit: $STATUS -----"

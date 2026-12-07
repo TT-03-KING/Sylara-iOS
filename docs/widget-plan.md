@@ -33,10 +33,11 @@
 - **播放/暂停按钮做不了**：iOS 17 的交互式小组件里，AppIntent 在扩展进程执行，
   拿不到主 App 的 `AudioPlayerService`。要做控制按钮需要把播放内核迁到系统
   级共享（重大架构改动），一期不做——小组件是"看一眼 + 深链"，不是遥控器。
-- **免签 + App Group**：App Group entitlement 正常需要签名。无签名 IPA 用
-  Sideloadly/AltStore 侧载时通常能注入 entitlement；直接安装则可能读不到
-  group。兜底：扩展读不到快照时显示"打开 Sylara 更新小组件"占位文案，
-  不会白屏。
+- **免签 + App Group（已解决）**：无签名构建不嵌 entitlements，SideStore 读不到
+  group 声明。改为 **ad-hoc 签名**（`CODE_SIGN_IDENTITY=-`，无需证书）——
+  entitlements 嵌进签名块，SideStore/AltStore 重签时读取并自动注册 group
+  （与 AltStore 自身机制相同）。PlumeImpactor 直签不支持 group 注册，安装
+  渠道需用 SideStore/AltStore。
 - **锁屏小组件需要 iOS 16+**（我们是 17+，无问题）。
 
 ## 四、实施顺序（约 2-2.5 天）

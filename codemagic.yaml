@@ -56,6 +56,11 @@ workflows:
         # Output goes to a file rather than through `tee`: a pipe would report
         # tee's status instead of xcodebuild's, hiding a failed compile. The exit
         # code is captured explicitly and the tail is printed either way.
+        #
+        # Ad-hoc signature（CODE_SIGN_IDENTITY="-"）而不是完全禁签：无签名构建
+        # 不把 entitlements 嵌进二进制，SideStore/AltStore 重签时就读不到
+        # App Group 声明，小组件拿不到数据。ad-hoc 不需要任何证书，只把
+        # entitlements 写进签名块，安装工具重签时会保留并注册它们。
         script: |
           set -eu
           set +e
@@ -66,7 +71,8 @@ workflows:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath ./build \
-            CODE_SIGNING_ALLOWED=NO > build.log 2>&1
+            CODE_SIGN_IDENTITY=- \
+            CODE_SIGNING_ALLOWED=YES > build.log 2>&1
           STATUS=$?
           set -e
           echo "----- xcodebuild exit: $STATUS -----"
