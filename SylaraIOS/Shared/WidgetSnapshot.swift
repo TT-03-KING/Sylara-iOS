@@ -20,8 +20,12 @@ struct WidgetSnapshot: Codable {
     var updatedAt: Date = Date()
 
     struct UpcomingSong: Codable {
-        var title: String
-        var artist: String
+        /// 队列歌曲 id：封面文件名与回写定位都靠它。
+        var songID: String = ""
+        var title: String = ""
+        var artist: String = ""
+        /// App Group 容器里的队列封面文件名，nil = 还没异步导出。
+        var artworkFile: String?
     }
 }
 
@@ -74,9 +78,28 @@ enum WidgetSnapshotStore {
         containerURL?.appendingPathComponent(artworkFileName)
     }
 
-    /// 所有容器里的封面路径，写入时逐个落盘。
+    /// 所有容器里的当前封面路径，写入时逐个落盘。
     static var artworkURLs: [URL] {
-        containerURLs.map { $0.appendingPathComponent(artworkFileName) }
+        artworkURLs(for: artworkFileName)
+    }
+
+    /// 指定文件名在所有容器里的路径（队列封面用 songID 做文件名）。
+    static func artworkURLs(for file: String) -> [URL] {
+        containerURLs.map { $0.appendingPathComponent(file) }
+    }
+
+    /// 清掉旧的队列封面，避免每切一首歌就残留几张 PNG 在共享容器里。
+    static func clearQueueArtwork() {
+        let fileManager = FileManager.default
+        for container in containerURLs {
+            guard let files = try? fileManager.contentsOfDirectory(
+                at: container,
+                includingPropertiesForKeys: nil
+            ) else { continue }
+            for file in files where file.lastPathComponent.hasPrefix("widget-queue-") {
+                try? fileManager.removeItem(at: file)
+            }
+        }
     }
 
     /// 一行诊断，导出日志里能直接看出签名到底给了哪些 group。

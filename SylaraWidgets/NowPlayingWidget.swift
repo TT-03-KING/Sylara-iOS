@@ -60,15 +60,20 @@ enum CoverArtwork {
     private static let imageCache = NSCache<NSString, UIImage>()
     private static let colorCache = NSCache<NSString, UIColor>()
 
-    private static func cacheKey(_ snapshot: WidgetSnapshot, prefix: String) -> NSString {
+    private static func cacheKey(_ file: String, snapshot: WidgetSnapshot, prefix: String) -> NSString {
         let stamp = Int(snapshot.updatedAt.timeIntervalSince1970)
-        return "\(prefix)|\(snapshot.artworkFile ?? "none")|\(stamp)" as NSString
+        return "\(prefix)|\(file)|\(stamp)" as NSString
     }
 
     static func image(for snapshot: WidgetSnapshot) -> UIImage? {
-        guard let file = snapshot.artworkFile,
-              let url = WidgetSnapshotStore.existingArtworkURL(for: file) else { return nil }
-        let key = cacheKey(snapshot, prefix: "img")
+        guard let file = snapshot.artworkFile else { return nil }
+        return image(named: file, in: snapshot)
+    }
+
+    /// 按文件名取图（2×4 队列封面用），缓存同样带快照版本戳。
+    static func image(named file: String, in snapshot: WidgetSnapshot) -> UIImage? {
+        guard let url = WidgetSnapshotStore.existingArtworkURL(for: file) else { return nil }
+        let key = cacheKey(file, snapshot: snapshot, prefix: "img")
         if let cached = imageCache.object(forKey: key) { return cached }
         let image = UIImage(contentsOfFile: url.path)
         if let image { imageCache.setObject(image, forKey: key) }
@@ -78,7 +83,7 @@ enum CoverArtwork {
     /// 封面的平均色（CIAverageColor）。
     static func tint(for snapshot: WidgetSnapshot) -> Color {
         guard let image = image(for: snapshot) else { return Color(white: 0.16) }
-        let key = cacheKey(snapshot, prefix: "tint")
+        let key = cacheKey(snapshot.artworkFile ?? "none", snapshot: snapshot, prefix: "tint")
         if let cached = colorCache.object(forKey: key) {
             return Color(cached)
         }
@@ -129,10 +134,29 @@ struct NowPlayingWidgetView: View {
                 content
             }
         }
-        // 所有形态统一磨砂玻璃打底（半透明）：桌面透出壁纸，锁屏 accessory
-        // 同样磨砂。
-        .widgetBackground(backdrop: AnyView(Rectangle().fill(.ultraThinMaterial)))
+        // 桌面恢复模糊封面 + 平均色的主题色背景；锁屏 accessory 保持磨砂。
+        .widgetBackground(backdrop: widgetFamily == .accessoryRectangular
+            ? AnyView(Rectangle().fill(.ultraThinMaterial))
+            : AnyView(blurredCoverBackground(for: snapshot)))
         .widgetURL(URL(string: "sylara://nowplaying"))
+    }
+
+    /// 模糊封面打底 + 平均色罩一层，保证文字可读。
+    private func blurredCoverBackground(for snapshot: WidgetSnapshot) -> some View {
+        ZStack {
+            if let image = CoverArtwork.image(for: snapshot) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .blur(radius: 42)
+                    .overlay(CoverArtwork.tint(for: snapshot).opacity(0.42))
+                    .saturation(1.25)
+            } else {
+                CoverArtwork.tint(for: snapshot)
+                    .opacity(0.85)
+            }
+        }
+        .clipped()
     }
 
     @ViewBuilder
@@ -187,7 +211,7 @@ struct NowPlayingWidgetView: View {
     /// 它在 Xcode 27 的显式模块编译下会让 @Environment 推不出 key path 类型。
     private var smallView: some View {
         GeometryReader { geo in
-            let side = max(64, min(geo.size.width, geo.size.height) - 56)
+            let side = max(64, min(geo.size.width, geo.size.height) - 42)
             VStack(spacing: 8) {
                 coverImage
                     .frame(width: side, height: side)
@@ -218,15 +242,19 @@ struct NowPlayingWidgetView: View {
                 }
                 .foregroundStyle(Color.secondary)
                 ForEach(Array(snapshot.upcoming.prefix(3).enumerated()), id: \.offset) { _, song in
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(song.title)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Color.primary)
-                            .lineLimit(1)
-                        Text(song.artist)
-                            .font(.system(size: 10))
-                            .foregroundStyle(Color.secondary)
-                            .lineLimit(1)
+                    HStack(spacing: 7) {
+                        queueCover(for: song)
+                            .frame(width: 30, height: 30)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(song.title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(1)
+                            Text(song.artist)
+                                .font(.system(size: 10))
+                                .foregroundStyle(Color.secondary)
+                                .lineLimit(1)
+                        }
                     }
                 }
             }
@@ -235,24 +263,38 @@ struct NowPlayingWidgetView: View {
         .padding(.vertical, 4)
     }
 
-    /// 锁屏 1×2：磨砂底，左小封面 + 右歌名/歌手两行居中。
-    private var lockScreenView: some View {
-        HStack(spacing: 8) {
-            coverImage
-                .frame(width: 30, height: 30)
-            VStack(spacing: 1) {
-                Text(snapshot.title)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Text(snapshot.artist)
-                    .font(.system(size: 9, weight: .medium))
+    /// 队列里每首歌的小封面（异步导出到 App Group，还没写好时显示音符占位）。
+    @ViewBuilder
+    private func queueCover(for song: WidgetSnapshot.UpcomingSong) -> some View {
+        if let file = song.artworkFile, let image = CoverArtwork.image(named: file, in: snapshot) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(0.10))
+                Image(systemName: "music.note")
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Color.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
-            .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// 锁屏 1×2：不要封面，歌名/歌手居中、加大加粗。
+    private var lockScreenView: some View {
+        VStack(spacing: 1) {
+            Text(snapshot.title)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(snapshot.artist)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.primary.opacity(0.9))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

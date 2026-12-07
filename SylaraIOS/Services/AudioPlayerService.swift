@@ -1972,7 +1972,11 @@ final class AudioPlayerService {
         }
         let song = currentSong
         let upcoming = upcomingEntries.prefix(5).map {
-            WidgetSnapshot.UpcomingSong(title: $0.song.title, artist: $0.song.displayArtist)
+            WidgetSnapshot.UpcomingSong(
+                songID: $0.song.id.uuidString,
+                title: $0.song.title,
+                artist: $0.song.displayArtist
+            )
         }
         let key = "\(song?.id.uuidString ?? "-")|\(isPlaying)|\(queueTitle)|\(upcoming.first?.title ?? "-")"
         guard key != lastWidgetKey else { return }
@@ -1998,6 +2002,7 @@ final class AudioPlayerService {
         widgetArtworkTask?.cancel()
         guard let song else { return }
         widgetArtworkTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             var data = song.artworkData
             if data == nil, let urlString = song.onlineArtworkURL, let url = URL(string: urlString) {
                 data = await CoverDiskCache.dataOrFetch(for: url)
@@ -2013,10 +2018,35 @@ final class AudioPlayerService {
                     AppLog.log("Widget artwork write failed: \(error.localizedDescription)")
                 }
             }
+
+            // 队列封面（2×4 用）：每首歌按 songID 导出一张，先清旧图避免
+            // 切歌不断累积 PNG 到共享容器。
+            WidgetSnapshotStore.clearQueueArtwork()
+            var queueFiles: [String: String] = [:]
+            for entry in Array(upcomingEntries.prefix(3)) {
+                if Task.isCancelled { return }
+                var coverData = entry.song.artworkData
+                if coverData == nil, let urlString = entry.song.onlineArtworkURL,
+                   let url = URL(string: urlString) {
+                    coverData = await CoverDiskCache.dataOrFetch(for: url)
+                }
+                guard let coverData else { continue }
+                let file = "widget-queue-\(entry.song.id.uuidString).png"
+                for url in WidgetSnapshotStore.artworkURLs(for: file) {
+                    try? coverData.write(to: url, options: .atomic)
+                }
+                queueFiles[entry.song.id.uuidString] = file
+            }
+
             // 回写文件名前确认快照还是这首歌，避免慢 fetch 把旧封面贴给新歌。
             guard var snapshot = WidgetSnapshotStore.read(),
                   snapshot.songID == song.id.uuidString else { return }
             snapshot.artworkFile = WidgetSnapshotStore.artworkFileName
+            for index in snapshot.upcoming.indices {
+                if let file = queueFiles[snapshot.upcoming[index].songID] {
+                    snapshot.upcoming[index].artworkFile = file
+                }
+            }
             WidgetSnapshotStore.write(snapshot)
         }
     }
