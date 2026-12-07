@@ -69,7 +69,19 @@ enum WidgetSnapshotStore {
     /// 所有真正可写的共享容器。空数组 = 侧载签名没给 App Group。
     static let usableGroups: [UsableGroup] = buildUsableGroups()
 
+    /// 可读容器：只要 `containerURL` 拿得到就算，不要求能写。
+    ///
+    /// 小组件扩展里创建探针目录可能失败（扩展的沙箱更严、共享容器只读），
+    /// 若读也依赖 `usableGroups`，扩展会认为一个容器都没有 → 快照和封面
+    /// 全部读不到，表现为"锁屏没歌名、桌面没封面"。主 App 写的同一份数据
+    /// 其实就在容器里，所以读路径绝不能带写探针。
+    static let readableGroups: [UsableGroup] = buildReadableGroups()
+
+    /// 写入目标（必须可写）。
     static var containerURLs: [URL] { usableGroups.map { $0.url } }
+
+    /// 读取来源（可读即可，包含暂时不可写的容器）。
+    static var readContainerURLs: [URL] { readableGroups.map { $0.url } }
 
     /// 兼容旧调用点：主容器（写入逻辑已改为遍历全部容器）。
     static var containerURL: URL? { containerURLs.first }
@@ -112,9 +124,9 @@ enum WidgetSnapshotStore {
         return "resolved=[\(usable.isEmpty ? "none" : usable)] candidates=[\(candidateGroupIDs.joined(separator: ","))]"
     }
 
-    /// 遍历所有容器读第一份有效快照。
+    /// 遍历所有可读容器读第一份有效快照。
     static func read() -> WidgetSnapshot? {
-        for container in containerURLs {
+        for container in readContainerURLs {
             let url = container.appendingPathComponent(snapshotFileName)
             guard let data = try? Data(contentsOf: url) else { continue }
             if let snapshot = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) {
@@ -142,9 +154,9 @@ enum WidgetSnapshotStore {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
-    /// 扩展按文件名找封面：可能在任意一个授权容器里。
+    /// 扩展按文件名找封面：可能在任意一个可读容器里。
     static func existingArtworkURL(for file: String) -> URL? {
-        for container in containerURLs {
+        for container in readContainerURLs {
             let url = container.appendingPathComponent(file)
             if FileManager.default.fileExists(atPath: url.path) { return url }
         }
@@ -215,6 +227,24 @@ enum WidgetSnapshotStore {
             do {
                 try fileManager.createDirectory(at: probe, withIntermediateDirectories: true)
             } catch {
+                continue
+            }
+            let standardized = standardize(url)
+            if seen.insert(standardized).inserted {
+                groups.append(UsableGroup(id: id, url: url))
+            }
+        }
+        return groups
+    }
+
+    /// 可读容器：只要系统认可这个 group 并返回容器路径就算，不要求可写。
+    /// 扩展沙箱里创建探针目录常失败，读路径不能跟着失败。
+    private static func buildReadableGroups() -> [UsableGroup] {
+        let fileManager = FileManager.default
+        var groups: [UsableGroup] = []
+        var seen = Set<String>()
+        for id in candidateGroupIDs {
+            guard let url = fileManager.containerURL(forSecurityApplicationGroupIdentifier: id) else {
                 continue
             }
             let standardized = standardize(url)

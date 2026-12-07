@@ -33,57 +33,53 @@ enum HelloWordmarkStyle: String, CaseIterable, Equatable {
 
     var displayName: String {
         switch self {
-        case .bold: return "HELLO 粗斜"
+        case .bold: return "HELLO 柔圆斜"
         case .rounded: return "HELLO 圆润斜"
-        case .serif: return "HELLO 衬线斜"
+        case .serif: return "HELLO 圆体斜"
         case .script: return "HELLO 花体斜"
-        case .mono: return "HELLO 等宽斜"
+        case .mono: return "HELLO 窄圆斜"
         }
     }
 
     var description: String {
         switch self {
-        case .bold: return "系统无衬线粗斜体。"
-        case .rounded: return "系统圆润无衬线斜体。"
-        case .serif: return "系统衬线粗斜体。"
-        case .script: return "系统手写花体。"
-        case .mono: return "系统等宽粗斜体。"
+        case .bold: return "圆润无衬线斜体。"
+        case .rounded: return "柔圆无衬线斜体。"
+        case .serif: return "系统圆体斜体。"
+        case .script: return "手写花体，笔画柔和。"
+        case .mono: return "窄身圆润斜体。"
         }
     }
 
-    /// 候选 PostScript 字体名按优先级排列；全部缺失时用系统字体合成斜体。
+    /// 全部用系统自带的圆润字体，无尖角、全部斜体。
+    /// 候选 PostScript 名按优先级排列；缺失时用系统圆体合成斜体兜底。
     var font: Font {
         let names: [String]
         let size: CGFloat
         switch self {
         case .bold:
-            names = ["Helvetica-BoldOblique", "Arial-BoldItalicMT"]
+            names = ["AvenirNext-DemiBoldItalic", "AvenirNext-MediumItalic"]
             size = 38
         case .rounded:
-            names = ["AvenirNext-BoldItalic", "AvenirNext-DemiBoldItalic", "Arial-BoldItalicMT"]
+            names = ["AvenirNext-MediumItalic", "AvenirNext-Italic"]
             size = 38
         case .serif:
-            names = ["Georgia-BoldItalic", "TimesNewRomanPS-BoldItalicMT"]
+            // 系统圆体（SF Pro Rounded），笔画末端全圆，没有衬线尖角。
+            names = []
             size = 40
         case .script:
             names = ["SnellRoundhand-Bold", "SnellRoundhand"]
             size = 46
         case .mono:
-            names = ["Courier-BoldOblique", "Menlo-BoldItalic"]
-            size = 32
+            names = ["AvenirNextCondensed-MediumItalic", "AvenirNextCondensed-Italic"]
+            size = 40
         }
         if let name = names.first(where: { UIFont(name: $0, size: size) != nil }) {
-            // 候选本身已是 Oblique/Italic，不再叠合成斜体，避免双重倾斜。
+            // 候选本身已是 Italic，不再叠合成斜体，避免双重倾斜。
             return .custom(name, size: size)
         }
-        let design: Font.Design
-        switch self {
-        case .serif: design = .serif
-        case .mono: design = .monospaced
-        case .script, .rounded: design = .rounded
-        case .bold: design = .default
-        }
-        return .system(size: size, weight: .bold, design: design).italic()
+        // 圆体兜底：design .rounded + 合成斜体，绝不用 serif / monospaced 的硬角字。
+        return .system(size: size, weight: .semibold, design: .rounded).italic()
     }
 }
 
