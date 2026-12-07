@@ -120,7 +120,7 @@ struct NowPlayingWidgetView: View {
                 content
             }
         }
-        .widgetBackground(backgroundFor: snapshot)
+        .widgetBackground(background: blurredCoverBackground(for: snapshot))
         .widgetURL(URL(string: "sylara://nowplaying"))
     }
 
@@ -275,16 +275,16 @@ struct NowPlayingWidgetView: View {
     }
 }
 
-/// iOS 17 起 widget 背景由 containerBackground 提供；背景内容 = 模糊封面 + 主色。
+/// iOS 17 起 widget 背景由 containerBackground 提供；17 以下退回普通 background。
 private extension View {
     @ViewBuilder
-    func widgetBackground(backgroundFor snapshot: WidgetSnapshot) -> some View {
+    func widgetBackground(background: some View) -> some View {
         if #available(iOSApplicationExtension 17.0, *) {
             containerBackground(for: .widget) {
-                blurredCoverBackground(for: snapshot)
+                background
             }
         } else {
-            background(blurredCoverBackground(for: snapshot))
+            background(background)
         }
     }
 }
