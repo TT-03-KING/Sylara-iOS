@@ -433,16 +433,15 @@ struct NowPlayingWidgetView: View {
         }
     }
 
-    /// 桌面 2×2：封面占组件约 90%，四周只留一圈窄边；歌名/歌手压在封面底部
-    /// （渐隐黑罩保证可读）。满铺会把文字挤到组件最边缘，留出窄边更耐看。
+    /// 桌面 2×2：封面铺满整块组件，四周零留白；歌名/歌手压在封面底部
+    /// （渐隐黑罩保证可读）。标题既然在封面上，外圈留白就是浪费。
     /// 尺寸用 GeometryReader 现场量——不用 WidgetKit 的 \.displaySize，
     /// 它在 Xcode 27 的显式模块编译下会让 @Environment 推不出 key path 类型。
     private var smallView: some View {
         GeometryReader { geo in
-            let coverSide = min(geo.size.width, geo.size.height) * 0.9
             ZStack(alignment: .bottom) {
                 coverImage
-                    .frame(width: coverSide, height: coverSide)
+                    .frame(width: geo.size.width, height: geo.size.height)
                 LinearGradient(
                     colors: [.clear, .black.opacity(0.78)],
                     startPoint: .center,
@@ -455,25 +454,23 @@ struct NowPlayingWidgetView: View {
                 .padding(.horizontal, 6)
                 .padding(.bottom, 8)
             }
-            .frame(width: coverSide, height: coverSide)
+            .frame(width: geo.size.width, height: geo.size.height)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    /// 桌面 2×4：左边当前歌封面占整栏约 90%（留一圈窄边），文字压在封面底部；
+    /// 桌面 2×4：左边当前歌封面铺满整栏（零留白），文字压在封面底部；
     /// 右边接下来四首。队列四行等分整栏高度，行内封面同步放大到接近行高。
     private var mediumView: some View {
         GeometryReader { geo in
             let gap: CGFloat = 8
             let columnWidth = max(0, (geo.size.width - gap) / 2)
-            let coverSide = min(columnWidth, geo.size.height) * 0.9
             let rowHeight = geo.size.height / 4
 
             HStack(alignment: .top, spacing: gap) {
                 ZStack(alignment: .bottom) {
                     coverImage
-                        .frame(width: coverSide, height: coverSide)
+                        .frame(width: columnWidth, height: geo.size.height)
                     LinearGradient(
                         colors: [.clear, .black.opacity(0.78)],
                         startPoint: .center,
@@ -486,9 +483,8 @@ struct NowPlayingWidgetView: View {
                     .padding(.horizontal, 6)
                     .padding(.bottom, 8)
                 }
-                .frame(width: coverSide, height: coverSide)
+                .frame(width: columnWidth, height: geo.size.height)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .frame(width: columnWidth, height: geo.size.height, alignment: .center)
 
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(snapshot.upcoming.prefix(4).enumerated()), id: \.offset) { _, song in
