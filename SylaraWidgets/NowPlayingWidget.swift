@@ -361,10 +361,9 @@ struct NowPlayingWidgetView: View {
                 content
             }
         }
-        // 桌面恢复模糊封面 + 平均色的主题色背景；锁屏 accessory 保持磨砂。
-        .widgetBackground(backdrop: widgetFamily == .accessoryRectangular
-            ? AnyView(Rectangle().fill(.ultraThinMaterial))
-            : AnyView(blurredCoverBackground(for: snapshot)))
+        // 2×2 容器背景也用同一张封面，圆角处不会再露出灰色底边；
+        // 2×4 右栏用封面平均色做主题色背景；锁屏 accessory 保持磨砂。
+        .widgetBackground(backdrop: widgetBackdrop)
         .widgetURL(URL(string: "sylara://nowplaying"))
     }
 
@@ -415,21 +414,29 @@ struct NowPlayingWidgetView: View {
             .frame(maxWidth: .infinity)
     }
 
+    /// 组件容器背景：2×2 与封面同源（满铺后圆角不会露底），2×4 用封面
+    /// 平均色做主题色（右栏队列的底色），锁屏保持磨砂。
+    @ViewBuilder
+    private var widgetBackdrop: some View {
+        if widgetFamily == .accessoryRectangular {
+            Rectangle().fill(.ultraThinMaterial)
+        } else if widgetFamily == .systemMedium {
+            CoverArtwork.tint(for: snapshot)
+        } else {
+            coverImage
+        }
+    }
+
+    /// 封面只负责铺满父视图，不再自己裁圆角——圆角统一由外层
+    /// `ContainerRelativeShape()` 处理，才能和组件外形严丝合缝。
     @ViewBuilder
     private var coverImage: some View {
         if let image = CoverArtwork.image(for: snapshot) {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         } else {
-            ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.primary.opacity(0.08))
-                Image(systemName: "music.note")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(Color.secondary)
-            }
+            CoverArtwork.tint(for: snapshot)
         }
     }
 
@@ -441,7 +448,6 @@ struct NowPlayingWidgetView: View {
         GeometryReader { geo in
             ZStack(alignment: .bottom) {
                 coverImage
-                    .frame(width: geo.size.width, height: geo.size.height)
                 LinearGradient(
                     colors: [.clear, .black.opacity(0.78)],
                     startPoint: .center,
@@ -455,7 +461,7 @@ struct NowPlayingWidgetView: View {
                 .padding(.bottom, 8)
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(ContainerRelativeShape())
         }
     }
 
@@ -470,7 +476,6 @@ struct NowPlayingWidgetView: View {
             HStack(alignment: .top, spacing: gap) {
                 ZStack(alignment: .bottom) {
                     coverImage
-                        .frame(width: columnWidth, height: geo.size.height)
                     LinearGradient(
                         colors: [.clear, .black.opacity(0.78)],
                         startPoint: .center,
@@ -484,7 +489,7 @@ struct NowPlayingWidgetView: View {
                     .padding(.bottom, 8)
                 }
                 .frame(width: columnWidth, height: geo.size.height)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(snapshot.upcoming.prefix(4).enumerated()), id: \.offset) { _, song in

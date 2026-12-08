@@ -1285,6 +1285,26 @@ final class OnlineMusicService {
         do {
             let profile = try await api.accountProfile()
             guard let userID = profile?.account.userID, userID > 0 else { return nil }
+
+            // 用户在「我喜欢的音乐」详情页看到的顺序，来自 playlist detail 的
+            // tracks 数组。同步必须复用**同一个接口**（以及同一份会话缓存），
+            // 否则 /song/like/get 的 ids 顺序与页面不一致，本地无论怎么排
+            // 都复现不了屏幕上那个顺序——这正是「在线对、同步乱」的根因。
+            if likedPlaylist == nil,
+               let playlists = try? await api.userPlaylists(userID: userID),
+               !playlists.isEmpty {
+                myPlaylists = playlists
+            }
+            if let liked = likedPlaylist,
+               let tracks = try? await playlistTracks(of: liked),
+               !tracks.isEmpty {
+                AppLog.log(
+                    "Online liked source=playlist detail, count=\(tracks.count), first=\(tracks.prefix(6).map(\.title).joined(separator: " | "))"
+                )
+                return tracks
+            }
+
+            // 兜底：歌单详情不可用时退回 like/get + 详情接口。
             let ids = try await api.likedTrackIDs(userID: userID)
             guard !ids.isEmpty else { return [] }
             // Detail lookups are chunked: one request with a thousand ids has
@@ -1305,6 +1325,9 @@ final class OnlineMusicService {
                 }
                 index = end
             }
+            AppLog.log(
+                "Online liked source=like/get fallback, count=\(tracks.count), first=\(tracks.prefix(6).map(\.title).joined(separator: " | "))"
+            )
             return tracks
         } catch {
             AppLog.log("Fetching online liked tracks failed: \(error.localizedDescription)")

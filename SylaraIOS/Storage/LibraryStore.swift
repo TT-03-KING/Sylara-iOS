@@ -1297,9 +1297,12 @@ final class LibraryStore {
             if changed > 0 || orderChanged {
                 persist("保存收藏失败")
                 notifyFavoriteStateChanged(for: all.filter { $0.isFavorite })
+                // 只改顺序（数量不变）时 favorites.count 不动，喜爱页不会自己
+                // 重排。递增 revision 让已打开的页面立刻按新云端顺序刷新。
+                sortRevision += 1
             }
             AppLog.log(
-                "Online liked merge: \(changed) rows changed, \(orderChanged ? "order refreshed" : "order unchanged"), cloud had \(usableTracks.count) entries in \(groups.count) groups, created \(createdSongs.count)"
+                "Online liked merge: \(changed) rows changed, \(orderChanged ? "order refreshed" : "order unchanged"), cloud had \(usableTracks.count) entries in \(groups.count) groups, created \(createdSongs.count), first=\(usableTracks.prefix(6).map(\.title).joined(separator: " | "))"
             )
         } catch {
             AppLog.log("Online liked merge failed: \(error.localizedDescription)")
