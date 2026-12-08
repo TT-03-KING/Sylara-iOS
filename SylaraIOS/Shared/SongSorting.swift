@@ -81,13 +81,29 @@ enum SongSorting {
         song.favoritedAt ?? song.dateAdded
     }
 
+    /// 云端「我喜欢的音乐」的顺序是独立的列表位置，与收藏时间是两回事。
+    /// 有云端位置的行一律按它升序（0 最前）排在最前面，严格复现网易云的顺序；
+    /// 本地独有收藏（没有云端位置）排在后面，按最近收藏时间倒序。
+    ///
+    /// 之前把位置编码进 `favoritedAt`，本地一点红心就用真实时间把它冲掉，
+    /// 顺序随之乱掉。分开存之后两条时间线互不干扰。
     static func recentlyFavorited(_ lhs: Song, _ rhs: Song) -> Bool {
-        let lhsDate = favoritedDate(of: lhs)
-        let rhsDate = favoritedDate(of: rhs)
-        if lhsDate != rhsDate {
-            return lhsDate > rhsDate
+        switch (lhs.onlineFavoriteOrder, rhs.onlineFavoriteOrder) {
+        case let (l?, r?):
+            if l != r { return l < r }
+            return tieBreak(lhs, rhs)
+        case (.some, .none):
+            return true
+        case (.none, .some):
+            return false
+        case (.none, .none):
+            let lhsDate = favoritedDate(of: lhs)
+            let rhsDate = favoritedDate(of: rhs)
+            if lhsDate != rhsDate {
+                return lhsDate > rhsDate
+            }
+            return tieBreak(lhs, rhs)
         }
-        return tieBreak(lhs, rhs)
     }
 
     static func byTitle(_ lhs: Song, _ rhs: Song) -> Bool {

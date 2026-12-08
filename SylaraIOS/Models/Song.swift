@@ -56,6 +56,13 @@ final class Song {
     /// 最近一次被收藏的时间。喜爱页的「最近收藏」排序读它；没有值（旧数据、
     /// 或从未收藏过）时回落到 `dateAdded`。取消收藏即清空。
     var favoritedAt: Date?
+    /// 网易云「我喜欢的音乐」里的列表位置（0 = 最前/最新）。
+    ///
+    /// 顺序信息与收藏时间彻底分开：本地收藏/取消收藏只改 `favoritedAt`，不会
+    /// 碰这个字段，所以不会再把云端顺序踢乱。拉取云端喜欢列表时写入，本地
+    /// 独有收藏为 nil，排序时回落到 `favoritedAt`。SwiftData 对新增可选列做
+    /// 轻量迁移，旧数据为 nil。
+    var onlineFavoriteOrder: Int?
     var playCount: Int
     var lastPlayedAt: Date?
     /// 上一次播放这首歌时所在的队列名（「喜爱」「在线搜索」「每日推荐」…）。
@@ -101,6 +108,7 @@ final class Song {
         self.metadataCheckedAt = nil
         self.isFavorite = false
         self.favoritedAt = nil
+        self.onlineFavoriteOrder = nil
         self.playCount = 0
         self.lastPlayedAt = nil
         self.lastPosition = 0

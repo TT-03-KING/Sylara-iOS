@@ -1052,6 +1052,9 @@ final class LibraryStore {
         for song in songs where song.externalID == externalID && song.isFavorite != liked {
             song.isFavorite = liked
             song.favoritedAt = liked ? Date() : nil
+            // 本地取消收藏也清掉云端序号：重新收藏时若云端已无这首歌，
+            // 残留的旧位置会让它按早已失效的顺序排在喜爱页里。
+            if !liked { song.onlineFavoriteOrder = nil }
             if liked {
                 clearSuppressedOnlineLike(song)
             } else {
@@ -1067,6 +1070,7 @@ final class LibraryStore {
     func toggleFavorite(_ song: Song) {
         song.isFavorite.toggle()
         song.favoritedAt = song.isFavorite ? Date() : nil
+        if !song.isFavorite { song.onlineFavoriteOrder = nil }
         persist("保存收藏失败")
         notifyFavoriteStateChanged(for: [song])
         if song.isFavorite {
@@ -1083,6 +1087,7 @@ final class LibraryStore {
         for song in uniqueSongs {
             song.isFavorite = favorite
             song.favoritedAt = favorite ? now : nil
+            if !favorite { song.onlineFavoriteOrder = nil }
             if favorite {
                 clearSuppressedOnlineLike(song)
             } else {
@@ -1149,22 +1154,20 @@ final class LibraryStore {
         }
 
         // ids 数组在网易云里就是“我喜欢的音乐”的收藏顺序（越靠前越新）。
-        // 用递减时间戳把这个顺序编码进 favoritedAt，喜爱页「最近收藏」才能
-        // 按云端顺序排列，而不是全部挤在合并发生的同一秒再按 id 乱排。
-        let orderBase = Date()
+        // 位置写进独立的 onlineFavoriteOrder，不再借 favoritedAt 伪装——
+        // 后者是「最近一次收藏时间」，本地收藏/取消收藏都会改它，之前把顺序
+        // 塞进去的结果就是本地一点红心，云端顺序立刻被真实时间戳冲乱。
         var cloudPositionByID: [String: Int] = [:]
         for (position, track) in usableTracks.enumerated() {
             if cloudPositionByID[track.externalID] == nil {
                 cloudPositionByID[track.externalID] = position
             }
         }
-        func cloudFavoritedDate(for group: LikedGroup) -> Date {
-            let position = group.tracks.compactMap { cloudPositionByID[$0.externalID] }.min() ?? 0
-            return orderBase.addingTimeInterval(-Double(position))
+        func cloudPosition(for group: LikedGroup) -> Int {
+            group.tracks.compactMap { cloudPositionByID[$0.externalID] }.min() ?? 0
         }
-        // 只有收藏时间变化（没有新增/取消收藏）也要落盘，否则第二次拉取
-        // changed=0，云端顺序永远写不进库。同一秒内视为相同，避免每次拉取
-        // 都白白写一遍。
+        // 只改了顺序（没有新增/取消收藏）也要落盘，否则第二次拉取 changed=0
+        // 时云端顺序写不进库。
         var orderChanged = false
 
         var changed = 0
@@ -1187,17 +1190,16 @@ final class LibraryStore {
                 rowsByTitle[row.titleKey, default: []].append(row)
             }
 
-            /// 把云端顺序写进 `favoritedAt`，**同时盖到所有同歌行上**。
+            /// 把云端列表位置写进 `onlineFavoriteOrder`，**盖到所有同歌行上**。
             /// 喜爱页展示时按「标题|歌手」去重、优先保留本地文件行；如果只给
-            /// 匹配到的那一行（往往是在线行）盖章，去重后留下来的本地行还是旧
-            /// 时间戳，最近收藏顺序就会乱。所有同歌行盖同一个云端时间戳，
-            /// 无论去重留下哪一行，顺序都与网易云一致。
+            /// 匹配到的那一行（往往是在线行）盖章，去重后留下来的本地行就没有
+            /// 顺序，最近收藏就会乱。所有同歌行盖同一个位置，无论去重留下哪行
+            /// 顺序都与网易云一致。
             func applyCloudOrder(to song: Song, group: LikedGroup) {
-                let date = cloudFavoritedDate(for: group)
+                let position = cloudPosition(for: group)
                 func stamp(_ target: Song) {
-                    if let current = target.favoritedAt,
-                       abs(current.timeIntervalSince(date)) < 0.5 { return }
-                    target.favoritedAt = date
+                    if target.onlineFavoriteOrder == position { return }
+                    target.onlineFavoriteOrder = position
                     orderChanged = true
                 }
                 stamp(song)
