@@ -1379,12 +1379,15 @@ final class AudioPlayerService {
         // reports. The flag makes AVFoundation parse enough of the stream to seek
         // precisely.
         //
-        // It is turned off for online streams, where the opposite is true: a
-        // remote asset cannot supply its summary information without downloading,
-        // so asking for precise timing makes the item stay `.unknown` until a
-        // large part of the file has arrived — the first second of an online song
-        // then takes as long as a download. Progressive MP3 over HTTP already
-        // supports byte-range seeking, which is accurate enough here.
+        // Online streams now use this too. The earlier exception assumed the
+        // provider served MP3, where HTTP byte-range seeking is accurate enough.
+        // The entitled provider requests `encodeType: flac` and members receive
+        // hires/lossless FLAC: without precise timing AVPlayer only performs
+        // approximate random access, so the clock (and the highlighted lyric)
+        // lands on the drop point while the decoder stays somewhere else. That
+        // is the same "lyrics ahead of the sound" bug the flag fixed for local
+        // FLAC files. Watch first-play latency on a real device: a remote FLAC
+        // asset may need more data before it reports `.readyToPlay`.
         let asset = preciseTiming
             ? AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             : AVURLAsset(url: url)
@@ -1498,7 +1501,7 @@ final class AudioPlayerService {
                     song: song,
                     startAt: self.currentTime,
                     autoplay: autoplay,
-                    preciseTiming: false
+                    preciseTiming: true
                 )
                 // Said once per song start, not as a dialog: the song is
                 // playing, the user just needs to know it will stop early and
