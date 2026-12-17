@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import CoreImage
 import Foundation
+import UIKit
 
 /// 一首歌用于匹配动态封面的信息快照。
 ///
