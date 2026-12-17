@@ -90,7 +90,7 @@ actor MotionCoverStore {
         do {
             let (data, response) = try await session.data(from: remoteURL)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  data.count > 0, data.count <= maximumBytes else {
+                  data.count > 0, data.count <= Self.maximumBytes else {
                 AppLog.log("Motion cover remote download rejected: \(remoteURL.absoluteString)")
                 return nil
             }
