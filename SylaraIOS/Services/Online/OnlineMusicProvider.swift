@@ -79,6 +79,45 @@ final class OnlineHTTPClient: @unchecked Sendable {
         return try await send(request)
     }
 
+    /// Same as `post`, but also returns the HTTP response for cookie headers.
+    ///
+    /// The anonymous NetEase account minted for read-only eapi calls needs the
+    /// `MUSIC_A` cookie the server sets; the plain `post` only returns a body.
+    func postWithResponse(
+        form: [String: String],
+        to url: URL,
+        headers: [String: String] = [:]
+    ) async throws -> (Data, HTTPURLResponse?) {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        for (field, value) in headers {
+            request.setValue(value, forHTTPHeaderField: field)
+        }
+        request.setValue(
+            "application/x-www-form-urlencoded",
+            forHTTPHeaderField: "Content-Type"
+        )
+        request.httpBody = form
+            .map { key, value in
+                let escapedKey = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
+                    ?? key
+                let escapedValue = value.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
+                    ?? value
+                return "\(escapedKey)=\(escapedValue)"
+            }
+            .joined(separator: "&")
+            .data(using: .utf8)
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw OnlineMusicError.malformedResponse
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw OnlineMusicError.badResponse(http.statusCode)
+        }
+        return (data, http)
+    }
+
     private func send(_ request: URLRequest) async throws -> Data {
         do {
             let (data, response) = try await session.data(for: request)

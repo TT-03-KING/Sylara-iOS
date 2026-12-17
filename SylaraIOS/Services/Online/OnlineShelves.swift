@@ -44,8 +44,9 @@ extension NeteaseMusicProvider {
     /// 这个接口走 eapi，body 键是 `songId`；返回 `data.videoPlayUrl`。
     func dynamicCoverURL(externalID: String) async throws -> URL? {
         let data = try await eapiData(
-            "api/songplay/dynamic-cover",
-            body: ["songId": externalID]
+            "/api/songplay/dynamic-cover",
+            body: ["songId": externalID],
+            e_r: false
         )
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw OnlineMusicError.malformedResponse

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// 网易云音乐适配器。
@@ -959,7 +960,7 @@ extension NeteaseMusicProvider {
      * 平台会交叉核对这两份——所以任何"要求出现在校验块里"的字段都得改这里，
      * 而不是加一个普通 HTTP 头。
      */
-    func eapiData(_ uri: String, body: [String: Any]) async throws -> Data {
+    func eapiData(_ uri: String, body: [String: Any], e_r: Bool? = nil) async throws -> Data {
         // The signature covers the `/api/...` path; the request itself goes to
         // `/eapi/...` on the host above.
         // The same header block goes into the signed payload and into the Cookie
@@ -980,6 +981,7 @@ extension NeteaseMusicProvider {
         ]
 
         var object = body
+        if let e_r { object["e_r"] = e_r }
         object["header"] = header
         guard let params = NeteaseCrypto.eapi(uri: uri, object: object) else {
             throw OnlineMusicError.encryptionRejected
@@ -997,7 +999,17 @@ extension NeteaseMusicProvider {
             throw OnlineMusicError.notConfigured
         }
 
-        var cookieHeader = header
+        // Read-only eapi routes still need an anonymous identity when no user is
+        // signed in; the dynamic-cover route answered "系统错误" without it.
+        let effectiveCookie = cookie.isEmpty
+            ? (try await anonymousCookie())
+            : cookie
+        let cookieFields = Self.cookieFields(effectiveCookie)
+        var requestCookie = header
+        for (key, value) in cookieFields {
+            requestCookie[key] = value
+        }
+        var cookieHeader = requestCookie
             .sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }
             .joined(separator: "; ")
@@ -1017,6 +1029,98 @@ extension NeteaseMusicProvider {
         )
         try checkCode(in: data, path: uri)
         return data
+    }
+
+    /// Mint and cache the guest identity (`MUSIC_A`) used by read-only eapi
+    /// calls. One anonymous account per install is enough; it is not a login.
+    func anonymousCookie() async throws -> String {
+        let key = "sylara.ios.neteaseAnonymousCookie"
+        if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty {
+            return saved
+        }
+
+        let username = Self.anonymousUsername()
+        var object: [String: Any] = ["username": username, "csrf_token": ""]
+        guard let signed = NeteaseCrypto.sign(object) else {
+            throw OnlineMusicError.encryptionRejected
+        }
+        guard let url = URL(string: "\(baseURL.absoluteString)/weapi/register/anonimous") else {
+            throw OnlineMusicError.notConfigured
+        }
+        let (data, response) = try await http.postWithResponse(
+            form: signed,
+            to: url,
+            headers: [
+                "Referer": "https://music.163.com/",
+                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0"
+            ]
+        )
+
+        struct AnonymousResponse: Decodable { let code: Int? }
+        let decoded = try? JSONDecoder().decode(AnonymousResponse.self, from: data)
+        guard decoded?.code == 200 else {
+            throw OnlineMusicError.malformedResponse
+        }
+
+        var fields: [String: String] = [:]
+        if let http = response {
+            let cookies = HTTPCookie.cookies(
+                withResponseHeaderFields: http.allHeaderFields as? [String: String] ?? [:],
+                for: url
+            )
+            for value in cookies where value.name == "MUSIC_A" || value.name == "__csrf" {
+                fields[value.name] = value.value
+            }
+        }
+        // Some responses omit __csrf from the typed cookie list; preserve any
+        // one the server did send so the next eapi request signs the same guest.
+        if let http = response {
+            for (rawKey, rawValue) in http.allHeaderFields {
+                guard let name = rawKey as? String,
+                      name.caseInsensitiveCompare("Set-Cookie") == .orderedSame,
+                      let value = rawValue as? String else { continue }
+                let pair = value.split(separator: ";").first.map(String.init) ?? value
+                let parts = pair.split(separator: "=", maxSplits: 1)
+                guard parts.count == 2 else { continue }
+                let name = parts[0].trimmingCharacters(in: .whitespaces)
+                if name == "MUSIC_A" || name == "__csrf" {
+                    fields[name] = parts[1].trimmingCharacters(in: .whitespaces)
+                }
+            }
+        }
+        guard let musicA = fields["MUSIC_A"], !musicA.isEmpty else {
+            throw OnlineMusicError.malformedResponse
+        }
+        let saved = fields
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: "; ")
+        UserDefaults.standard.set(saved, forKey: key)
+        return saved
+    }
+
+    /// The guest identity NetEase's client derives from a fixed device id.
+    private static func anonymousUsername() -> String {
+        let deviceID = "NMUSIC"
+        let xorKey = Array("3go8&$833h0k(2)2".utf8)
+        let xored = Data(deviceID.utf8).enumerated().map { index, byte in
+            byte ^ xorKey[index % xorKey.count]
+        }
+        let digest = Insecure.MD5.hash(data: Data(xored))
+        let digestBase64 = Data(digest).base64EncodedString()
+        return Data("\(deviceID) \(digestBase64)".utf8).base64EncodedString()
+    }
+
+    private static func cookieFields(_ cookie: String) -> [String: String] {
+        var fields: [String: String] = [:]
+        for pair in cookie.split(separator: ";") {
+            let parts = pair.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            fields[parts[0].trimmingCharacters(in: .whitespaces)] =
+                parts[1].trimmingCharacters(in: .whitespaces)
+        }
+        return fields
     }
 
     func weapiData(
