@@ -1185,7 +1185,8 @@ final class AudioPlayerService {
                 }
                 // The wall-clock extrapolation below drifts across a suspension, so
                 // the real position is re-read once the app is active again.
-                if let seconds = avPlayer.currentTime().seconds, seconds.isFinite {
+                let seconds = avPlayer.currentTime().seconds
+                if seconds.isFinite {
                     currentTime = max(0, seconds)
                 }
             } else {
