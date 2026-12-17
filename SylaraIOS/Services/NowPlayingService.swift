@@ -375,6 +375,14 @@ final class NowPlayingService {
                 completion(previewImage)
             },
             videoAssetFileURLRequestHandler: { [weak self] _, completion in
+                // 先同步查本地缓存（与播放页共用 MotionCovers 目录和同一份
+                // cachedFileURL 实现）。这个 handler 来自系统，首次下拉锁屏时
+                // 若还要跨 actor 取缓存，completion 会晚一拍，系统已经用静态
+                // preview 渲染，表现为"第一次静态、第二次才动态"。命中即同步返回。
+                if let motionURL = MotionCoverStore.cachedFileURL(for: songID) {
+                    completion(motionURL)
+                    return
+                }
                 Task { @MainActor [weak self] in
                     // 播放页已经下载到的 Apple Music 动态封面优先给锁屏：
                     // 同一素材，不额外生成静态循环视频。

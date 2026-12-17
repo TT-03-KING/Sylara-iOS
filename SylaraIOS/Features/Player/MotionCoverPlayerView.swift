@@ -25,6 +25,11 @@ struct MotionCoverPlayerView: UIViewRepresentable {
     }
 
     private func attach(to view: PlayerView, url: URL, coordinator: Coordinator) {
+        // AVPlayerLayer 所在的 UIView 默认会吞掉触摸；SwiftUI 的
+        // .allowsHitTesting(false) 对 representable 底层 UIView 不保证传导，
+        // 动态封面因此盖住了"点封面进歌词"的手势。在 UIKit 层直接关掉交互，
+        // make/update 两条路径都经过这里，更新时也不会被重新打开。
+        view.isUserInteractionEnabled = false
         let player = MotionCoverPlayerCache.shared.player(for: url)
         if view.playerLayer.player !== player {
             view.playerLayer.player = player
@@ -41,22 +46,47 @@ struct MotionCoverPlayerView: UIViewRepresentable {
 
 final class Coordinator {
     private var readinessObservation: NSKeyValueObservation?
+    /// 该 layer 是否已经成功出过帧。决定是否要走"淡入"动画。
+    private var hasDisplayedFrame = false
 
     /// 视频帧真正可显示前先把 AVPlayerLayer 压到透明，避免切回封面时
     /// 静态封面残留一帧；可显示后短过渡淡入。
+    ///
+    /// 关键点：`isReadyForDisplay` 在回前台 / 下拉返回时会抖动
+    /// （true → false → true）。原先每次回调都无条件设 opacity 并做 0.22s
+    /// 动画，于是"回前台"那一帧被压成 0 再淡入，表现为封面闪一下。改为：
+    /// 只有首次真正出帧才淡入；之后即便短暂变 false 也不动 opacity，
+    /// 只在重新变 true 时确保它是 1（不做动画）。
     func observeReady(for view: MotionCoverPlayerView.PlayerView) {
         readinessObservation?.invalidate()
         let layer = view.playerLayer
-        layer.opacity = layer.isReadyForDisplay ? 1 : 0
+        let readyAtAttach = layer.isReadyForDisplay
+        hasDisplayedFrame = readyAtAttach
+        layer.opacity = readyAtAttach ? 1 : 0
         readinessObservation = layer.observe(
             \.isReadyForDisplay,
             options: [.initial, .new]
-        ) { layer, _ in
+        ) { [weak self] layer, _ in
+            let ready = layer.isReadyForDisplay
             DispatchQueue.main.async {
-                CATransaction.begin()
-                CATransaction.setAnimationDuration(0.22)
-                layer.opacity = layer.isReadyForDisplay ? 1 : 0
-                CATransaction.commit()
+                guard let self else { return }
+                if ready {
+                    if self.hasDisplayedFrame {
+                        // 已经出过帧（回前台/下拉返回的抖动）：保持不透明，不动画。
+                        layer.opacity = 1
+                    } else {
+                        // 首次出帧：短过渡淡入。
+                        self.hasDisplayedFrame = true
+                        CATransaction.begin()
+                        CATransaction.setAnimationDuration(0.22)
+                        layer.opacity = 1
+                        CATransaction.commit()
+                    }
+                } else if !self.hasDisplayedFrame {
+                    // 还没出过帧：保持透明，让下面的静态封面垫住。
+                    layer.opacity = 0
+                }
+                // 已出过帧后又短暂 false：刻意不处理，避免闪一下。
             }
         }
     }
@@ -110,16 +140,31 @@ final class MotionCoverPlayerCache {
             object: item,
             queue: .main
         ) { [weak player] _ in
-            player?.seek(to: .zero)
-            player?.play()
+            // seek 是异步的：紧接着的 play() 可能在 seek 完成前生效，
+            // 让播放器停在中间帧。等 seek 真正落地再续播，循环才稳定。
+            player?.seek(to: .zero) { _ in
+                player?.play()
+            }
         }
         player.play()
         return player
     }
 
     func resumeForAppBecameActive() {
-        for player in players.values where player.timeControlStatus != .playing {
-            player.play()
+        for player in players.values {
+            if let item = player.currentItem {
+                let duration = item.duration
+                // 后台播到末尾时 AVPlayerItemDidPlayToEndTime 可能没有送到，
+                // item 就停在最后一帧；此时 actionAtItemEnd = .none 让 play()
+                // 无法自行从头开始，动态封面看起来"卡住"。先回到开头再播。
+                if duration.isFinite && duration.seconds > 0,
+                   player.currentTime().seconds >= duration.seconds - 0.05 {
+                    player.seek(to: .zero)
+                }
+            }
+            if player.timeControlStatus != .playing {
+                player.play()
+            }
         }
     }
 }
