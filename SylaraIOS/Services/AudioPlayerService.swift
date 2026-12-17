@@ -1455,7 +1455,7 @@ final class AudioPlayerService {
             var url = await MotionCoverStore.shared.asset(for: query)
             if url == nil {
                 do {
-                    if let remoteURL = try await self?.online.dynamicCoverURL(
+                    if let remoteURL = try await self?.onlineService.dynamicCoverURL(
                         externalID: externalID,
                         providerID: providerID,
                         isOnline: isOnline,
