@@ -25,6 +25,7 @@ actor MotionCoverStore {
     private static let maximumBytes = 16 * 1024 * 1024
     private var misses: Set<UUID> = []
     private var inFlight: [UUID: Task<URL?, Never>] = [:]
+    private var remoteInFlight: [UUID: Task<URL?, Never>] = [:]
 
     private init() {
         let configuration = URLSessionConfiguration.ephemeral
@@ -82,26 +83,55 @@ actor MotionCoverStore {
     /// 把第三方动态封面 mp4 下载到与 Apple Music 相同的缓存槽。
     ///
     /// 只在播放页已经拿不到 Apple motion video 时调用；下次同一首歌直接命中本地文件。
-    func cacheRemoteCover(for songID: UUID, from remoteURL: URL) async -> URL? {
+    func cacheRemoteCover(for songID: UUID, from rawURL: URL) async -> URL? {
         let destination = directory.appendingPathComponent("\(songID.uuidString).mp4")
         if FileManager.default.fileExists(atPath: destination.path) {
             return destination
         }
-        do {
-            let (data, response) = try await session.data(from: remoteURL)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  data.count > 0, data.count <= Self.maximumBytes else {
-                AppLog.log("Motion cover remote download rejected: \(remoteURL.absoluteString)")
-                return nil
-            }
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: destination, options: .atomic)
-            AppLog.log("Motion cover remote cached: \(destination.lastPathComponent) bytes=\(data.count)")
-            return destination
-        } catch {
-            AppLog.log("Motion cover remote download failed: \(error.localizedDescription)")
+        // 网易云返回 http 直链；ATS 会直接拒绝，这里升级到 https。
+        guard let remoteURL = rawURL.upgradedToHTTPS else {
+            AppLog.log("Motion cover remote download rejected scheme: \(rawURL.scheme ?? "")")
             return nil
         }
+        // 播放页和锁屏预取可能同时触发；只发一次下载。
+        if let running = remoteInFlight[songID] {
+            return await running.value
+        }
+        let task = Task<URL?, Never> { [session, directory] in
+            do {
+                let (data, response) = try await session.data(from: remoteURL)
+                guard let http = response as? HTTPURLResponse,
+                      (200..<300).contains(http.statusCode),
+                      !data.isEmpty,
+                      data.count <= MotionCoverStore.maximumBytes else {
+                    AppLog.log("Motion cover remote download rejected: \(remoteURL.absoluteString)")
+                    return nil
+                }
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try data.write(to: destination, options: .atomic)
+                AppLog.log("Motion cover remote cached: \(destination.lastPathComponent) bytes=\(data.count)")
+                return destination
+            } catch {
+                AppLog.log("Motion cover remote download failed: \(error.localizedDescription)")
+                return nil
+            }
+        }
+        remoteInFlight[songID] = task
+        let result = await task.value
+        remoteInFlight[songID] = nil
+        if result == nil { misses.insert(songID) }
+        return result
+    }
+
+    /// 同步查本地动态封面缓存。播放页切歌/切回封面时先用它，避免先显示静态帧。
+    nonisolated static func cachedFileURL(for songID: UUID?) -> URL? {
+        guard let songID else { return nil }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let url = support
+            .appendingPathComponent("MotionCovers", isDirectory: true)
+            .appendingPathComponent("\(songID.uuidString).mp4")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     // MARK: - 匹配

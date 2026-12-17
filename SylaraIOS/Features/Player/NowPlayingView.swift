@@ -67,18 +67,20 @@ struct NowPlayingView: View {
             background
 
             VStack(spacing: 0) {
-                Group {
-                    if activePanel == .none {
-                        standardContent
-                    } else {
-                        expandedPanel
-                    }
+                ZStack {
+                    standardContent
+                        // 歌词/队列盖在上面时不能销毁封面：AVPlayerLayer 一旦
+                        // 重建就会短暂回落到静态封面，这就是那“一帧”。
+                        .opacity(activePanel == .none ? 1 : 0)
+                        .allowsHitTesting(activePanel == .none)
+                        .accessibilityHidden(activePanel != .none)
+
+                    expandedPanel
+                        .opacity(activePanel == .none ? 0 : 1)
+                        .allowsHitTesting(activePanel != .none)
+                        .accessibilityHidden(activePanel == .none)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // 瞬间替换，不用过渡动画：歌词/队列是整页内容，位移过渡在大
-                // 视图上会掉帧（实测卡顿），透明度过渡又会叠出残影。
-                .transition(.identity)
-                .id(activePanel)
 
                 bottomChrome
             }
@@ -611,6 +613,10 @@ struct NowPlayingView: View {
                 symbolScale: 0.20,
                 maxSide: 900
             )
+            // 动态封面路径一旦确定，就不再让静态封面垫底；否则 AVPlayerLayer
+            // 尚未出帧时会露出静态封面一帧。
+            .opacity(motionCoverURL == nil ? 1 : 0)
+
             if let motionCoverURL {
                 MotionCoverPlayerView(url: motionCoverURL)
                     .id(motionCoverURL)
@@ -646,7 +652,8 @@ struct NowPlayingView: View {
     }
 
     private func loadMotionCover() async {
-        motionCoverURL = nil
+        // 命中本地缓存的封面立即展示；不要先退回静态封面再异步取一次。
+        motionCoverURL = MotionCoverStore.cachedFileURL(for: player.currentSong?.id)
         guard settings.motionArtworkEnabled,
               UIDevice.current.userInterfaceIdiom == .phone,
               let song = player.currentSong,
