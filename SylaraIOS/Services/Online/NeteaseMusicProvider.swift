@@ -1083,9 +1083,9 @@ extension NeteaseMusicProvider {
                 let pair = value.split(separator: ";").first.map(String.init) ?? value
                 let parts = pair.split(separator: "=", maxSplits: 1)
                 guard parts.count == 2 else { continue }
-                let name = String(parts[0]).trimmingCharacters(in: .whitespaces)
-                if name == "MUSIC_A" || name == "__csrf" {
-                    fields[name] = String(parts[1]).trimmingCharacters(in: .whitespaces)
+                let cookieName = String(parts[0]).trimmingCharacters(in: .whitespaces)
+                if cookieName == "MUSIC_A" || cookieName == "__csrf" {
+                    fields[cookieName] = String(parts[1]).trimmingCharacters(in: .whitespaces)
                 }
             }
         }
