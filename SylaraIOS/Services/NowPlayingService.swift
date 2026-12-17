@@ -1,3 +1,4 @@
+import AVFoundation
 import MediaPlayer
 import UIKit
 
@@ -385,24 +386,44 @@ final class NowPlayingService {
                 completion(previewImage)
             },
             videoAssetFileURLRequestHandler: { [weak self] _, completion in
-                // 先同步查本地缓存（与播放页共用 MotionCovers 目录和同一份
-                // cachedFileURL 实现）。这个 handler 来自系统，首次下拉锁屏时
-                // 若还要跨 actor 取缓存，completion 会晚一拍，系统已经用静态
-                // preview 渲染，表现为"第一次静态、第二次才动态"。命中即同步返回。
-                if let motionURL = MotionCoverStore.cachedFileURL(for: songID) {
+                // 1x1 key 的视频要求 1:1 宽高比：本地缓存命中即可同步返回
+                // （与播放页共用 MotionCovers 目录和同一份 cachedFileURL 实现）。
+                // 首次下拉锁屏时若还要跨 actor 取缓存，completion 会晚一拍，
+                // 系统已经用静态 preview 渲染，表现为"第一次静态、第二次才动态"。
+                if aspect == .square, let motionURL = MotionCoverStore.cachedFileURL(for: songID) {
                     completion(motionURL)
                     return
                 }
                 Task { @MainActor [weak self] in
-                    // 播放页已经下载到的 Apple Music 动态封面优先给锁屏：
-                    // 同一素材，不额外生成静态循环视频。
+                    // 播放页已经下载到的动态封面优先给锁屏：同一素材，不额外
+                    // 生成静态循环视频。
                     if let motionURL = await MotionCoverStore.shared.cachedAssetURL(for: songID) {
-                        completion(motionURL)
+                        if aspect == .tall {
+                            // 3x4 key 要求视频宽高比为 3:4（本机只支持这个 key）。
+                            // Apple Music 的 tall 素材本身就是 3:4；网易云兜底的
+                            // 动态封面是 1:1（720x720/1280x1280），宽高比不匹配会
+                            // 被系统忽略并回退静态预览，这里现场合成一个 3:4 版本。
+                            if let tallURL = await self?.tallMotionVideoURL(
+                                songID: songID,
+                                artworkKey: artworkKey,
+                                cgImage: cgImage,
+                                source: motionURL
+                            ) {
+                                completion(tallURL)
+                                return
+                            }
+                        } else {
+                            completion(motionURL)
+                            return
+                        }
+                    }
+                    guard let self else {
+                        completion(nil)
                         return
                     }
                     // The lock screen wanted this song's video: that is the moment
                     // the (expensive) encoder is worth running at all.
-                    self?.scheduleArtworkWarmup(
+                    self.scheduleArtworkWarmup(
                         for: songID,
                         artworkKey: artworkKey,
                         image: cgImage,
@@ -426,6 +447,52 @@ final class NowPlayingService {
         // time the system actually asks for the video.
         AppLog.log("Animated artwork configured: \(cacheKey)")
         return artwork
+    }
+
+    /// 3:4 锁屏动态封面所需的视频 URL。
+    ///
+    /// `MPMediaItemAnimatedArtwork` 要求视频宽高比与所挂的 key 一致
+    /// （本机只支持 `MPNowPlayingInfoProperty3x4AnimatedArtwork`）。Apple Music
+    /// 的 tall 素材本身就是 3:4，直接用；网易云兜底返回的是 1:1 的正方形视频
+    /// （720x720 / 1280x1280），轴比不匹配时系统会忽略动态封面并回退到静态
+    /// 预览图，所以这里把它合成到 720x960 画布：原视频居中、上下用已有的
+    /// 3:4 模糊底静态循环视频垫底。
+    private func tallMotionVideoURL(
+        songID: UUID,
+        artworkKey: String,
+        cgImage: CGImage,
+        source: URL
+    ) async -> URL? {
+        let asset = AVURLAsset(url: source)
+        if let track = try? await asset.loadTracks(withMediaType: .video).first,
+           let size = try? await track.load(.naturalSize),
+           size.width > 0, size.height > 0 {
+            let ratio = size.width / size.height
+            if abs(ratio - 0.75) < 0.04 {
+                return source
+            }
+        }
+        let destination = AppDirectories.animatedArtworkDirectory
+            .appendingPathComponent(
+                "tallmotion-\(songID.uuidString)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion).mp4"
+            )
+        if FileManager.default.fileExists(atPath: destination.path) {
+            return destination
+        }
+        guard let background = await AnimatedArtworkService.shared.videoURL(
+            for: songID,
+            artworkKey: artworkKey,
+            image: cgImage,
+            aspect: .tall
+        ) else {
+            return nil
+        }
+        let ok = await MotionCoverStore.shared.composeTallMotion(
+            foreground: source,
+            background: background,
+            destination: destination
+        )
+        return ok ? destination : nil
     }
 
     /// Keeps the animated-artwork map from growing without bound. Each entry

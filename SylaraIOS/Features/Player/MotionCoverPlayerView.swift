@@ -112,6 +112,24 @@ final class MotionCoverPlayerCache {
                 self?.resumeForAppBecameActive()
             }
         }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.suspendForAppInactive()
+            }
+        }
+    }
+
+    /// 下拉锁屏 / 切后台前主动暂停：AVPlayerLayer 会保留当前这一帧，
+    /// 回到前台从原位置续播即可；否则系统暂停视频渲染后可能把图层清空，
+    /// 回来重新解码（网易云兜底 MP4 只有首帧一个关键帧）时会空一下闪屏。
+    func suspendForAppInactive() {
+        for player in players.values where player.timeControlStatus == .playing {
+            player.pause()
+        }
     }
 
     func player(for url: URL) -> AVPlayer {

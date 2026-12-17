@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 /// 一首歌用于匹配动态封面的信息快照。
@@ -132,6 +133,128 @@ actor MotionCoverStore {
             .appendingPathComponent("MotionCovers", isDirectory: true)
             .appendingPathComponent("\(songID.uuidString).mp4")
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 把 1:1 的动态封面合成到 3:4 画布（720x960）。
+    ///
+    /// 3x4 动态封面 key 要求视频宽高比匹配；网易云兜底的 mp4 是正方形，直接
+    /// 交给系统会被忽略而退回静态预览。这里把原视频按比例缩放居中，上下用
+    /// 已生成的 3:4 模糊底静态循环视频垫底，导出成一个新的 mp4。
+    func composeTallMotion(
+        foreground: URL,
+        background: URL,
+        destination: URL
+    ) async -> Bool {
+        let fgAsset = AVURLAsset(url: foreground)
+        let bgAsset = AVURLAsset(url: background)
+        guard let fgTrack = try? await fgAsset.loadTracks(withMediaType: .video).first,
+              let bgTrack = try? await bgAsset.loadTracks(withMediaType: .video).first,
+              let fgDuration = try? await fgAsset.load(.duration),
+              let bgDuration = try? await bgAsset.load(.duration),
+              fgDuration.seconds.isFinite, fgDuration.seconds > 0,
+              bgDuration.seconds.isFinite, bgDuration.seconds > 0 else {
+            return false
+        }
+
+        let renderSize = CGSize(width: 720, height: 960)
+        let composition = AVMutableComposition()
+        guard let bgComp = composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ),
+        let fgComp = composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else { return false }
+
+        do {
+            // 背景循环补到前景时长：前景通常是 4s 或十几秒，背景静态循环 3s。
+            var cursor = CMTime.zero
+            while cursor < fgDuration {
+                let remaining = CMTimeSubtract(fgDuration, cursor)
+                let chunk = CMTimeMinimum(bgDuration, remaining)
+                guard chunk.seconds > 0 else { break }
+                try bgComp.insertTimeRange(
+                    CMTimeRange(start: .zero, duration: chunk),
+                    of: bgTrack,
+                    at: cursor
+                )
+                cursor = CMTimeAdd(cursor, chunk)
+            }
+            try fgComp.insertTimeRange(
+                CMTimeRange(start: .zero, duration: fgDuration),
+                of: fgTrack,
+                at: .zero
+            )
+        } catch {
+            AppLog.log("Motion cover tall compose insert failed: \(error.localizedDescription)")
+            return false
+        }
+
+        let fgNatural = (try? await fgTrack.load(.naturalSize))
+            ?? CGSize(width: 720, height: 720)
+        let fgTransform = (try? await fgTrack.load(.preferredTransform)) ?? .identity
+        let bgNatural = (try? await bgTrack.load(.naturalSize)) ?? renderSize
+        let bgTransform = (try? await bgTrack.load(.preferredTransform)) ?? .identity
+
+        let videoComposition = AVMutableVideoComposition()
+        videoComposition.renderSize = renderSize
+        videoComposition.frameDuration = CMTime(value: 1, timescale: 24)
+
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: fgDuration)
+
+        let bgScale = CGAffineTransform(
+            scaleX: renderSize.width / max(bgNatural.width, 1),
+            y: renderSize.height / max(bgNatural.height, 1)
+        )
+        let bgLayer = AVMutableVideoCompositionLayerInstruction(assetTrack: bgComp)
+        bgLayer.setTransform(bgTransform.concatenating(bgScale), at: .zero)
+
+        let fit = min(
+            renderSize.width / max(fgNatural.width, 1),
+            renderSize.height / max(fgNatural.height, 1)
+        )
+        let scaledWidth = fgNatural.width * fit
+        let scaledHeight = fgNatural.height * fit
+        let fgLayer = AVMutableVideoCompositionLayerInstruction(assetTrack: fgComp)
+        fgLayer.setTransform(
+            fgTransform
+                .concatenating(CGAffineTransform(scaleX: fit, y: fit))
+                .concatenating(
+                    CGAffineTransform(
+                        translationX: (renderSize.width - scaledWidth) / 2,
+                        y: (renderSize.height - scaledHeight) / 2
+                    )
+                ),
+            at: .zero
+        )
+        // 数组第一个在最上层：前景动态视频盖在模糊底之上。
+        instruction.layerInstructions = [fgLayer, bgLayer]
+        videoComposition.instructions = [instruction]
+
+        try? FileManager.default.removeItem(at: destination)
+        guard let export = AVAssetExportSession(
+            asset: composition,
+            presetName: AVAssetExportPresetHighestQuality
+        ) else { return false }
+        export.videoComposition = videoComposition
+        export.outputURL = destination
+        export.outputFileType = .mp4
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            export.exportAsynchronously {
+                continuation.resume()
+            }
+        }
+        if export.status != .completed {
+            AppLog.log(
+                "Motion cover tall compose export failed: "
+                    + (export.error?.localizedDescription ?? "status=\(export.status.rawValue)")
+            )
+            try? FileManager.default.removeItem(at: destination)
+            return false
+        }
+        return true
     }
 
     // MARK: - 匹配

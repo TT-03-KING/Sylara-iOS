@@ -1581,7 +1581,12 @@ final class AudioPlayerService {
             options: [.initial, .new]
         ) { [weak self] player, _ in
             Task { @MainActor in
-                self?.handleTimeControlStatus(player.timeControlStatus)
+                // 旧播放器的回调可能在新播放器接管后才排队到达（切歌/seek rebuild
+                // 会先 pause 旧播放器）。不校验身份的话，它的 `.paused` 会把新
+                // 播放器的 isPlaying 改成 false，锁屏/控制中心随之显示暂停，
+                // 而实际音频仍在播放。
+                guard let self, player === self.avPlayer else { return }
+                self.handleTimeControlStatus(player.timeControlStatus)
             }
         }
         player.actionAtItemEnd = .pause
@@ -1896,6 +1901,7 @@ final class AudioPlayerService {
         isPlaying = true
         isBuffering = avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
         syncPlaybackAnchor()
+        updateNowPlayingElapsed()
     }
 
     /// 真正的交叉淡入淡出需要两个播放器重叠：旧曲淡出的同时新曲淡入。
@@ -2037,6 +2043,10 @@ final class AudioPlayerService {
                 updateNowPlaying()
             } else {
                 syncPlaybackAnchor()
+                // isPlaying 可能已被 startPlaybackWithFade 提前置 true；即使
+                // 如此也要刷新一次 playbackRate，否则之前 .paused 写入的 0
+                // 会留在锁屏/控制中心，显示成"暂停"。
+                updateNowPlayingElapsed()
             }
         case .waitingToPlayAtSpecifiedRate:
             // Still "playing" as far as the user is concerned, but no sound yet.
@@ -2385,6 +2395,14 @@ final class AudioPlayerService {
         guard backend == .avPlayer else { return }
         let seconds = time.seconds
         guard seconds.isFinite else { return }
+
+        // 自愈：当前 player 明明在播，但 isPlaying 被旧播放器迟到的 KVO 回调
+        // 误置为 false 时，立刻纠正并刷新锁屏速率，避免 App 进度在走而锁屏
+        // /控制中心一直显示暂停。
+        if avPlayer?.timeControlStatus == .playing, !isPlaying {
+            isPlaying = true
+            updateNowPlaying()
+        }
 
         healStuckPreviewIfNeeded(reported: seconds)
         if !isPreviewingSeek {

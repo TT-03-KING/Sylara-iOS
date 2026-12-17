@@ -623,7 +623,12 @@ struct NowPlayingView: View {
 
             if let motionCoverURL {
                 MotionCoverPlayerView(url: motionCoverURL) { ready in
-                    motionCoverReady = ready
+                    // 只升不降：首帧出来后，下拉锁屏 / 回前台时
+                    // isReadyForDisplay 的瞬时 false 不能把静态封面换回来，
+                    // 否则静态图（首帧）替换正在播放的动画帧，会闪一下。
+                    if ready, !motionCoverReady {
+                        motionCoverReady = true
+                    }
                 }
                 .id(motionCoverURL)
                 .allowsHitTesting(false)
