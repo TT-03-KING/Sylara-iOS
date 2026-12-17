@@ -41,9 +41,6 @@ struct NowPlayingView: View {
     @State private var backgroundTint: UIColor?
     /// 当前歌曲匹配到的本地动态封面文件（nil = 用静态封面）。
     @State private var motionCoverURL: URL?
-    /// 动态封面视频当前是否可显示。未就绪时由静态封面垫底，避免回前台
-    /// 解码器重新出帧前露出页面背景闪一下。
-    @State private var motionCoverReady = false
     /// The song-action menu's picker sheets. One item-driven sheet, the same
     /// pattern as everywhere else — stacked `.sheet` modifiers on one view are
     /// the trap that makes buttons look dead.
@@ -610,29 +607,19 @@ struct NowPlayingView: View {
 
     private func largeArtwork(side: CGFloat) -> some View {
         ZStack {
+            // 静态封面始终垫在视频下面：视频层有画面时自然盖住它；某一帧
+            // 视频层意外为空时露出的是同一张静态封面，而不是页面背景。
             ArtworkView(
                 song: player.currentSong,
                 cornerRadius: Rd.artworkLarge,
                 symbolScale: 0.20,
                 maxSide: 900
             )
-            // 动态封面视频就绪前由静态封面垫底；就绪后隐藏静态封面让视频
-            // 直接盖上来。回前台时 AVPlayerLayer 重新出帧期间（网易云兜底的
-            // 单关键帧 MP4 尤其需要重新解码）也不会露出页面背景。
-            .opacity(motionCoverURL == nil || !motionCoverReady ? 1 : 0)
 
             if let motionCoverURL {
-                MotionCoverPlayerView(url: motionCoverURL) { ready in
-                    // 只升不降：首帧出来后，下拉锁屏 / 回前台时
-                    // isReadyForDisplay 的瞬时 false 不能把静态封面换回来，
-                    // 否则静态图（首帧）替换正在播放的动画帧，会闪一下。
-                    if ready, !motionCoverReady {
-                        motionCoverReady = true
-                    }
-                }
-                .id(motionCoverURL)
-                .allowsHitTesting(false)
-                .transition(.opacity)
+                MotionCoverPlayerView(url: motionCoverURL)
+                    .id(motionCoverURL)
+                    .allowsHitTesting(false)
             }
         }
         // An explicit square: the artwork already keeps its own 1:1 ratio, and a
@@ -673,11 +660,7 @@ struct NowPlayingView: View {
 
     private func loadMotionCover() async {
         // 命中本地缓存的封面立即展示；不要先退回静态封面再异步取一次。
-        let cachedCover = MotionCoverStore.cachedFileURL(for: player.currentSong?.id)
-        if cachedCover != motionCoverURL {
-            motionCoverReady = false
-        }
-        motionCoverURL = cachedCover
+        motionCoverURL = MotionCoverStore.cachedFileURL(for: player.currentSong?.id)
         guard settings.motionArtworkEnabled,
               UIDevice.current.userInterfaceIdiom == .phone,
               let song = player.currentSong,

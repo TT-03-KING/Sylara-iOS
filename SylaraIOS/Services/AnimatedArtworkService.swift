@@ -8,9 +8,16 @@ enum AnimatedArtworkAspect: String {
     case square = "1x1"
     case tall = "3x4"
 
-    // v10: 上下留白改为静态封面提炼的主题色纯色带 + 羽化过渡，并触发旧的
-    // 静态海报 / 3:4 合成视频重新生成。
-    static let rendererVersion = "v10"
+    // v13: 羽化定为 3.5% / 3.5%，封面主体完整、边缘柔和过渡到主题色；
+    // 并让旧海报 / 3:4 合成视频 / 预览图重新生成。
+    static let rendererVersion = "v13"
+
+    /// 3:4 锁屏封面的上下羽化高度（占封面高度比例）。
+    ///
+    /// 3.5% 只用于把封面边缘和主题色带之间的界线过渡柔和，不再大面积
+    /// 吃进封面画面；封面主体完整保留。
+    nonisolated static let tallTopMaskFraction: CGFloat = 0.035
+    nonisolated static let tallBottomMaskFraction: CGFloat = 0.035
 
     var videoSize: CGSize {
         switch self {
@@ -252,10 +259,10 @@ actor AnimatedArtworkService {
         let topHeight = max(0, coverRect.minY)
         let bottomHeight = max(0, size.height - coverRect.maxY)
         let topMaskHeight = topHeight > 0
-            ? coverRect.height * 0.15
+            ? coverRect.height * AnimatedArtworkAspect.tallTopMaskFraction
             : 0
         let bottomMaskHeight = bottomHeight > 0
-            ? coverRect.height * 0.17
+            ? coverRect.height * AnimatedArtworkAspect.tallBottomMaskFraction
             : 0
         let theme = lockScreenTheme(from: image)
         let format = UIGraphicsImageRendererFormat.default()
@@ -286,12 +293,211 @@ actor AnimatedArtworkService {
         )
     }
 
-    /// 上下留白用的主题色：从静态封面顶部/底部边缘色提炼（保留色相、略微
-    /// 加强饱和度，只收敛亮度），不再按比例压暗到接近黑色。
+    /// 从封面提取锁屏用的上下主题色。
+    ///
+    /// 不再用"边缘色 × 0.26~0.34 压暗"——那会把任何封面都压成近黑色，锁屏
+    /// 上下看起来像盖了一层黑罩。现在的规则：
+    /// - 顶部：整张封面里最有存在感的高饱和色（色相直方图按 饱和度×亮度
+    ///   加权；中性/黑白占绝大多数时退回中性色）。保留/略提饱和度，亮度
+    ///   落在明亮区间——绿色封面取绿、黄色封面取黄。
+    /// - 底部：若底部 45% 区域大部分是中性色（白边/文字区），就取该区域
+    ///   的平均色（白就是白）；否则取底部主色；若与顶部同色系，改用整张
+    ///   封面的第二主色，得到上下两个主题色（例如黄蓝封面上黄下蓝）。
     nonisolated static func lockScreenTheme(from image: CGImage) -> (top: UIColor, bottom: UIColor) {
-        (
-            themedColor(from: edgeColor(from: image, topPortion: true), top: true),
-            themedColor(from: edgeColor(from: image, topPortion: false), top: false)
+        let side = 64
+        guard let wholePixels = sampledPixels(from: image, side: side) else {
+            return (
+                UIColor(red: 0.30, green: 0.32, blue: 0.34, alpha: 1),
+                UIColor(red: 0.42, green: 0.40, blue: 0.38, alpha: 1)
+            )
+        }
+        let whole = themeStats(pixels: wholePixels, side: side)
+
+        // 底部 45% 区域：用 CGImage 裁切（图像坐标，原点在左上角）后单独
+        // 采样，不依赖位图内存的行方向。
+        let bottomStats: ThemeStats
+        let cropY = CGFloat(image.height) * 0.55
+        let cropHeight = CGFloat(image.height) * 0.45
+        if cropHeight > 0,
+           let bottomCrop = image.cropping(
+               to: CGRect(x: 0, y: cropY, width: CGFloat(image.width), height: cropHeight)
+           ),
+           let bottomPixels = sampledPixels(from: bottomCrop, side: 48) {
+            bottomStats = themeStats(pixels: bottomPixels, side: 48)
+        } else {
+            bottomStats = whole
+        }
+
+        let topBucket = whole.strongestBucket()
+        let top: UIColor
+        if let topBucket {
+            top = vividThemeColor(from: whole.bucketColor(topBucket))
+        } else {
+            top = neutralThemeColor(from: whole.neutralColor)
+        }
+
+        let bottom: UIColor
+        if bottomStats.neutralShare >= 0.55 {
+            bottom = neutralThemeColor(from: bottomStats.neutralColor)
+        } else if let bottomBucket = bottomStats.strongestBucket() {
+            if let topBucket, bottomBucket == topBucket,
+               let secondary = whole.strongestBucket(excluding: topBucket) {
+                bottom = vividThemeColor(from: whole.bucketColor(secondary))
+            } else {
+                bottom = vividThemeColor(from: bottomStats.bucketColor(bottomBucket))
+            }
+        } else if let topBucket,
+                  let secondary = whole.strongestBucket(excluding: topBucket) {
+            bottom = vividThemeColor(from: whole.bucketColor(secondary))
+        } else {
+            bottom = neutralThemeColor(from: bottomStats.neutralColor)
+        }
+        return (top, bottom)
+    }
+
+    // MARK: - 主题色采样
+
+    private struct ThemeStats {
+        var pixelCount = 0
+        var neutralCount = 0
+        var neutralR: CGFloat = 0
+        var neutralG: CGFloat = 0
+        var neutralB: CGFloat = 0
+        /// 12 个 30° 色相桶：饱和度×亮度加权
+        var weights = [CGFloat](repeating: 0, count: 12)
+        var sumR = [CGFloat](repeating: 0, count: 12)
+        var sumG = [CGFloat](repeating: 0, count: 12)
+        var sumB = [CGFloat](repeating: 0, count: 12)
+
+        var neutralShare: CGFloat {
+            pixelCount > 0 ? CGFloat(neutralCount) / CGFloat(pixelCount) : 1
+        }
+
+        var neutralColor: (r: CGFloat, g: CGFloat, b: CGFloat) {
+            guard neutralCount > 0 else { return (0.5, 0.5, 0.5) }
+            let count = CGFloat(neutralCount)
+            return (neutralR / count, neutralG / count, neutralB / count)
+        }
+
+        func strongestBucket(excluding: Int? = nil) -> Int? {
+            var best: Int?
+            var bestWeight: CGFloat = 0
+            for index in weights.indices where index != excluding {
+                if weights[index] > bestWeight {
+                    bestWeight = weights[index]
+                    best = index
+                }
+            }
+            // 至少占采样总权重的一小部分，避免把零星高饱和像素（小字、logo）
+            // 当主题色。
+            guard let best, bestWeight >= CGFloat(pixelCount) * 0.04 else { return nil }
+            return best
+        }
+
+        func bucketColor(_ index: Int) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+            let weight = max(weights[index], 0.0001)
+            return (sumR[index] / weight, sumG[index] / weight, sumB[index] / weight)
+        }
+    }
+
+    private nonisolated static func sampledPixels(from image: CGImage, side: Int) -> [UInt8]? {
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                  data: &pixels,
+                  width: side,
+                  height: side,
+                  bitsPerComponent: 8,
+                  bytesPerRow: side * 4,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        return pixels
+    }
+
+    private nonisolated static func themeStats(pixels: [UInt8], side: Int) -> ThemeStats {
+        var stats = ThemeStats()
+        let pixelCount = side * side
+        for index in 0..<pixelCount {
+            let offset = index * 4
+            let r = CGFloat(pixels[offset]) / 255
+            let g = CGFloat(pixels[offset + 1]) / 255
+            let b = CGFloat(pixels[offset + 2]) / 255
+            let maxC = max(r, max(g, b))
+            let minC = min(r, min(g, b))
+            let delta = maxC - minC
+            let saturation = maxC > 0 ? delta / maxC : 0
+            let brightness = maxC
+            stats.pixelCount += 1
+            if saturation < 0.22 || brightness < 0.18 {
+                stats.neutralCount += 1
+                stats.neutralR += r
+                stats.neutralG += g
+                stats.neutralB += b
+                continue
+            }
+            var hue: CGFloat = 0
+            if delta > 0 {
+                if maxC == r {
+                    hue = ((g - b) / delta).truncatingRemainder(dividingBy: 6)
+                } else if maxC == g {
+                    hue = (b - r) / delta + 2
+                } else {
+                    hue = (r - g) / delta + 4
+                }
+                hue *= 60
+                if hue < 0 { hue += 360 }
+            }
+            let bucket = min(11, max(0, Int(hue / 30)))
+            let weight = saturation * brightness + 0.05
+            stats.weights[bucket] += weight
+            stats.sumR[bucket] += r * weight
+            stats.sumG[bucket] += g * weight
+            stats.sumB[bucket] += b * weight
+        }
+        return stats
+    }
+
+    private nonisolated static func vividThemeColor(
+        from rgb: (r: CGFloat, g: CGFloat, b: CGFloat)
+    ) -> UIColor {
+        let base = UIColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1)
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        var brightness: CGFloat = 0
+        guard base.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil) else {
+            return base
+        }
+        return UIColor(
+            hue: hue,
+            saturation: min(0.95, max(0.32, saturation * 1.08)),
+            brightness: min(0.90, max(0.52, brightness)),
+            alpha: 1
+        )
+    }
+
+    private nonisolated static func neutralThemeColor(
+        from rgb: (r: CGFloat, g: CGFloat, b: CGFloat)
+    ) -> UIColor {
+        let base = UIColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1)
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        var brightness: CGFloat = 0
+        guard base.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil) else {
+            return base
+        }
+        if saturation < 0.14 {
+            // 白边/浅灰保留本来亮度（白就是白），只把过暗的中性色抬起来，
+            // 避免又变成一层黑罩。
+            return UIColor(white: min(0.96, max(0.58, brightness)), alpha: 1)
+        }
+        return UIColor(
+            hue: hue,
+            saturation: min(0.8, saturation),
+            brightness: min(0.94, max(0.58, brightness)),
+            alpha: 1
         )
     }
 
@@ -418,86 +624,6 @@ actor AnimatedArtworkService {
             background?.draw(in: CGRect(origin: .zero, size: size))
             coverLayer?.draw(in: CGRect(origin: .zero, size: size))
         }.cgImage
-    }
-
-    private nonisolated static func edgeColor(
-        from image: CGImage,
-        topPortion: Bool
-    ) -> UIColor {
-        let input = CIImage(cgImage: image)
-        let extent = input.extent
-        let sampleHeight = max(1, extent.height * 0.16)
-        let sampleY = topPortion
-            ? extent.maxY - sampleHeight
-            : extent.minY
-        let sampleRect = CGRect(
-            x: extent.minX,
-            y: sampleY,
-            width: extent.width,
-            height: sampleHeight
-        )
-        guard let filter = CIFilter(
-            name: "CIAreaAverage",
-            parameters: [
-                kCIInputImageKey: input,
-                kCIInputExtentKey: CIVector(cgRect: sampleRect)
-            ]
-        ),
-        let output = filter.outputImage else {
-            return .black
-        }
-
-        var bitmap = [UInt8](repeating: 0, count: 4)
-        bitmap.withUnsafeMutableBytes { bytes in
-            guard let baseAddress = bytes.baseAddress else { return }
-            CIContext(options: nil).render(
-                output,
-                toBitmap: baseAddress,
-                rowBytes: 4,
-                bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                format: .RGBA8,
-                colorSpace: CGColorSpaceCreateDeviceRGB()
-            )
-        }
-        return UIColor(
-            red: CGFloat(bitmap[0]) / 255,
-            green: CGFloat(bitmap[1]) / 255,
-            blue: CGFloat(bitmap[2]) / 255,
-            alpha: 1
-        )
-    }
-
-    /// 把封面边缘色转成上下留白用的主题色。
-    ///
-    /// 保留封面色相并略微加强饱和度，只把亮度收敛到有主题感、又不影响锁屏
-    /// 白色文字可读性的区间：顶部偏深（托住状态栏/时钟），底部保持明显的
-    /// 暖色主题感（强色），再由渐变向模糊封面底（弱色）过渡。
-    private nonisolated static func themedColor(
-        from color: UIColor,
-        top: Bool
-    ) -> UIColor {
-        var hue: CGFloat = 0
-        var saturation: CGFloat = 0
-        var brightness: CGFloat = 0
-        var alpha: CGFloat = 0
-        guard color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else {
-            return top
-                ? UIColor(red: 0.16, green: 0.11, blue: 0.10, alpha: 1)
-                : UIColor(red: 0.36, green: 0.22, blue: 0.17, alpha: 1)
-        }
-        let strong = min(1, saturation * 1.10)
-        let target: CGFloat
-        if top {
-            target = min(0.26, max(0.11, brightness * 0.46))
-        } else {
-            target = min(0.44, max(0.22, brightness * 0.82))
-        }
-        return UIColor(
-            hue: hue,
-            saturation: strong,
-            brightness: target,
-            alpha: 1
-        )
     }
 
     private nonisolated static func isUsableVideoFile(_ url: URL) -> Bool {

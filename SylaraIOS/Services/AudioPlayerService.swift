@@ -819,6 +819,7 @@ final class AudioPlayerService {
         if !isPreviewingSeek {
             positionRevision += 1
         }
+        nowPlayingService.invalidateElapsedCache()
         updateNowPlaying()
     }
 
@@ -1166,11 +1167,29 @@ final class AudioPlayerService {
         resetSeekState()
         switch backend {
         case .avPlayer:
-            handleTimeControlStatus(avPlayer?.timeControlStatus ?? .paused, forced: true)
-            // The wall-clock extrapolation below drifts across a suspension, so
-            // the real position is re-read once the app is active again.
-            if let seconds = avPlayer?.currentTime().seconds, seconds.isFinite {
-                currentTime = max(0, seconds)
+            // 不再用 forced 按“某一瞬间”的 timeControlStatus 覆盖状态：从锁屏 /
+            // 控制中心回来时音频会话/播放器可能还没恢复，瞬时读到的 .paused
+            // 会把内部状态与锁屏都写成暂停，而实际播放随后继续。
+            // 这里只按播放器的真实状态校正标志，且只有 rate 真的为 0 才算暂停。
+            if let avPlayer {
+                let status = avPlayer.timeControlStatus
+                if status == .playing || status == .waitingToPlayAtSpecifiedRate {
+                    if !isPlaying {
+                        isPlaying = true
+                    }
+                    isBuffering = status == .waitingToPlayAtSpecifiedRate
+                } else if avPlayer.rate == 0, isPlaying {
+                    isPlaying = false
+                    isBuffering = false
+                    playbackAnchorDate = nil
+                }
+                // The wall-clock extrapolation below drifts across a suspension, so
+                // the real position is re-read once the app is active again.
+                if let seconds = avPlayer.currentTime().seconds, seconds.isFinite {
+                    currentTime = max(0, seconds)
+                }
+            } else {
+                isPlaying = false
             }
         case .systemPlayer:
             isPlaying = systemPlayer.playbackState == .playing
@@ -2028,6 +2047,7 @@ final class AudioPlayerService {
         _ status: AVPlayer.TimeControlStatus,
         forced: Bool = false
     ) {
+        let wasPlaying = isPlaying
         updateWidgetSnapshot()
         switch status {
         case .playing:
@@ -2066,6 +2086,12 @@ final class AudioPlayerService {
             updateNowPlaying()
         @unknown default:
             break
+        }
+        if wasPlaying != isPlaying {
+            AppLog.log(
+                "Playback state → \(isPlaying ? "playing" : "paused") "
+                    + "(status=\(status.rawValue), forced=\(forced))"
+            )
         }
     }
 
@@ -3303,14 +3329,24 @@ final class AudioPlayerService {
             // Remember whether the user was actually listening, so an
             // interruption that ends does not start music they had paused.
             wasPlayingBeforeInterruption = isPlaying
+            // 播放器本身也要停：只改标志会遇到“被通知中断、实际仍出声”的
+            // 情况，内部状态与系统播放状态从此长期相反。
+            avPlayer?.pause()
             isPlaying = false
             playbackAnchorDate = nil
+            AppLog.log(
+                "AVAudioSession interruption began (wasPlaying=\(wasPlayingBeforeInterruption))"
+            )
             updateNowPlaying()
         } else if type == .ended {
             let optionsRaw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
             let shouldResume = wasPlayingBeforeInterruption
             wasPlayingBeforeInterruption = false
+            AppLog.log(
+                "AVAudioSession interruption ended "
+                    + "(shouldResume=\(options.contains(.shouldResume)), wasPlaying=\(shouldResume))"
+            )
             if options.contains(.shouldResume), shouldResume {
                 resume()
             }

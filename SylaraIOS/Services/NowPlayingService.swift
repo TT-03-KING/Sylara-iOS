@@ -30,6 +30,13 @@ final class NowPlayingService {
     /// The static payload currently published, so a time tick can skip the
     /// rebuild instead of decoding the cover again.
     private var lastPayloadSignature: PayloadSignature?
+    /// 静态封面对象按 artworkKey 复用：每句歌词都新建 MPMediaItemArtwork 会让
+    /// 锁屏反复重载封面、并打断动态封面的渲染。
+    private var staticArtworkCache: [String: MPMediaItemArtwork] = [:]
+    /// 上一次真正写进 nowPlayingInfo 的位置/速率/时间，用来避免高频重写。
+    private var lastElapsedPublish: Date?
+    private var lastPublishedElapsed: TimeInterval = 0
+    private var lastPublishedRate: Float = 0
     private lazy var lyricsLanguageOption = MPNowPlayingInfoLanguageOption(
         type: .legible,
         languageTag: Locale.current.language.languageCode?.identifier ?? "und",
@@ -100,11 +107,11 @@ final class NowPlayingService {
         lyrics: String?,
         subtitleLyric: String?
     ) {
-        // The full payload is only assembled when the song or one of its
-        // describing fields changes: it carries a decoded cover, an artwork
-        // provider and — since iOS 26 — an animated artwork object. Rebuilding it
-        // on every time tick is what made the lock screen re-sync five times a
-        // second.
+        // 完整 payload（含解码封面、MPMediaItemArtwork、animated artwork）只在
+        // 歌曲身份/封面/歌词文档/动态封面就绪状态变化时重建。逐句变化的字幕
+        // 改走 applyNowPlayingText，只原地更新标题/歌手两栏——以前 subtitle
+        // 在签名里，每换一句歌词都会重建整个字典并生成新的 MPMediaItemArtwork，
+        // 等于每两三秒就让锁屏重载一次封面、打断动态封面。
         let motionCoverAvailable = MotionCoverStore.cachedFileURL(for: song.id) != nil
         let signature = PayloadSignature(
             songID: song.id,
@@ -113,22 +120,23 @@ final class NowPlayingService {
             album: song.album,
             favorite: song.isFavorite,
             artworkKey: song.artworkCacheKey,
-            subtitle: subtitleLyric ?? "",
             lyricsCount: lyrics?.count ?? 0,
             fullScreenEffect: Self.fullScreenEffectEnabled,
             motionCoverAvailable: motionCoverAvailable
         )
-        if signature == lastPayloadSignature, infoCenter.nowPlayingInfo != nil {
+        let subtitle = subtitleLyric.flatMap { $0.isEmpty ? nil : $0 }
+        if signature == lastPayloadSignature, var info = infoCenter.nowPlayingInfo {
+            if applyNowPlayingText(subtitle: subtitle, song: song, to: &info) {
+                infoCenter.nowPlayingInfo = info
+            }
             updateElapsed(elapsed, rate: rate)
             return
         }
         lastPayloadSignature = signature
 
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: subtitleLyric.flatMap {
-                $0.isEmpty ? nil : $0
-            } ?? song.title,
-            MPMediaItemPropertyArtist: subtitleLyric?.isEmpty == false
+            MPMediaItemPropertyTitle: subtitle ?? song.title,
+            MPMediaItemPropertyArtist: subtitle != nil
                 ? "\(song.title) - \(song.artist)"
                 : song.artist,
             MPMediaItemPropertyAlbumTitle: song.album,
@@ -164,6 +172,28 @@ final class NowPlayingService {
         }
         commandCenter.likeCommand.isActive = song.isFavorite
         infoCenter.nowPlayingInfo = info
+        lastPublishedElapsed = elapsed
+        lastPublishedRate = rate
+        lastElapsedPublish = Date()
+    }
+
+    /// 只更新标题/歌手两栏（歌词行变化时走这里），不碰 artwork。
+    @discardableResult
+    private func applyNowPlayingText(
+        subtitle: String?,
+        song: Song,
+        to info: inout [String: Any]
+    ) -> Bool {
+        let title = subtitle ?? song.title
+        let artist = subtitle != nil
+            ? "\(song.title) - \(song.artist)"
+            : song.artist
+        let titleChanged = (info[MPMediaItemPropertyTitle] as? String) != title
+        let artistChanged = (info[MPMediaItemPropertyArtist] as? String) != artist
+        guard titleChanged || artistChanged else { return false }
+        info[MPMediaItemPropertyTitle] = title
+        info[MPMediaItemPropertyArtist] = artist
+        return true
     }
 
     /// Decodes a cover the synchronous path could not provide, then rebuilds the
@@ -208,10 +238,23 @@ final class NowPlayingService {
         }
     }
 
-    private func applyArtwork(_ image: UIImage, for song: Song, to info: inout [String: Any]) {
-        info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
-            image
+    private func staticArtwork(for image: UIImage, artworkKey: String) -> MPMediaItemArtwork {
+        if let cached = staticArtworkCache[artworkKey] {
+            return cached
         }
+        let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        if staticArtworkCache.count >= Self.animatedArtworkCacheLimit * 2 {
+            staticArtworkCache.removeAll()
+        }
+        staticArtworkCache[artworkKey] = artwork
+        return artwork
+    }
+
+    private func applyArtwork(_ image: UIImage, for song: Song, to info: inout [String: Any]) {
+        info[MPMediaItemPropertyArtwork] = staticArtwork(
+            for: image,
+            artworkKey: song.artworkCacheKey
+        )
         // The lock screen full-screen effect is gated by its own setting.
         guard Self.fullScreenEffectEnabled, #available(iOS 26.0, *) else { return }
         let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
@@ -289,9 +332,10 @@ final class NowPlayingService {
               var info = infoCenter.nowPlayingInfo else {
             return
         }
-        info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
-            image
-        }
+        info[MPMediaItemPropertyArtwork] = staticArtwork(
+            for: image,
+            artworkKey: artworkKey
+        )
         if Self.fullScreenEffectEnabled, #available(iOS 26.0, *) {
             attachAnimatedArtwork(
                 songID: songID,
@@ -305,6 +349,11 @@ final class NowPlayingService {
     }
 
     /// The two fields that actually move during playback.
+    ///
+    /// 不再每个 tick（0.2s）重写整份字典：系统会按 playbackRate 自己外推
+    /// elapsed。只有速率变化（播放/暂停/变速，调用方都会走到这里）、实际
+    /// 位置与外推值偏离超过 1s，或距上次发布超过 10s 才校准一次。高频重写
+    /// nowPlayingInfo 既会打断锁屏动画封面的渲染，也容易和远程控制状态打架。
     func updateElapsed(_ elapsed: TimeInterval, rate: Float) {
         guard var info = infoCenter.nowPlayingInfo else {
             // The system dropped the payload (for example after a long suspension)
@@ -312,9 +361,30 @@ final class NowPlayingService {
             // requested by whoever owns the player.
             return
         }
+        let now = Date()
+        let rateChanged = rate != lastPublishedRate
+        let drifted: Bool
+        let stale: Bool
+        if let last = lastElapsedPublish {
+            let since = now.timeIntervalSince(last)
+            drifted = abs(elapsed - (lastPublishedElapsed + Double(lastPublishedRate) * since)) > 1.0
+            stale = since > 10
+        } else {
+            drifted = true
+            stale = true
+        }
+        guard rateChanged || drifted || stale else { return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, elapsed)
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
         infoCenter.nowPlayingInfo = info
+        lastPublishedElapsed = elapsed
+        lastPublishedRate = rate
+        lastElapsedPublish = now
+    }
+
+    /// 让下一次 `updateElapsed` 无条件写入（seek 等位置跳变小于漂移阈值时）。
+    func invalidateElapsedCache() {
+        lastElapsedPublish = nil
     }
 
     /// 锁屏全屏特效恒开。开关已从设置里去掉，没有"关闭"这个状态；保留这个
@@ -331,7 +401,6 @@ final class NowPlayingService {
         var album: String
         var favorite: Bool
         var artworkKey: String
-        var subtitle: String
         var lyricsCount: Int
         var fullScreenEffect: Bool
         /// 本地动态封面文件是否已经就绪。就绪状态翻转时要重建 payload：
@@ -353,7 +422,11 @@ final class NowPlayingService {
         artworkFallback = nil
         currentAnimatedArtworkSongID = nil
         animatedArtworkCache.removeAll()
+        staticArtworkCache.removeAll()
         lastPayloadSignature = nil
+        lastElapsedPublish = nil
+        lastPublishedElapsed = 0
+        lastPublishedRate = 0
         commandCenter.likeCommand.isActive = false
         infoCenter.nowPlayingInfo = nil
     }
@@ -376,14 +449,26 @@ final class NowPlayingService {
         guard let cgImage = image.cgImage else {
             return nil
         }
-        let previewImage = AnimatedArtworkService.previewImage(
+        let fallbackPreview = AnimatedArtworkService.previewImage(
             from: cgImage,
             aspect: aspect
         ) ?? image
+        // 第三方兜底封面（网易云）：系统先显示 preview 再切到动画视频，
+        // preview 必须等于真实视频的第一帧，否则每次下拉/上拉锁屏都会看到
+        // 一次“静态海报 → 视频首帧”的跳变。这里用按同一路径生成的首帧图。
+        if MotionCoverStore.isNormalizedRemoteCover(songID: songID) {
+            Task.detached(priority: .utility) {
+                await MotionCoverStore.ensurePreviews(for: songID, cover: cgImage)
+            }
+        }
         let artwork = MPMediaItemAnimatedArtwork(
             artworkID: cacheKey,
             previewImageRequestHandler: { _, completion in
-                completion(previewImage)
+                if let matched = MotionCoverStore.cachedPreviewImage(for: songID, aspect: aspect) {
+                    completion(matched)
+                } else {
+                    completion(fallbackPreview)
+                }
             },
             videoAssetFileURLRequestHandler: { [weak self] _, completion in
                 // 1x1 key 的视频要求 1:1 宽高比：本地缓存命中即可同步返回

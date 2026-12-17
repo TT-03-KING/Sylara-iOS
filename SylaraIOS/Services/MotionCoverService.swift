@@ -40,9 +40,49 @@ actor MotionCoverStore {
             "Accept-Language": "zh-CN,zh;q=0.9"
         ]
         session = URLSession(configuration: configuration)
+        directory = Self.storageDirectory()
+    }
+
+    /// 动态封面缓存目录。v2 起对第三方兜底封面做“全关键帧”转码，旧目录里
+    /// 的原始长 GOP 文件直接作废，避免继续命中导致闪烁。
+    private nonisolated static func storageDirectory() -> URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        directory = support.appendingPathComponent("MotionCovers", isDirectory: true)
+        return support
+            .appendingPathComponent("MotionCovers", isDirectory: true)
+            .appendingPathComponent("v2", isDirectory: true)
+    }
+
+    /// 该歌的动态封面是否是已经转码过的第三方（网易云）兜底视频。
+    nonisolated static func isNormalizedRemoteCover(songID: UUID?) -> Bool {
+        guard let songID else { return false }
+        let marker = storageDirectory().appendingPathComponent("\(songID.uuidString).intra")
+        return FileManager.default.fileExists(atPath: marker.path)
+    }
+
+    /// 第三方兜底动态封面的“首帧预览图”（1:1 / 3:4）。
+    ///
+    /// 系统会先显示 `MPMediaItemAnimatedArtwork` 的 preview image，再切到
+    /// 视频；preview 必须和视频第一帧一致，否则每次切锁屏/解锁都会看到一次
+    /// “静态海报 → 动态首帧”的跳变。Apple Music 路径仍用静态封面生成预览，
+    /// 这里只服务网易云兜底。
+    nonisolated static func previewFileURL(
+        for songID: UUID,
+        aspect: AnimatedArtworkAspect
+    ) -> URL {
+        storageDirectory().appendingPathComponent(
+            "\(songID.uuidString)-\(aspect.rawValue)-\(AnimatedArtworkAspect.rendererVersion).png"
+        )
+    }
+
+    nonisolated static func cachedPreviewImage(
+        for songID: UUID?,
+        aspect: AnimatedArtworkAspect
+    ) -> UIImage? {
+        guard let songID else { return nil }
+        let url = previewFileURL(for: songID, aspect: aspect)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data)
     }
 
     /// 只查本地已缓存的动态封面；锁屏动画封面用它，不发网络请求。
@@ -112,8 +152,23 @@ actor MotionCoverStore {
                     return nil
                 }
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                try data.write(to: destination, options: .atomic)
-                AppLog.log("Motion cover remote cached: \(destination.lastPathComponent) bytes=\(data.count)")
+                let raw = directory.appendingPathComponent("\(songID.uuidString).download.mp4")
+                try data.write(to: raw, options: .atomic)
+                let normalized = await MotionCoverStore.transcodeForPresentation(
+                    source: raw,
+                    destination: destination,
+                    songID: songID
+                )
+                if normalized {
+                    let marker = directory.appendingPathComponent("\(songID.uuidString).intra")
+                    try? Data().write(to: marker, options: .atomic)
+                    AppLog.log("Motion cover remote normalized: \(destination.lastPathComponent) bytes=\(data.count)")
+                } else {
+                    // 转码失败也保留原始文件，只是没有 all-intra 优化。
+                    try? data.write(to: destination, options: .atomic)
+                    AppLog.log("Motion cover remote cached raw: \(destination.lastPathComponent) bytes=\(data.count)")
+                }
+                try? FileManager.default.removeItem(at: raw)
                 return destination
             } catch {
                 AppLog.log("Motion cover remote download failed: \(error.localizedDescription)")
@@ -130,12 +185,284 @@ actor MotionCoverStore {
     /// 同步查本地动态封面缓存。播放页切歌/切回封面时先用它，避免先显示静态帧。
     nonisolated static func cachedFileURL(for songID: UUID?) -> URL? {
         guard let songID else { return nil }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let url = support
-            .appendingPathComponent("MotionCovers", isDirectory: true)
-            .appendingPathComponent("\(songID.uuidString).mp4")
+        let url = storageDirectory().appendingPathComponent("\(songID.uuidString).mp4")
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 生成与第三方动态视频首帧一致的预览图（1:1 方形和 3:4 锁屏图）。
+    ///
+    /// 3:4 预览按照与 `renderTallMotion` 完全相同的几何/主题色/羽化曲线渲染
+    /// 首帧，这样系统锁屏拿到的 preview 和 `tallmotion-*.mp4` 第一帧一致。
+    nonisolated static func ensurePreviews(for songID: UUID, cover: CGImage) async {
+        guard isNormalizedRemoteCover(songID: songID) else { return }
+        let directory = storageDirectory()
+        let source = directory.appendingPathComponent("\(songID.uuidString).mp4")
+        let squarePreview = previewFileURL(for: songID, aspect: .square)
+        let tallPreview = previewFileURL(for: songID, aspect: .tall)
+        let needsSquare = !FileManager.default.fileExists(atPath: squarePreview.path)
+        let needsTall = !FileManager.default.fileExists(atPath: tallPreview.path)
+        guard (needsSquare || needsTall),
+              let frame = await firstFrame(of: source) else { return }
+        let context = CIContext(options: [.useSoftwareRenderer: false])
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        if needsSquare {
+            let size = AnimatedArtworkAspect.square.videoSize
+            if let image = squarePreviewImage(from: frame, size: size),
+               let data = image.pngData() {
+                try? data.write(to: squarePreview, options: .atomic)
+            }
+        }
+        if needsTall {
+            if let image = tallPreviewImage(from: frame, cover: cover, context: context, colorSpace: colorSpace),
+               let data = image.pngData() {
+                try? data.write(to: tallPreview, options: .atomic)
+            }
+        }
+        AppLog.log("Motion cover previews generated: \(songID.uuidString.prefix(8))")
+    }
+
+    private nonisolated static func firstFrame(of url: URL) async -> CGImage? {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        do {
+            let result = try await generator.image(at: .zero)
+            return result.image
+        } catch {
+            return nil
+        }
+    }
+
+    private nonisolated static func squarePreviewImage(from frame: CGImage, size: CGSize) -> UIImage? {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            UIImage(cgImage: frame).draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    /// 与 `renderTallMotion` 的首帧合成路径保持一致：同样的主题色画布、
+    /// 同样的 3.5%/3.5% 羽化蒙版（`tallTopMaskFraction` / `tallBottomMaskFraction`）、同样的居中几何。
+    private nonisolated static func tallPreviewImage(
+        from frame: CGImage,
+        cover: CGImage,
+        context: CIContext,
+        colorSpace: CGColorSpace
+    ) -> UIImage? {
+        let renderSize = tallRenderSize
+        let imageSize = CGSize(width: frame.width, height: frame.height)
+        guard imageSize.width > 0, imageSize.height > 0 else { return nil }
+        let fit = min(renderSize.width / imageSize.width, renderSize.height / imageSize.height)
+        let fgSize = CGSize(
+            width: max(2, (imageSize.width * fit).rounded(.down)),
+            height: max(2, (imageSize.height * fit).rounded(.down))
+        )
+        let fgRect = CGRect(
+            x: ((renderSize.width - fgSize.width) / 2).rounded(.down),
+            y: ((renderSize.height - fgSize.height) / 2).rounded(.down),
+            width: fgSize.width,
+            height: fgSize.height
+        )
+        let theme = AnimatedArtworkService.lockScreenTheme(from: cover)
+        guard let themeImage = AnimatedArtworkService.themeCanvas(
+            size: renderSize,
+            coverRect: fgRect,
+            topMaskHeight: fgRect.height * AnimatedArtworkAspect.tallTopMaskFraction,
+            bottomMaskHeight: fgRect.height * AnimatedArtworkAspect.tallBottomMaskFraction,
+            topColor: theme.top,
+            bottomColor: theme.bottom
+        ), let themeCG = themeImage.cgImage,
+           let maskImage = tallFeatherMask(renderSize: renderSize, coverRect: fgRect) else {
+            return nil
+        }
+        let canvas = CGRect(origin: .zero, size: renderSize)
+        let translation = CGAffineTransform(
+            translationX: fgRect.minX,
+            y: renderSize.height - fgRect.minY - fgRect.height
+        )
+        let composed = CIImage(cgImage: frame)
+            .transformed(by: translation)
+            .applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputBackgroundImageKey: CIImage(cgImage: themeCG).cropped(to: canvas),
+                kCIInputMaskImageKey: maskImage
+            ])
+            .cropped(to: canvas)
+        guard let cg = context.createCGImage(
+            composed,
+            from: canvas,
+            format: .RGBA8,
+            colorSpace: colorSpace
+        ) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    // MARK: - 第三方封面：全关键帧转码
+
+    /// 第三方（网易云）动态封面统一的编码设置：**每帧都是关键帧**。
+    ///
+    /// 实测网易云原始 mp4 是 720×720 / 24fps / 96 帧只有一个关键帧的长 GOP，
+    /// 还带 edit list。任何循环回到起点、解码器被 flush（切前后台、锁屏上拉
+    /// 下拉）之后，播放器都要回到第 0 个关键帧重新解码，中间会出现没有画面
+    /// 的一瞬 —— App 内 `AVPlayerLayer` 和系统锁屏渲染端都会表现为“闪一下”。
+    /// 把兜底视频重编码为 all-intra 后，任意时间点都能立即出帧，从根上消除
+    /// 恢复时的空白帧。
+    private nonisolated static func presentationWriterSettings(for size: CGSize) -> [String: Any] {
+        [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: Int(size.width),
+            AVVideoHeightKey: Int(size.height),
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ],
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: 3_200_000,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoMaxKeyFrameIntervalKey: 1
+            ]
+        ]
+    }
+
+    /// 把下载到的第三方动态封面转成 720×720、all-intra、时间戳从 0 开始的 mp4。
+    private nonisolated static func transcodeForPresentation(
+        source: URL,
+        destination: URL,
+        songID: UUID
+    ) async -> Bool {
+        let renderSize = CGSize(width: 720, height: 720)
+        do {
+            let asset = AVURLAsset(url: source)
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                return false
+            }
+            let natural = try await track.load(.naturalSize)
+            let preferred = try await track.load(.preferredTransform)
+            let duration = try await asset.load(.duration)
+            guard duration.seconds.isFinite, duration.seconds > 0 else { return false }
+
+            let composition = readerComposition(
+                track: track,
+                natural: natural,
+                preferred: preferred,
+                duration: duration,
+                renderSize: renderSize,
+                frameDuration: await readerFrameDuration(for: track)
+            )
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderVideoCompositionOutput(
+                videoTracks: [track],
+                videoSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ]
+            )
+            output.videoComposition = composition
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else { return false }
+            reader.add(output)
+            guard reader.startReading() else { return false }
+
+            let temporary = destination.appendingPathExtension("tmp.mp4")
+            try? FileManager.default.removeItem(at: temporary)
+            let writer = try AVAssetWriter(outputURL: temporary, fileType: .mp4)
+            let input = AVAssetWriterInput(
+                mediaType: .video,
+                outputSettings: presentationWriterSettings(for: renderSize)
+            )
+            input.expectsMediaDataInRealTime = false
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+                assetWriterInput: input,
+                sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: Int(renderSize.width),
+                    kCVPixelBufferHeightKey as String: Int(renderSize.height)
+                ]
+            )
+            guard writer.canAdd(input) else {
+                reader.cancelReading()
+                return false
+            }
+            writer.add(input)
+            guard writer.startWriting() else {
+                reader.cancelReading()
+                return false
+            }
+            writer.startSession(atSourceTime: .zero)
+
+            var firstPTS: CMTime?
+            var lastPTS: CMTime?
+            var wrote = false
+            var failed = false
+            while !failed, reader.status == .reading {
+                guard let sample = output.copyNextSampleBuffer() else { break }
+                guard let frame = CMSampleBufferGetImageBuffer(sample) else { continue }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                let base = firstPTS ?? pts
+                if firstPTS == nil { firstPTS = base }
+                let outputPTS = CMTimeSubtract(pts, base)
+                if let lastPTS, CMTimeCompare(outputPTS, lastPTS) <= 0 { continue }
+
+                var spins = 0
+                while !input.isReadyForMoreMediaData {
+                    if writer.status != .writing || Task.isCancelled {
+                        failed = true
+                        break
+                    }
+                    spins += 1
+                    guard spins < 2_000 else {
+                        failed = true
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 2_000_000)
+                }
+                if failed { break }
+                guard adaptor.append(frame, withPresentationTime: outputPTS) else {
+                    failed = true
+                    break
+                }
+                lastPTS = outputPTS
+                wrote = true
+            }
+
+            if failed || reader.status == .failed {
+                reader.cancelReading()
+                writer.cancelWriting()
+                try? FileManager.default.removeItem(at: temporary)
+                AppLog.log(
+                    "Motion cover transcode read failed: "
+                        + (reader.error?.localizedDescription ?? "status=\(reader.status.rawValue)")
+                )
+                return false
+            }
+            reader.cancelReading()
+            guard wrote else {
+                writer.cancelWriting()
+                try? FileManager.default.removeItem(at: temporary)
+                return false
+            }
+            input.markAsFinished()
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                writer.finishWriting { continuation.resume() }
+            }
+            guard writer.status == .completed else {
+                AppLog.log(
+                    "Motion cover transcode write failed: "
+                        + (writer.error?.localizedDescription ?? "status=\(writer.status.rawValue)")
+                )
+                try? FileManager.default.removeItem(at: temporary)
+                return false
+            }
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.moveItem(at: temporary, to: destination)
+            AppLog.log("Motion cover transcode completed: \(songID.uuidString.prefix(8))")
+            return true
+        } catch {
+            AppLog.log("Motion cover transcode failed: \(error.localizedDescription)")
+            return false
+        }
     }
 
     // MARK: - 3:4 动态封面合成
@@ -147,8 +474,8 @@ actor MotionCoverStore {
     /// 上下边缘是一条笔直横线，和网易云锁屏那种柔和渐隐差别很大。
     ///
     /// 现在改为逐帧合成：上下留白铺从静态封面提炼的主题色纯色带，前景动态
-    /// 视频按静态海报 `makeCoverLayer` 的同一组渐隐曲线（顶部 15%、底部 17%
-    /// 的 cover 高度）羽化进主题色里，边缘不会硬截断，也不会压成黑色。
+    /// 视频按静态海报 `makeCoverLayer` 的同一组渐隐曲线（顶部/底部各 3.5% 的
+    /// cover 高度）羽化进主题色里，边缘不会硬截断，也不会压成黑色。
     nonisolated func composeTallMotion(
         foreground: URL,
         cover: CGImage,
@@ -161,7 +488,7 @@ actor MotionCoverStore {
         )
     }
 
-    private static let tallRenderSize = CGSize(width: 720, height: 960)
+    private nonisolated static let tallRenderSize = CGSize(width: 720, height: 960)
 
     private static func renderTallMotion(
         foreground: URL,
@@ -201,7 +528,8 @@ actor MotionCoverStore {
                 natural: fgNatural,
                 preferred: fgPreferred,
                 duration: fgDuration,
-                renderSize: fgSize
+                renderSize: fgSize,
+                frameDuration: await Self.readerFrameDuration(for: fgTrack)
             )
 
             // 上下留白用静态封面提炼的主题色画布（与静态海报同一套配色与曲线）。
@@ -210,8 +538,8 @@ actor MotionCoverStore {
             guard let themeImage = AnimatedArtworkService.themeCanvas(
                 size: renderSize,
                 coverRect: fgRect,
-                topMaskHeight: fgRect.height * 0.15,
-                bottomMaskHeight: fgRect.height * 0.17,
+                topMaskHeight: fgRect.height * AnimatedArtworkAspect.tallTopMaskFraction,
+                bottomMaskHeight: fgRect.height * AnimatedArtworkAspect.tallBottomMaskFraction,
                 topColor: theme.top,
                 bottomColor: theme.bottom
             ), let themeCGImage = themeImage.cgImage else {
@@ -243,21 +571,10 @@ actor MotionCoverStore {
                 withIntermediateDirectories: true
             )
             let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
-            let settings: [String: Any] = [
-                AVVideoCodecKey: AVVideoCodecType.h264,
-                AVVideoWidthKey: Int(renderSize.width),
-                AVVideoHeightKey: Int(renderSize.height),
-                AVVideoColorPropertiesKey: [
-                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                    AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
-                ],
-                AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: 2_600_000,
-                    AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
-                ]
-            ]
-            let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+            let input = AVAssetWriterInput(
+                mediaType: .video,
+                outputSettings: Self.presentationWriterSettings(for: renderSize)
+            )
             input.expectsMediaDataInRealTime = false
             let adaptor = AVAssetWriterInputPixelBufferAdaptor(
                 assetWriterInput: input,
@@ -373,18 +690,27 @@ actor MotionCoverStore {
         }
     }
 
+    /// 按轨道实际帧率设置合成帧间隔：否则 24fps 的第三方素材会被按 30fps
+    /// 重采样，平白多出重复帧、拉长转码时间。
+    private nonisolated static func readerFrameDuration(for track: AVAssetTrack) async -> CMTime {
+        let fps = (try? await track.load(.nominalFrameRate)) ?? 0
+        guard fps > 1 else { return CMTime(value: 1, timescale: 30) }
+        return CMTime(value: 1, timescale: Int32(fps.rounded()))
+    }
+
     /// 给 `AVAssetReader` 用的一层直通 video composition：把轨道按
     /// preferredTransform 摆正并等比缩放到指定画布大小。
-    private static func readerComposition(
+    private nonisolated static func readerComposition(
         track: AVAssetTrack,
         natural: CGSize,
         preferred: CGAffineTransform,
         duration: CMTime,
-        renderSize: CGSize
+        renderSize: CGSize,
+        frameDuration: CMTime
     ) -> AVMutableVideoComposition {
         let composition = AVMutableVideoComposition()
         composition.renderSize = renderSize
-        composition.frameDuration = CMTime(value: 1, timescale: 30)
+        composition.frameDuration = frameDuration
         let instruction = AVMutableVideoCompositionInstruction()
         instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
         let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
@@ -410,9 +736,9 @@ actor MotionCoverStore {
     /// 生成 3:4 画布的羽化蒙版：白色 = 前景视频，黑色 = 背景。
     ///
     /// 渐隐区间与静态海报 `AnimatedArtworkService.makeStaticFrame` 里的
-    /// `makeCoverLayer` 完全一致（顶部 15%、底部 17% 的 cover 高度，同一组
+    /// `makeCoverLayer` 完全一致（顶部/底部各 3.5% 的 cover 高度，同一组
     /// 曲线停靠点），保证静态 preview 和动态视频的边缘画面一致。
-    private static func tallFeatherMask(renderSize: CGSize, coverRect: CGRect) -> CIImage? {
+    private nonisolated static func tallFeatherMask(renderSize: CGSize, coverRect: CGRect) -> CIImage? {
         let width = Int(renderSize.width)
         let height = Int(renderSize.height)
         guard width > 0, height > 0,
@@ -433,8 +759,8 @@ actor MotionCoverStore {
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: 1, y: -1)
 
-        let topMask = coverRect.height * 0.15
-        let bottomMask = coverRect.height * 0.17
+        let topMask = coverRect.height * AnimatedArtworkAspect.tallTopMaskFraction
+        let bottomMask = coverRect.height * AnimatedArtworkAspect.tallBottomMaskFraction
         let top = coverRect.minY
         let bottom = coverRect.maxY
         let bottomStart = max(top + topMask, bottom - bottomMask)
