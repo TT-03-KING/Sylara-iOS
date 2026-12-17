@@ -10,6 +10,8 @@ struct PlaylistsView: View {
 
     @State private var showsCreatePlaylist = false
     @State private var showsCreateOnlinePlaylist = false
+    @State private var onlinePlaylistToDelete: NeteasePlaylist?
+    @State private var isUpdatingOnlinePlaylists = false
     @State private var newPlaylistName = ""
     @State private var newOnlinePlaylistName = ""
     @State private var playlistToRename: Playlist?
@@ -20,7 +22,6 @@ struct PlaylistsView: View {
     @State private var showsExporter = false
     @State private var showsImporter = false
     @State private var transferError: String?
-    @AppStorage("sylara.ios.playlistsViewStyle") private var viewStyle: PlaylistViewStyle = .list
 
     var body: some View {
         Group {
@@ -43,15 +44,6 @@ struct PlaylistsView: View {
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    viewStyle = viewStyle == .grid ? .list : .grid
-                } label: {
-                    Image(systemName: viewStyle == .grid ? "list.bullet" : "square.grid.2x2")
-                        .foregroundStyle(.primary)
-                }
-                .tint(.primary)
-                .accessibilityLabel("切换歌单显示方式")
-
                 Menu {
                     Button {
                         showsCreateOnlinePlaylist = true
@@ -153,6 +145,19 @@ struct PlaylistsView: View {
         } message: {
             Text("歌单会建在你的网易云账号里。")
         }
+        .alert(
+            "删除在线歌单“\(onlinePlaylistToDelete?.displayName ?? "")”？",
+            isPresented: onlineDeleteBinding
+        ) {
+            Button("删除", role: .destructive) {
+                if let playlist = onlinePlaylistToDelete {
+                    deleteOnlinePlaylist(playlist)
+                }
+            }
+            Button("取消", role: .cancel) { onlinePlaylistToDelete = nil }
+        } message: {
+            Text("会从网易云账号中删除这个歌单。")
+        }
         .sheet(isPresented: coverPickerBinding) {
             if let playlist = coverPickerPlaylist {
                 PlaylistCoverPickerSheet(playlist: playlist)
@@ -179,6 +184,21 @@ struct PlaylistsView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    if playlist.isOwned, !playlist.isLikedSongs {
+                        Button(role: .destructive) {
+                            onlinePlaylistToDelete = playlist
+                        } label: {
+                            Label("删除在线歌单", systemImage: "trash")
+                        }
+                    } else if !playlist.isOwned, !playlist.isLikedSongs {
+                        Button(role: .destructive) {
+                            unsubscribeOnlinePlaylist(playlist)
+                        } label: {
+                            Label("取消收藏", systemImage: "bookmark.slash")
+                        }
+                    }
+                }
             }
             if !online.recentTracks.isEmpty {
                 NavigationLink {
@@ -204,94 +224,46 @@ struct PlaylistsView: View {
 
     @ViewBuilder
     private var playlistContent: some View {
-        switch viewStyle {
-        case .list:
-            List {
-                if online.isEnabled {
-                    Section("在线歌单") {
-                        onlinePlaylistCards
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets())
-                    }
+        ScrollView {
+            if online.isEnabled {
+                VStack(alignment: .leading, spacing: Sp.m) {
+                    Text("在线歌单")
+                        .font(Ty.sectionTitle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Sp.gutter)
+                    onlinePlaylistCards
                 }
+            }
 
-                Section("本地歌单") {
-                    ForEach(playlists) { playlist in
-                        NavigationLink {
-                            PlaylistDetailView(playlist: playlist)
-                        } label: {
-                            PlaylistRow(playlist: playlist)
-                        }
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                        .contextMenu {
-                            playlistMenu(playlist)
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                playlistToDelete = playlist
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                            Button {
-                                playlistToRename = playlist
-                                renameText = playlist.name
-                            } label: {
-                                Label("重命名", systemImage: "pencil")
-                            }
-                            .tint(.blue)
-                        }
+            Text("本地歌单")
+                .font(Ty.sectionTitle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Sp.gutter)
+                .padding(.top, Sp.l)
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: Sp.m),
+                    GridItem(.flexible(), spacing: Sp.m),
+                    GridItem(.flexible(), spacing: Sp.m)
+                ],
+                spacing: 16
+            ) {
+                ForEach(playlists) { playlist in
+                    NavigationLink {
+                        PlaylistDetailView(playlist: playlist)
+                    } label: {
+                        PlaylistGridCell(playlist: playlist)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        playlistMenu(playlist)
                     }
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .animation(Motion.cell, value: playlists.map(\.id))
-
-        case .grid:
-            ScrollView {
-                if online.isEnabled {
-                    VStack(alignment: .leading, spacing: Sp.m) {
-                        Text("在线歌单")
-                            .font(Ty.sectionTitle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, Sp.gutter)
-                        onlinePlaylistCards
-                    }
-                }
-
-                Text("本地歌单")
-                    .font(Ty.sectionTitle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Sp.gutter)
-                    .padding(.top, Sp.l)
-                LazyVGrid(
-                    // 固定三列（adaptive(150) 在手机上只会排两列）。
-                    columns: [
-                        GridItem(.flexible(), spacing: Sp.m),
-                        GridItem(.flexible(), spacing: Sp.m),
-                        GridItem(.flexible(), spacing: Sp.m)
-                    ],
-                    spacing: 16
-                ) {
-                    ForEach(playlists) { playlist in
-                        NavigationLink {
-                            PlaylistDetailView(playlist: playlist)
-                        } label: {
-                            PlaylistGridCell(playlist: playlist)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            playlistMenu(playlist)
-                        }
-                    }
-                }
-                .padding(Sp.gutter)
-            }
-            .pageBackdrop()
-            .animation(Motion.cell, value: playlists.map(\.id))
+            .padding(Sp.gutter)
         }
+        .pageBackdrop()
+        .animation(Motion.cell, value: playlists.map(\.id))
     }
 
     @ViewBuilder
@@ -334,6 +306,13 @@ struct PlaylistsView: View {
         )
     }
 
+    private var onlineDeleteBinding: Binding<Bool> {
+        Binding(
+            get: { onlinePlaylistToDelete != nil },
+            set: { if !$0 { onlinePlaylistToDelete = nil } }
+        )
+    }
+
     private var errorBinding: Binding<Bool> {
         Binding(
             get: { transferError != nil },
@@ -352,6 +331,40 @@ struct PlaylistsView: View {
             } catch {
                 library.errorPresentation = AppErrorPresentation(
                     title: "新建在线歌单失败",
+                    message: error.localizedDescription
+                )
+            }
+        }
+    }
+
+    private func unsubscribeOnlinePlaylist(_ playlist: NeteasePlaylist) {
+        guard !isUpdatingOnlinePlaylists else { return }
+        isUpdatingOnlinePlaylists = true
+        Task { @MainActor in
+            defer { isUpdatingOnlinePlaylists = false }
+            do {
+                try await online.unsubscribePlaylist(playlist)
+                library.notify("已取消收藏《\(playlist.displayName)》")
+            } catch {
+                library.errorPresentation = AppErrorPresentation(
+                    title: "取消收藏失败",
+                    message: error.localizedDescription
+                )
+            }
+        }
+    }
+
+    private func deleteOnlinePlaylist(_ playlist: NeteasePlaylist) {
+        guard !isUpdatingOnlinePlaylists else { return }
+        isUpdatingOnlinePlaylists = true
+        Task { @MainActor in
+            defer { isUpdatingOnlinePlaylists = false }
+            do {
+                try await online.deletePlaylist(playlist)
+                library.notify("已删除在线歌单《\(playlist.displayName)》")
+            } catch {
+                library.errorPresentation = AppErrorPresentation(
+                    title: "删除在线歌单失败",
                     message: error.localizedDescription
                 )
             }
@@ -393,45 +406,6 @@ struct PlaylistsView: View {
     }
 }
 
-private struct PlaylistRow: View {
-    let playlist: Playlist
-
-    var body: some View {
-        HStack(spacing: 14) {
-            PlaylistCoverView(playlist: playlist, cornerRadius: 11)
-                .frame(width: 60, height: 60)
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text(playlist.name)
-                    .font(.system(size: 17, weight: .semibold))
-                    .lineLimit(1)
-                // Resolved count, matching the detail header: an item whose song
-                // was deleted would otherwise be counted here but not shown there.
-                Text("\(playlist.orderedSongs.count) 首歌曲")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                if let cover = playlist.coverSong {
-                    Text("\(cover.displayArtist) · \(cover.displayAlbum)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.tertiary)
-        }
-        // Tight row padding. With the separators gone and the cover reduced, this
-        // is what sets the rhythm between rows; the previous value left each
-        // playlist floating with a wide band above and below it.
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-    }
-}
-
 private struct PlaylistGridCell: View {
     let playlist: Playlist
 
@@ -454,61 +428,3 @@ private struct PlaylistGridCell: View {
     }
 }
 
-private struct OnlinePlaylistRow: View {
-    let playlist: NeteasePlaylist
-
-    var body: some View {
-        HStack(spacing: 14) {
-            RemoteArtwork(url: playlist.coverURL, side: 60)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(playlist.displayName)
-                    .font(.system(size: 17, weight: .semibold))
-                    .lineLimit(1)
-                Text(playlist.isLikedSongs ? "网易云 · 我喜欢的音乐" : "网易云 · \(playlist.trackCount) 首")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-    }
-}
-
-private struct OnlineRecentRow: View {
-    var body: some View {
-        HStack(spacing: 14) {
-            RoundedRectangle(cornerRadius: 11)
-                .fill(Color(uiColor: .secondarySystemFill))
-                .frame(width: 60, height: 60)
-                .overlay {
-                    Image(systemName: "clock")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-            VStack(alignment: .leading, spacing: 5) {
-                Text("在线最近播放")
-                    .font(.system(size: 17, weight: .semibold))
-                    .lineLimit(1)
-                Text("网易云")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 4)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-    }
-}
-
-private enum PlaylistViewStyle: String {
-    case list
-    case grid
-}

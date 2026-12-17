@@ -876,6 +876,11 @@ extension NeteaseMusicProvider {
         }
     }
 
+    /// 删除账号自己的歌单。`我的喜欢` 不允许删除，调用方要自行守卫。
+    func deletePlaylist(id: String) async throws {
+        _ = try await weapiData("playlist/delete", body: ["id": id])
+    }
+
     /// Adds tracks to one of the account's own playlists.
     func addTracks(_ externalIDs: [String], to playlistID: String) async throws {
         try await manipulateTracks(externalIDs, playlistID: playlistID, op: "add")

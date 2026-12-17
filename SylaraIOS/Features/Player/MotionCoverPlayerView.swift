@@ -44,7 +44,7 @@ final class Coordinator {
 
     /// 视频帧真正可显示前先把 AVPlayerLayer 压到透明，避免切回封面时
     /// 静态封面残留一帧；可显示后短过渡淡入。
-    func observeReady(for view: PlayerView) {
+    func observeReady(for view: MotionCoverPlayerView.PlayerView) {
         readinessObservation?.invalidate()
         let layer = view.playerLayer
         layer.opacity = layer.isReadyForDisplay ? 1 : 0

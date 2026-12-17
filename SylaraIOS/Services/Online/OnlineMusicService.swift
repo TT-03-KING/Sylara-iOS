@@ -1548,6 +1548,18 @@ final class OnlineMusicService {
         }
     }
 
+    /// 删除账号自己的在线歌单。只有自己的非“我喜欢的”歌单可以删。
+    func deletePlaylist(_ playlist: NeteasePlaylist) async throws {
+        guard playlist.isOwned, !playlist.isLikedSongs else {
+            throw OnlineMusicError.providerRejected(502)
+        }
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        try await contentAPI.deletePlaylist(id: playlist.id)
+        if let userID = account?.userID {
+            myPlaylists = (try? await contentAPI.userPlaylists(userID: userID)) ?? myPlaylists
+        }
+    }
+
     // MARK: - 账号管理
 
     /// Adds (or re-authenticates) an account from a login cookie.
