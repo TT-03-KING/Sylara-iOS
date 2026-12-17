@@ -145,17 +145,17 @@ actor MotionCoverStore {
     /// 交给系统会被忽略而退回静态预览。原做法是把正方形硬贴在 3:4 模糊底上，
     /// 上下边缘是一条笔直横线，和网易云锁屏那种柔和渐隐差别很大。
     ///
-    /// 现在改为逐帧合成：前景按静态海报 `makeCoverLayer` 的同一组渐隐曲线
-    /// （顶部 15%、底部 17% 的 cover 高度）羽化到模糊底，系统从静态 preview
-    /// 切到动态视频时边缘一致，不会出现硬切或跳变。
+    /// 现在改为逐帧合成：上下留白铺从静态封面提炼的主题色纯色带，前景动态
+    /// 视频按静态海报 `makeCoverLayer` 的同一组渐隐曲线（顶部 15%、底部 17%
+    /// 的 cover 高度）羽化进主题色里，边缘不会硬截断，也不会压成黑色。
     nonisolated func composeTallMotion(
         foreground: URL,
-        background: URL,
+        cover: CGImage,
         destination: URL
     ) async -> Bool {
         await Self.renderTallMotion(
             foreground: foreground,
-            background: background,
+            cover: cover,
             destination: destination
         )
     }
@@ -164,25 +164,21 @@ actor MotionCoverStore {
 
     private static func renderTallMotion(
         foreground: URL,
-        background: URL,
+        cover: CGImage,
         destination: URL
     ) async -> Bool {
         let renderSize = tallRenderSize
         do {
             let fgAsset = AVURLAsset(url: foreground)
-            let bgAsset = AVURLAsset(url: background)
-            guard let fgTrack = try await fgAsset.loadTracks(withMediaType: .video).first,
-                  let bgTrack = try await bgAsset.loadTracks(withMediaType: .video).first else {
+            guard let fgTrack = try await fgAsset.loadTracks(withMediaType: .video).first else {
                 return false
             }
             let fgNatural = try await fgTrack.load(.naturalSize)
             let fgPreferred = try await fgTrack.load(.preferredTransform)
-            let bgNatural = try await bgTrack.load(.naturalSize)
-            let bgPreferred = try await bgTrack.load(.preferredTransform)
             let fgDuration = try await fgAsset.load(.duration)
             guard fgDuration.seconds.isFinite, fgDuration.seconds > 0 else { return false }
 
-            // 前景按比例缩放居中（正方形 → 720×720，上下各留 120pt 模糊底边距）。
+            // 前景按比例缩放居中（正方形 → 720×720，上下各留 120pt 主题色边距）。
             let fgOriented = CGRect(origin: .zero, size: fgNatural).applying(fgPreferred)
             let fgWidth = abs(fgOriented.width)
             let fgHeight = abs(fgOriented.height)
@@ -206,37 +202,21 @@ actor MotionCoverStore {
                 duration: fgDuration,
                 renderSize: fgSize
             )
-            let bgDuration = try await bgAsset.load(.duration)
-            let bgTime = bgDuration.seconds.isFinite && bgDuration.seconds > 0 ? bgDuration : fgDuration
-            let bgComposition = Self.readerComposition(
-                track: bgTrack,
-                natural: bgNatural,
-                preferred: bgPreferred,
-                duration: bgTime,
-                renderSize: renderSize
-            )
 
-            // 背景是静态海报生成的循环视频，每帧画面相同，取第一帧当底图即可。
-            let bgReader = try AVAssetReader(asset: bgAsset)
-            let bgOutput = AVAssetReaderVideoCompositionOutput(
-                videoTracks: [bgTrack],
-                videoSettings: [
-                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-                ]
-            )
-            bgOutput.videoComposition = bgComposition
-            bgOutput.alwaysCopiesSampleData = false
-            guard bgReader.canAdd(bgOutput) else { return false }
-            bgReader.add(bgOutput)
-            guard bgReader.startReading(),
-                  let bgSample = bgOutput.copyNextSampleBuffer(),
-                  let bgBuffer = CMSampleBufferGetImageBuffer(bgSample) else {
-                bgReader.cancelReading()
+            // 上下留白用静态封面提炼的主题色画布（与静态海报同一套配色与曲线）。
+            let canvas = CGRect(origin: .zero, size: renderSize)
+            let theme = AnimatedArtworkService.lockScreenTheme(from: cover)
+            guard let themeImage = AnimatedArtworkService.themeCanvas(
+                size: renderSize,
+                coverRect: fgRect,
+                topMaskHeight: fgRect.height * 0.15,
+                bottomMaskHeight: fgRect.height * 0.17,
+                topColor: theme.top,
+                bottomColor: theme.bottom
+            ), let themeCGImage = themeImage.cgImage else {
                 return false
             }
-            let canvas = CGRect(origin: .zero, size: renderSize)
-            let bgImage = CIImage(cvPixelBuffer: bgBuffer).cropped(to: canvas)
-            bgReader.cancelReading()
+            let bgImage = CIImage(cgImage: themeCGImage).cropped(to: canvas)
 
             guard let maskImage = Self.tallFeatherMask(renderSize: renderSize, coverRect: fgRect) else {
                 return false

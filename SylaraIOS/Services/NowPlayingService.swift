@@ -454,9 +454,9 @@ final class NowPlayingService {
     /// `MPMediaItemAnimatedArtwork` 要求视频宽高比与所挂的 key 一致
     /// （本机只支持 `MPNowPlayingInfoProperty3x4AnimatedArtwork`）。Apple Music
     /// 的 tall 素材本身就是 3:4，直接用；网易云兜底返回的是 1:1 的正方形视频
-    /// （720x720 / 1280x1280），轴比不匹配时系统会忽略动态封面并回退到静态
-    /// 预览图，所以这里把它合成到 720x960 画布：原视频居中、上下用已有的
-    /// 3:4 模糊底静态循环视频垫底。
+    /// （720x720 / 1280x1280），宽高比不匹配会被系统忽略并回退到静态预览，
+    /// 所以这里把它合成到 720x960 画布：原视频居中，上下留白铺从静态封面
+    /// 提炼的主题色，视频上下边缘羽化进主题色，避免硬截断。
     private func tallMotionVideoURL(
         songID: UUID,
         artworkKey: String,
@@ -479,17 +479,9 @@ final class NowPlayingService {
         if FileManager.default.fileExists(atPath: destination.path) {
             return destination
         }
-        guard let background = await AnimatedArtworkService.shared.videoURL(
-            for: songID,
-            artworkKey: artworkKey,
-            image: cgImage,
-            aspect: .tall
-        ) else {
-            return nil
-        }
         let ok = await MotionCoverStore.shared.composeTallMotion(
             foreground: source,
-            background: background,
+            cover: cgImage,
             destination: destination
         )
         return ok ? destination : nil

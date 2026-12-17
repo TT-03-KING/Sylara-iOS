@@ -8,9 +8,9 @@ enum AnimatedArtworkAspect: String {
     case square = "1x1"
     case tall = "3x4"
 
-    // v9: 上下留白改用主题色（强色→弱色过渡，不再压到黑色），并触发旧的
+    // v10: 上下留白改为静态封面提炼的主题色纯色带 + 羽化过渡，并触发旧的
     // 静态海报 / 3:4 合成视频重新生成。
-    static let rendererVersion = "v9"
+    static let rendererVersion = "v10"
 
     var videoSize: CGSize {
         switch self {
@@ -257,34 +257,20 @@ actor AnimatedArtworkService {
         let bottomMaskHeight = bottomHeight > 0
             ? coverRect.height * 0.17
             : 0
-        // 上下留白用封面边缘色提炼出的"主题色"：保留色相/饱和度，只收敛
-        // 亮度。之前用 darkened(factor: 0.34 / 0.26) 直接按比例压暗，底部
-        // 几乎成了黑色，和网易云那种从较浓主题色渐隐到较淡/模糊封面底的
-        // 观感完全不同。
-        let topMaskColor = themedColor(
-            from: edgeColor(from: image, topPortion: true),
-            top: true
-        )
-        let bottomMaskColor = themedColor(
-            from: edgeColor(from: image, topPortion: false),
-            top: false
-        )
-
+        let theme = lockScreenTheme(from: image)
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
         format.opaque = true
-        let background = makeBackgroundLayer(
-            from: image,
-            size: size,
-            coverRect: coverRect,
-            topHeight: topHeight,
-            bottomHeight: bottomHeight,
-            topMaskHeight: topMaskHeight,
-            bottomMaskHeight: bottomMaskHeight,
-            topMaskColor: topMaskColor,
-            bottomMaskColor: bottomMaskColor,
-            format: format
-        )
+        let background: UIImage? = (topHeight > 0 || bottomHeight > 0)
+            ? themeCanvas(
+                size: size,
+                coverRect: coverRect,
+                topMaskHeight: topMaskHeight,
+                bottomMaskHeight: bottomMaskHeight,
+                topColor: theme.top,
+                bottomColor: theme.bottom
+            )
+            : nil
         let coverLayer = makeCoverLayer(
             from: image,
             size: size,
@@ -300,103 +286,61 @@ actor AnimatedArtworkService {
         )
     }
 
-    private nonisolated static func makeBackgroundLayer(
-        from image: CGImage,
+    /// 上下留白用的主题色：从静态封面顶部/底部边缘色提炼（保留色相、略微
+    /// 加强饱和度，只收敛亮度），不再按比例压暗到接近黑色。
+    nonisolated static func lockScreenTheme(from image: CGImage) -> (top: UIColor, bottom: UIColor) {
+        (
+            themedColor(from: edgeColor(from: image, topPortion: true), top: true),
+            themedColor(from: edgeColor(from: image, topPortion: false), top: false)
+        )
+    }
+
+    /// 锁屏封面的主题色画布。
+    ///
+    /// 上下留白直接铺主题色纯色带（顶部较深托住时钟，底部较暖有主题感），
+    /// 中间被封面盖住的区域在两条纯色带之间平滑过渡。封面再按羽化曲线淡入
+    /// 到主题色，于是上下边缘是“封面 → 主题色”的柔和过渡，而不是暗带或硬边。
+    nonisolated static func themeCanvas(
         size: CGSize,
         coverRect: CGRect,
-        topHeight: CGFloat,
-        bottomHeight: CGFloat,
         topMaskHeight: CGFloat,
         bottomMaskHeight: CGFloat,
-        topMaskColor: UIColor,
-        bottomMaskColor: UIColor,
-        format: UIGraphicsImageRendererFormat
+        topColor: UIColor,
+        bottomColor: UIColor
     ) -> UIImage? {
-        guard topHeight > 0 || bottomHeight > 0 else { return nil }
-
-        let stripHeight = max(
-            1,
-            min(image.height / 5, Int(Double(image.height) * 0.12))
-        )
-        let topStrip = image.cropping(
-            to: CGRect(x: 0, y: 0, width: image.width, height: stripHeight)
-        )
-        let bottomStrip = image.cropping(
-            to: CGRect(
-                x: 0,
-                y: max(0, image.height - stripHeight),
-                width: image.width,
-                height: stripHeight
-            )
-        )
-        let splitY = (size.height / 2).rounded(.down)
-        let stripBackground = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            if topHeight > 0, let topStrip {
-                UIImage(cgImage: topStrip).draw(
-                    in: CGRect(x: 0, y: 0, width: size.width, height: splitY)
-                )
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let height = max(size.height, 1)
+        let topEnd = min(size.height, coverRect.minY + topMaskHeight)
+        let bottomStart = max(0, coverRect.maxY - bottomMaskHeight)
+        var stops: [(CGFloat, UIColor)] = []
+        func add(_ location: CGFloat, _ color: UIColor) {
+            let clamped = max(0, min(1, location))
+            if let last = stops.last, clamped <= last.0 + 0.0001 {
+                stops[stops.count - 1] = (last.0, color)
+                return
             }
-            if bottomHeight > 0, let bottomStrip {
-                UIImage(cgImage: bottomStrip).draw(
-                    in: CGRect(
-                        x: 0,
-                        y: splitY,
-                        width: size.width,
-                        height: size.height - splitY
-                    )
-                )
-            }
+            stops.append((clamped, color))
         }
-        guard let stripCGImage = stripBackground.cgImage else { return nil }
-
-        let ciContext = CIContext(options: nil)
-        let input = CIImage(cgImage: stripCGImage)
-        let blurred = input
-            .clampedToExtent()
-            // A deep blur keeps the stretched strips from reading as a picture.
-            .applyingGaussianBlur(sigma: 68)
-            .cropped(to: input.extent)
-        let outputColorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
-        let blurredBackground: UIImage
-        if let blurredCGImage = ciContext.createCGImage(
-            blurred,
-            from: input.extent,
-            format: .RGBA8,
-            colorSpace: outputColorSpace
-        ) {
-            blurredBackground = UIImage(cgImage: blurredCGImage)
-        } else {
-            blurredBackground = stripBackground
-        }
-
+        add(0, topColor)
+        add(topEnd / height, topColor)
+        add(bottomStart / height, bottomColor)
+        add(1, bottomColor)
+        let locations = stops.map { $0.0 }
+        let colors = stops.map { $0.1.cgColor } as CFArray
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            blurredBackground.draw(in: CGRect(origin: .zero, size: size))
-            let topEnd = min(size.height, coverRect.minY + topMaskHeight)
-            let bottomStart = max(0, coverRect.maxY - bottomMaskHeight)
-            let locations = [
-                0,
-                topEnd / size.height,
-                bottomStart / size.height,
-                1
-            ]
-            let colors = [
-                topMaskColor.withAlphaComponent(0.82).cgColor,
-                topMaskColor.withAlphaComponent(0).cgColor,
-                bottomMaskColor.withAlphaComponent(0).cgColor,
-                bottomMaskColor.withAlphaComponent(0.90).cgColor
-            ]
-            if let gradient = CGGradient(
+            guard let gradient = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: colors as CFArray,
+                colors: colors,
                 locations: locations
-            ) {
-                context.cgContext.drawLinearGradient(
-                    gradient,
-                    start: CGPoint(x: 0, y: 0),
-                    end: CGPoint(x: 0, y: size.height),
-                    options: []
-                )
-            }
+            ) else { return }
+            context.cgContext.drawLinearGradient(
+                gradient,
+                start: CGPoint(x: 0, y: 0),
+                end: CGPoint(x: 0, y: size.height),
+                options: []
+            )
         }
     }
 
