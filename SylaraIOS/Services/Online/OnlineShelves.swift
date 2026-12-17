@@ -12,7 +12,7 @@ struct OnlineBanner: Identifiable, Equatable, Sendable {
     var targetType: Int?
 }
 
-struct OnlineAlbumSummary: Identifiable, Equatable, Sendable {
+struct OnlineAlbumSummary: Identifiable, Equatable, Hashable, Sendable {
     let id: String
     var name: String
     var artist: String
@@ -52,7 +52,9 @@ extension NeteaseMusicProvider {
         }
         let payload = object["data"] as? [String: Any]
         let raw = payload?["videoPlayUrl"] as? String
+            ?? payload?["url"] as? String
             ?? object["videoPlayUrl"] as? String
+            ?? object["url"] as? String
         guard let raw, !raw.isEmpty, let url = URL(string: raw), url.scheme == "http" || url.scheme == "https" else {
             return nil
         }

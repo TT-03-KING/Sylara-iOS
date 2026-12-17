@@ -153,36 +153,162 @@ private struct IdentifiableURL: Identifiable {
 }
 
 /// 站内打开 Banner / 活动网页，不再跳出 Safari。
+///
+/// 活动页里“收听专辑/歌单/单曲”通常会跳 `orpheus://...`。这里拦截这些
+/// 跳转，改用 App 内部详情页或直接播放，不让网易云音乐 App 接管。
 struct OnlineWebViewSheet: View {
     let url: URL
     @Environment(\.dismiss) private var dismiss
+    @Environment(OnlineMusicService.self) private var online
+    @Environment(LibraryStore.self) private var library
+    @Environment(AudioPlayerService.self) private var player
+    @Query private var songs: [Song]
+
+    @State private var playlistTarget: NeteasePlaylist?
+    @State private var albumTarget: OnlineAlbumSummary?
+    @State private var songToPlay: OnlineTrack?
 
     var body: some View {
         NavigationStack {
-            OnlineWebView(url: url)
-                .ignoresSafeArea(.container, edges: .bottom)
-                .navigationTitle("活动")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("关闭") { dismiss() }
+            OnlineWebView(
+                url: url,
+                onOpenPlaylist: { id in
+                    playlistTarget = NeteasePlaylist(
+                        id: id,
+                        name: "推荐歌单",
+                        coverURL: nil,
+                        trackCount: 0,
+                        creatorID: 0,
+                        isOwned: false
+                    )
+                },
+                onOpenAlbum: { id in
+                    albumTarget = OnlineAlbumSummary(
+                        id: id,
+                        name: "推荐专辑",
+                        artist: "",
+                        coverURL: nil,
+                        trackCount: 0
+                    )
+                },
+                onOpenSong: { id in
+                    Task { @MainActor in
+                        songToPlay = try? await online.track(externalID: id)
+                        if songToPlay == nil {
+                            AppLog.log("Activity song target not found: \(id)")
+                        }
                     }
                 }
+            )
+            .ignoresSafeArea(.container, edges: .bottom)
+            .navigationTitle("活动")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .navigationDestination(item: $playlistTarget) { playlist in
+                OnlinePlaylistDetailView(playlist: playlist)
+            }
+            .navigationDestination(item: $albumTarget) { album in
+                OnlineAlbumDetailView(album: album)
+            }
+            .task(id: songToPlay?.id) {
+                guard let song = songToPlay else { return }
+                songToPlay = nil
+                await OnlinePlayback.play(
+                    song,
+                    from: [song],
+                    title: song.title,
+                    service: online,
+                    library: library,
+                    player: player,
+                    existing: songs
+                )
+            }
         }
     }
 }
 
 private struct OnlineWebView: UIViewRepresentable {
     let url: URL
+    let onOpenPlaylist: (String) -> Void
+    let onOpenAlbum: (String) -> Void
+    let onOpenSong: (String) -> Void
 
     func makeUIView(context: Context) -> WKWebView {
-        let view = WKWebView()
+        let configuration = WKWebViewConfiguration()
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = context.coordinator
+        context.coordinator.parent = self
         view.load(URLRequest(url: url))
         return view
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var parent: OnlineWebView?
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let url = navigationAction.request.url,
+                  let action = Self.target(for: url) else {
+                decisionHandler(.allow)
+                return
+            }
+            decisionHandler(.cancel)
+            guard let parent else { return }
+            Task { @MainActor in
+                switch action {
+                case .playlist(let id): parent.onOpenPlaylist(id)
+                case .album(let id): parent.onOpenAlbum(id)
+                case .song(let id): parent.onOpenSong(id)
+                }
+            }
+        }
+
+        private enum Target {
+            case playlist(String)
+            case album(String)
+            case song(String)
+        }
+
+        private static func target(for url: URL) -> Target? {
+            // 网易云 App 自己的 deep link。
+            if url.scheme?.lowercased() == "orpheus" {
+                let kind = url.host?.lowercased() ?? ""
+                let id = url.pathComponents.dropFirst().first
+                guard let id else { return nil }
+                switch kind {
+                case "playlist": return .playlist(id)
+                case "album": return .album(id)
+                case "song": return .song(id)
+                default: return nil
+                }
+            }
+
+            // Web 端链接：/song?id=、/album?id=、/playlist?id=。
+            guard let host = url.host?.lowercased(), host.contains("music.163.com"),
+                  let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "id" })?.value else { return nil }
+            let path = url.path.lowercased()
+            if path.contains("/song") { return .song(id) }
+            if path.contains("/album") { return .album(id) }
+            if path.contains("/playlist") { return .playlist(id) }
+            return nil
+        }
+    }
 }
+
 
 // MARK: - 专辑详情
 

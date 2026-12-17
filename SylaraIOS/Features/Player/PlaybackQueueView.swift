@@ -127,7 +127,11 @@ struct PlaybackQueueContent: View {
                         rowHeight: Self.rowHeight,
                         onBegin: { beginDrag(at: $0, entries: entries) },
                         onMove: { moveDrag(translation: $0) },
-                        onEnd: { endDrag() }
+                        onEnd: { endDrag() },
+                        onTap: { index in
+                            guard entries.indices.contains(index), draggingID == nil else { return }
+                            player.playQueueIndex(entries[index].index)
+                        }
                     )
                 }
             }
@@ -178,11 +182,6 @@ struct PlaybackQueueContent: View {
         )
         .offset(y: verticalOffset(index: index, id: entry.id))
         .zIndex(isDragging ? 1 : 0)
-        // 队列行可以直接点播；长按/拖动排序仍由上面的 UIKit 手势负责。
-        .onTapGesture {
-            guard !isDragging else { return }
-            player.playQueueIndex(entry.index)
-        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(entry.song.title)，\(entry.song.displayArtist)")
         .accessibilityHint("轻点播放这首歌")
@@ -362,6 +361,7 @@ private struct QueueReorderGesture: UIViewRepresentable {
     let onBegin: (Int) -> Void
     let onMove: (CGFloat) -> Void
     let onEnd: () -> Void
+    let onTap: (Int) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -384,6 +384,17 @@ private struct QueueReorderGesture: UIViewRepresentable {
         press.delegate = context.coordinator
         view.addGestureRecognizer(press)
         context.coordinator.press = press
+
+        // 轻点也要放在同一层覆盖视图上：SwiftUI 的 onTapGesture 位于这层
+        // 透明视图下面，会被它吃掉。tap 在 long-press 生效前结束，互不冲突。
+        let tap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.tapped(_:))
+        )
+        tap.numberOfTapsRequired = 1
+        tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
+        view.addGestureRecognizer(tap)
         return view
     }
 
@@ -399,6 +410,14 @@ private struct QueueReorderGesture: UIViewRepresentable {
 
         init(_ parent: QueueReorderGesture) {
             self.parent = parent
+        }
+
+        @objc func tapped(_ gesture: UITapGestureRecognizer) {
+            guard isActive == false,
+                  parent.rowCount > 0,
+                  gesture.state == .ended else { return }
+            let index = min(max(Int(gesture.location(in: gesture.view).y / parent.rowHeight), 0), parent.rowCount - 1)
+            parent.onTap(index)
         }
 
         @objc func pressed(_ gesture: UILongPressGestureRecognizer) {
