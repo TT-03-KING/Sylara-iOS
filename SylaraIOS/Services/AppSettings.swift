@@ -256,14 +256,15 @@ final class AppSettings {
         miniPlayerMaterial = PlayerPanelMaterial(
             rawValue: defaults.string(forKey: SettingKey.miniPlayerMaterial.rawValue) ?? ""
         ) ?? .frosted
-        playerCrossfadeSeconds = defaults.object(forKey: SettingKey.playerCrossfadeSeconds.rawValue)
+        let storedCrossfadeSeconds = defaults.object(forKey: SettingKey.playerCrossfadeSeconds.rawValue)
             as? Double ?? 0
+        playerCrossfadeSeconds = storedCrossfadeSeconds
         if let raw = defaults.string(forKey: SettingKey.autoMixMode.rawValue),
            let stored = AutoMixMode(rawValue: raw) {
             autoMixMode = stored
         } else {
             // 旧版本只有时长开关：开着就迁移为固定交叉淡化。
-            autoMixMode = playerCrossfadeSeconds > 0 ? .fixed : .off
+            autoMixMode = storedCrossfadeSeconds > 0 ? .fixed : .off
         }
         autoMixFadeCurve = AutoMixFadeCurve(
             rawValue: defaults.string(forKey: SettingKey.autoMixFadeCurve.rawValue) ?? ""
