@@ -41,6 +41,9 @@ struct NowPlayingView: View {
     @State private var backgroundTint: UIColor?
     /// 当前歌曲匹配到的本地动态封面文件（nil = 用静态封面）。
     @State private var motionCoverURL: URL?
+    /// 动态封面视频当前是否可显示。未就绪时由静态封面垫底，避免回前台
+    /// 解码器重新出帧前露出页面背景闪一下。
+    @State private var motionCoverReady = false
     /// The song-action menu's picker sheets. One item-driven sheet, the same
     /// pattern as everywhere else — stacked `.sheet` modifiers on one view are
     /// the trap that makes buttons look dead.
@@ -613,15 +616,18 @@ struct NowPlayingView: View {
                 symbolScale: 0.20,
                 maxSide: 900
             )
-            // 动态封面路径一旦确定，就不再让静态封面垫底；否则 AVPlayerLayer
-            // 尚未出帧时会露出静态封面一帧。
-            .opacity(motionCoverURL == nil ? 1 : 0)
+            // 动态封面视频就绪前由静态封面垫底；就绪后隐藏静态封面让视频
+            // 直接盖上来。回前台时 AVPlayerLayer 重新出帧期间（网易云兜底的
+            // 单关键帧 MP4 尤其需要重新解码）也不会露出页面背景。
+            .opacity(motionCoverURL == nil || !motionCoverReady ? 1 : 0)
 
             if let motionCoverURL {
-                MotionCoverPlayerView(url: motionCoverURL)
-                    .id(motionCoverURL)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
+                MotionCoverPlayerView(url: motionCoverURL) { ready in
+                    motionCoverReady = ready
+                }
+                .id(motionCoverURL)
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
         }
         // An explicit square: the artwork already keeps its own 1:1 ratio, and a
@@ -631,6 +637,18 @@ struct NowPlayingView: View {
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: Rd.artworkLarge, style: .continuous))
         .shadow(color: .black.opacity(0.42), radius: 32, y: 16)
+        // 动态封面是 UIViewRepresentable，底层 UIView 会在 UIKit 命中测试里
+        // 截住点击；而它出现时静态封面是 opacity 0。挂在 ZStack 上的
+        // onTapGesture 因此拿不到触摸，表现就是"动态封面出来后点封面没反应"。
+        // 显式给封面命中形状，并盖一层置顶的纯 SwiftUI 透明点击层兜底。
+        .contentShape(Rectangle())
+        .overlay {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    togglePanel(.lyrics)
+                }
+        }
         // 打开播放页时封面从上方落下、关闭时向上收回：纯竖直方向，不再沿
         // "迷你条(左下) → 大封面(中上)"的对角线飞行。与页面本体从底部升起
         // 形成对向运动，进场更有"合拢"的感觉。
@@ -641,9 +659,6 @@ struct NowPlayingView: View {
         .task(id: motionCoverTaskID) {
             await loadMotionCover()
         }
-        .onTapGesture {
-            togglePanel(.lyrics)
-        }
     }
 
     private var motionCoverTaskID: String {
@@ -653,7 +668,11 @@ struct NowPlayingView: View {
 
     private func loadMotionCover() async {
         // 命中本地缓存的封面立即展示；不要先退回静态封面再异步取一次。
-        motionCoverURL = MotionCoverStore.cachedFileURL(for: player.currentSong?.id)
+        let cachedCover = MotionCoverStore.cachedFileURL(for: player.currentSong?.id)
+        if cachedCover != motionCoverURL {
+            motionCoverReady = false
+        }
+        motionCoverURL = cachedCover
         guard settings.motionArtworkEnabled,
               UIDevice.current.userInterfaceIdiom == .phone,
               let song = player.currentSong,
@@ -690,6 +709,12 @@ struct NowPlayingView: View {
         }
         guard !Task.isCancelled, player.currentSong?.id == song.id else { return }
         motionCoverURL = url
+        // 播放页先拿到动态封面文件时，让锁屏 payload 重建一次：签名里带上了
+        // "动态封面是否可用"，NowPlayingService 会生成新的 animated artwork，
+        // 锁屏才能共享这个文件（否则会一直沿用之前生成的静态循环视频）。
+        if url != nil {
+            player.refreshNowPlayingMotionCover()
+        }
     }
 
     private var compactArtwork: some View {

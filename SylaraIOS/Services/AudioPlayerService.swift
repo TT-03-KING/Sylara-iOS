@@ -3088,6 +3088,12 @@ final class AudioPlayerService {
         )
     }
 
+    /// 动态封面缓存就绪后刷新锁屏 payload。
+    /// 签名里包含动态封面可用状态，未变化时空转，不会额外重建。
+    func refreshNowPlayingMotionCover() {
+        updateNowPlaying()
+    }
+
     private var currentLyricText: String? {
         guard let index = currentLyricIndex,
               lyricsDocument.lines.indices.contains(index) else {

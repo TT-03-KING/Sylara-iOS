@@ -104,6 +104,7 @@ final class NowPlayingService {
         // provider and — since iOS 26 — an animated artwork object. Rebuilding it
         // on every time tick is what made the lock screen re-sync five times a
         // second.
+        let motionCoverAvailable = MotionCoverStore.cachedFileURL(for: song.id) != nil
         let signature = PayloadSignature(
             songID: song.id,
             title: song.title,
@@ -113,7 +114,8 @@ final class NowPlayingService {
             artworkKey: song.artworkCacheKey,
             subtitle: subtitleLyric ?? "",
             lyricsCount: lyrics?.count ?? 0,
-            fullScreenEffect: Self.fullScreenEffectEnabled
+            fullScreenEffect: Self.fullScreenEffectEnabled,
+            motionCoverAvailable: motionCoverAvailable
         )
         if signature == lastPayloadSignature, infoCenter.nowPlayingInfo != nil {
             updateElapsed(elapsed, rate: rate)
@@ -331,6 +333,10 @@ final class NowPlayingService {
         var subtitle: String
         var lyricsCount: Int
         var fullScreenEffect: Bool
+        /// 本地动态封面文件是否已经就绪。就绪状态翻转时要重建 payload：
+        /// 首次组装时封面可能还在下载（网易云兜底路径常见），旧的 animated
+        /// artwork 会让系统沿用生成的静态循环视频，锁屏就不会变成动态封面。
+        var motionCoverAvailable: Bool
     }
 
     /// True when the system dropped the now playing payload, for example after
@@ -358,7 +364,11 @@ final class NowPlayingService {
         image: UIImage,
         aspect: AnimatedArtworkAspect
     ) -> Any? {
-        let cacheKey = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion)"
+        // artworkID 带动态封面是否就绪：系统按 artworkID 缓存请求过的视频；
+        // 封面从"未就绪"变成"已就绪"时必须换新 ID，系统才会重新调用视频
+        // handler 拿到真正的动态 mp4，而不是沿用旧的静态循环视频。
+        let motionSuffix = MotionCoverStore.cachedFileURL(for: songID) != nil ? "-motion" : ""
+        let cacheKey = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion)\(motionSuffix)"
         if let cached = animatedArtworkCache[cacheKey] {
             return cached
         }
