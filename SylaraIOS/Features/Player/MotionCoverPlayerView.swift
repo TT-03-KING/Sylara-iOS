@@ -153,12 +153,12 @@ final class MotionCoverPlayerCache {
     func resumeForAppBecameActive() {
         for player in players.values {
             if let item = player.currentItem {
-                let duration = item.duration
+                let durationSeconds = item.duration.seconds
                 // 后台播到末尾时 AVPlayerItemDidPlayToEndTime 可能没有送到，
                 // item 就停在最后一帧；此时 actionAtItemEnd = .none 让 play()
                 // 无法自行从头开始，动态封面看起来"卡住"。先回到开头再播。
-                if duration.isFinite && duration.seconds > 0,
-                   player.currentTime().seconds >= duration.seconds - 0.05 {
+                if durationSeconds.isFinite && durationSeconds > 0,
+                   player.currentTime().seconds >= durationSeconds - 0.05 {
                     player.seek(to: .zero)
                 }
             }
