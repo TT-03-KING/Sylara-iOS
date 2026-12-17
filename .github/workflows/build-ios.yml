@@ -111,10 +111,20 @@ jobs:
           # gets zero groups -> containerURL returns nil -> widgets show no artwork
           # or song info. This is the exact parity step Codemagic has had since
           # e361f3e; the GitHub Actions lane was missing it.
-          brew list ldid >/dev/null 2>&1 || brew install ldid
-          ldid -S"$PWD/SylaraIOS/Support/SylaraIOS.entitlements" "$APP_PATH/Sylara"
+          #
+          # ldid is downloaded directly rather than through Homebrew: `brew
+          # install ldid` first runs a full `brew update` and hung for the whole
+          # 10-minute step timeout on a fresh Intel runner. The Procursus build
+          # is a single static binary; the sha256 pins it like the XcodeGen zip.
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 120 \
+            -o ldid \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          echo "d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid" | shasum -a 256 -c -
+          chmod +x ldid
+          ./ldid -S"$PWD/SylaraIOS/Support/SylaraIOS.entitlements" "$APP_PATH/Sylara"
           if [ -d "$APP_PATH/PlugIns/SylaraWidgets.appex" ]; then
-            ldid -S"$PWD/SylaraWidgets/SylaraWidgets.entitlements" \
+            ./ldid -S"$PWD/SylaraWidgets/SylaraWidgets.entitlements" \
               "$APP_PATH/PlugIns/SylaraWidgets.appex/SylaraWidgets"
           fi
 
