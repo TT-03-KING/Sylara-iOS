@@ -39,6 +39,12 @@ enum SettingKey: String {
     case playbackRate = "sylara.ios.playbackRate"
     /// 歌曲间的交叉淡入淡出时长（秒，0 = 关闭）。
     case playerCrossfadeSeconds = "sylara.ios.playerCrossfadeSeconds"
+    case autoMixMode = "sylara.ios.autoMixMode"
+    case autoMixFadeCurve = "sylara.ios.autoMixFadeCurve"
+    case autoMixTailCutSeconds = "sylara.ios.autoMixTailCutSeconds"
+    case autoMixSkipQuietOpening = "sylara.ios.autoMixSkipQuietOpening"
+    case autoMixTempoMatching = "sylara.ios.autoMixTempoMatching"
+    case autoMixMaxTempoAdjustPercent = "sylara.ios.autoMixMaxTempoAdjustPercent"
     /// Finish of the floating mini player: frosted material or Liquid Glass.
     case miniPlayerMaterial = "sylara.ios.miniPlayerMaterial"
     case lastSongID = "sylara.ios.lastSongID"
@@ -48,11 +54,14 @@ enum SettingKey: String {
 
     // Lock screen
     case animatedArtworkEnabled = "sylara.ios.animatedArtworkEnabled"
+    case motionArtworkEnabled = "sylara.ios.motionArtworkEnabled"
     case lockScreenFullScreenEffect = "sylara.ios.lockScreenFullScreenEffect"
 
     // Online source
     case onlineSearchEnabled = "sylara.ios.onlineSearchEnabled"
     case onlineAPIBaseURL = "sylara.ios.onlineAPIBaseURL"
+    case wifiStreamQuality = "sylara.ios.wifiStreamQuality"
+    case cellularStreamQuality = "sylara.ios.cellularStreamQuality"
     case syncFavoritesToOnlineLiked = "sylara.ios.syncFavoritesToOnlineLiked"
     /// Account metadata and the two role pointers. Non-secret by design: the
     /// cookies live in the keychain, keyed by the slot ids stored here.

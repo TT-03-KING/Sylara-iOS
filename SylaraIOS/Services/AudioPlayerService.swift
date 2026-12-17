@@ -115,6 +115,15 @@ final class AudioPlayerService {
     /// 本首歌已经提前交叉切换过一次。防止淡出窗口内的多个 tick 重复触发切歌，
     /// 也防止往回 seek 后又重复触发——重新进入窗口前它会被复位。
     @ObservationIgnored private var crossfadeTriggered = false
+    /// 当前歌曲与下一首算好的 AutoMix 计划（nil = 无可用计划/关闭）。
+    @ObservationIgnored private var autoMixPlan: AutoMixPlan?
+    /// 正在播放切歌那一次过渡使用的计划；旧曲淡出与新曲淡入共用。
+    @ObservationIgnored private var transitionPlan: AutoMixPlan?
+    @ObservationIgnored private var autoMixTask: Task<Void, Never>?
+    /// 自动切歌时新曲要跳过的开头时长；手动切歌保持 nil。
+    @ObservationIgnored private var pendingAutoMixStartOffset: TimeInterval?
+    /// 本次 playCurrent 是否由 AutoMix 自动切歌触发（决定是否沿用 transitionPlan）。
+    @ObservationIgnored private var pendingAutoMixTransition = false
     /// 心动模式的在途补队列任务与"这首歌已经补过"的标记。
     @ObservationIgnored private var heartFeelTask: Task<Void, Never>?
     @ObservationIgnored private var heartFeelSeededFor: UUID?
@@ -150,6 +159,12 @@ final class AudioPlayerService {
     @ObservationIgnored private var pendingPrevious: (index: Int, songID: UUID?, revision: Int)?
     @ObservationIgnored private var queueRevision = 0
     @ObservationIgnored private var backend: PlaybackBackend = .none
+    /// 当前在线流的地址与 asset 是否开了精确 timing。起播用普通 asset 保证速度，
+    /// 第一次拖动时再用精确 asset 重建，代价只落在 seek 那一刻。
+    @ObservationIgnored private var currentStreamURL: URL?
+    @ObservationIgnored private var currentAssetUsesPreciseTiming = false
+    /// 缓冲超时降档只重试一次，避免慢网下无限换 URL。
+    @ObservationIgnored private var onlineQualityRetryCount = 0
     @ObservationIgnored private var playbackAnchorTime: TimeInterval = 0
     @ObservationIgnored private var playbackAnchorDate: Date?
 
@@ -719,6 +734,9 @@ final class AudioPlayerService {
 
     func seek(to time: TimeInterval) {
         let target = min(max(0, time), max(duration, 0))
+        // Capture before clearing: the coalescing gate below is only for a
+        // finger-driven seek, so it has to know whether this drop ended one.
+        let wasScrubbing = isScrubGestureActive
         // The drop ends the gesture even when the request below is coalesced or
         // deferred; the position is settled by the seek or its watchdog.
         isScrubGestureActive = false
@@ -742,7 +760,7 @@ final class AudioPlayerService {
         // Only a finger needs coalescing. Programmatic seeks — restarting the
         // current song, resetting to the end of the queue — are single events and
         // were being swallowed when they landed within the window.
-        if isScrubGestureActive, now - lastSeekRequestTime < Self.seekCoalesceWindow {
+        if wasScrubbing, now - lastSeekRequestTime < Self.seekCoalesceWindow {
             AppLog.log(
                 "Seek ignored (coalesced, \(String(format: "%.3f", now - lastSeekRequestTime))s since last): "
                     + "\(String(format: "%.2f", target))s"
@@ -771,7 +789,13 @@ final class AudioPlayerService {
                 isPreviewingSeek = true
                 return
             }
-            seekInPlace(to: target)
+            if currentSong?.source == .online,
+               !currentAssetUsesPreciseTiming,
+               let url = currentStreamURL {
+                rebuildForPreciseSeek(url: url, target: target)
+            } else {
+                seekInPlace(to: target)
+            }
         case .systemPlayer:
             // The system player starts its own transition to the new position
             // asynchronously and the timer keeps reporting the old one for up to
@@ -794,6 +818,39 @@ final class AudioPlayerService {
             positionRevision += 1
         }
         updateNowPlaying()
+    }
+
+    /// 在线流第一次拖动时，用精确 timing 的 asset 重建播放器。
+    ///
+    /// 起播用普通 asset 保证速度；这里只在 seek 时付一次精确解析的代价。
+    /// 重建后沿用 ready-gating：新 item 就绪后由 `applyPendingStartPosition`
+    /// 应用目标位置并恢复播放。
+    private func rebuildForPreciseSeek(url: URL, target: TimeInterval) {
+        guard let song = currentSong else { return }
+        let wasPlaying = isPlaying || (avPlayer?.rate ?? 0) > 0
+        seekToken += 1
+        isSeekInFlight = true
+        isRebuildingForSeek = true
+        isPreviewingSeek = true
+        pendingSeekWasPlaying = wasPlaying
+        currentTime = target
+        syncPlaybackAnchor()
+        AppLog.log(
+            "Seek rebuild with precise asset at \(String(format: "%.2f", target))s "
+                + "(wasPlaying=\(wasPlaying))"
+        )
+        prepareAVPlayer(
+            url: url,
+            song: song,
+            startAt: target,
+            autoplay: wasPlaying,
+            preciseTiming: true,
+            forSeek: true
+        )
+        // 重建后的 item 若一直不就绪，看门狗要能把预览/重建标记收回来。
+        armSeekWatchdog(token: seekToken)
+        positionRevision += 1
+        updateLyricIndex()
     }
 
     /// In-place seek.
@@ -901,6 +958,7 @@ final class AudioPlayerService {
         // `isPreviewingSeek` stuck and freeze the lyric list on the drop point.
         isPreviewingSeek = false
         isSeekInFlight = false
+        isRebuildingForSeek = false
         // Bumped unconditionally so the list re-centres even when the seek lands
         // inside the line that is already highlighted (and therefore does not
         // change `currentLyricIndex`), which is the common case.
@@ -1261,6 +1319,15 @@ final class AudioPlayerService {
             "Play request: \(song.title), source=\(song.source.rawValue), local=\(song.localPath ?? "nil"), mediaID=\(song.mediaLibraryID ?? "nil"), autoplay=\(autoplay)"
         )
         currentSong = song
+        onlineQualityRetryCount = 0
+        autoMixTask?.cancel()
+        autoMixTask = nil
+        autoMixPlan = nil
+        let incomingFromAutoMix = pendingAutoMixTransition
+        pendingAutoMixTransition = false
+        if !incomingFromAutoMix { transitionPlan = nil }
+        let autoMixStart = pendingAutoMixStartOffset
+        pendingAutoMixStartOffset = nil
         // 音质徽标随歌曲重置：只有在线取流成功后才重新赋值
         currentStreamQuality = nil
         // A fresh start of the same song (repeat-one, or the user replaying it)
@@ -1282,7 +1349,7 @@ final class AudioPlayerService {
         // the player's own clock could disagree with it — the lyrics then followed
         // the stored number and the audio played somewhere else entirely. Starting
         // where the caller says is the only predictable behaviour.
-        currentTime = min(max(0, startAt), max(duration - 0.1, 0))
+        currentTime = min(max(0, autoMixStart ?? startAt), max(duration - 0.1, 0))
         AppLog.log(
             "Playback starts at \(String(format: "%.2f", currentTime))s of \(String(format: "%.2f", duration))s"
         )
@@ -1352,6 +1419,53 @@ final class AudioPlayerService {
         updateNowPlaying()
 
         ensureLyricsLoaded(for: song)
+        prepareAutoMixPlan(for: song)
+    }
+
+    /// 预分析当前曲目与下一首（仅本地文件），生成这次切歌的衔接计划。
+    /// 在线曲目不做下载分析，规划器自动退回固定淡化/不跳开头。
+    private func prepareAutoMixPlan(for song: Song) {
+        let configuration = settings.autoMixConfiguration
+        guard configuration.mode != .off else {
+            autoMixPlan = nil
+            return
+        }
+        guard let nextIndex = resolvedNextIndex(),
+              queue.indices.contains(nextIndex) else {
+            autoMixPlan = nil
+            return
+        }
+        let nextSong = queue[nextIndex]
+        let outgoingID = song.id
+        let incomingID = nextSong.id
+        let outgoingDuration = max(song.duration, duration)
+        let outgoingURL = song.localURL
+        let incomingURL = nextSong.localURL
+        autoMixTask?.cancel()
+        autoMixTask = Task { [weak self] in
+            var outgoingAnalysis: AutoMixAnalysis?
+            var incomingAnalysis: AutoMixAnalysis?
+            if let outgoingURL {
+                outgoingAnalysis = await AutoMixAnalyzer.shared.analysis(for: outgoingID, url: outgoingURL)
+            }
+            if let incomingURL {
+                incomingAnalysis = await AutoMixAnalyzer.shared.analysis(for: incomingID, url: incomingURL)
+            }
+            guard !Task.isCancelled, let self else { return }
+            guard self.currentSong?.id == outgoingID else { return }
+            let plan = AutoMixPlanner.plan(
+                configuration: configuration,
+                outgoingDuration: outgoingDuration,
+                incomingAnalysis: incomingAnalysis,
+                outgoingAnalysis: outgoingAnalysis
+            )
+            self.autoMixPlan = plan
+            AppLog.log(
+                "AutoMix plan: mode=\(configuration.mode.rawValue) "
+                    + "lead=\(String(format: "%.2f", plan?.outgoingLeadTime ?? 0))s "
+                    + "incomingOffset=\(String(format: "%.2f", plan?.incomingStartOffset ?? 0))s"
+            )
+        }
     }
 
     private func prepareAVPlayer(
@@ -1359,12 +1473,19 @@ final class AudioPlayerService {
         song: Song,
         startAt: TimeInterval,
         autoplay: Bool,
-        preciseTiming: Bool = true
+        preciseTiming: Bool = true,
+        forSeek: Bool = false
     ) {
-        AppLog.log("Preparing AVPlayer: \(url.absoluteString)")
-        carryOverPlayerForCrossfade()
+        AppLog.log(
+            "Preparing AVPlayer: \(url.absoluteString) precise=\(preciseTiming) forSeek=\(forSeek)"
+        )
+        if !forSeek {
+            carryOverPlayerForCrossfade()
+        }
         teardownCurrentBackend()
         crossfadeTriggered = false
+        currentStreamURL = url
+        currentAssetUsesPreciseTiming = preciseTiming
         // Precise timing, not approximate.
         //
         // `AVURLAssetPreferPreciseDurationAndTimingKey` is what makes random access
@@ -1379,15 +1500,11 @@ final class AudioPlayerService {
         // reports. The flag makes AVFoundation parse enough of the stream to seek
         // precisely.
         //
-        // Online streams now use this too. The earlier exception assumed the
-        // provider served MP3, where HTTP byte-range seeking is accurate enough.
-        // The entitled provider requests `encodeType: flac` and members receive
-        // hires/lossless FLAC: without precise timing AVPlayer only performs
-        // approximate random access, so the clock (and the highlighted lyric)
-        // lands on the drop point while the decoder stays somewhere else. That
-        // is the same "lyrics ahead of the sound" bug the flag fixed for local
-        // FLAC files. Watch first-play latency on a real device: a remote FLAC
-        // asset may need more data before it reports `.readyToPlay`.
+        // Online streams start with `preciseTiming: false`: a remote FLAC asset
+        // with the precise flag can stay `.unknown` until a large part of the
+        // file has downloaded, which made Wi-Fi playback wait far too long.
+        // The first drag instead rebuilds the item with the precise asset
+        // (`rebuildForPreciseSeek`), so accuracy is paid for only when seeking.
         let asset = preciseTiming
             ? AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             : AVURLAsset(url: url)
@@ -1501,7 +1618,7 @@ final class AudioPlayerService {
                     song: song,
                     startAt: self.currentTime,
                     autoplay: autoplay,
-                    preciseTiming: true
+                    preciseTiming: false
                 )
                 // Said once per song start, not as a dialog: the song is
                 // playing, the user just needs to know it will stop early and
@@ -1569,6 +1686,7 @@ final class AudioPlayerService {
         let startAt = pendingStartAt
         let shouldPlay = autoplay || pendingAutoplay
         guard startAt > 0.25 else {
+            finishPreciseSeekIfNeeded()
             if shouldPlay {
                 beginPlaybackAfterPrepare()
             } else {
@@ -1597,6 +1715,7 @@ final class AudioPlayerService {
                 guard let self, item === self.avPlayer?.currentItem else { return }
                 self.currentTime = landed.isFinite ? max(0, landed) : startAt
                 self.syncPlaybackAnchor()
+                self.finishPreciseSeekIfNeeded()
                 self.updateLyricIndex()
                 guard shouldPlay else {
                     self.isPlaying = false
@@ -1606,6 +1725,14 @@ final class AudioPlayerService {
                 self.beginPlaybackAfterPrepare()
             }
         }
+    }
+
+    /// 清掉“重建精确 asset 以完成 seek”的标记；普通起播调用时是 no-op。
+    private func finishPreciseSeekIfNeeded() {
+        guard isSeekInFlight || isPreviewingSeek else { return }
+        isPreviewingSeek = false
+        isSeekInFlight = false
+        positionRevision += 1
     }
 
     /// Activates the session and starts the audio, after any initial seek landed.
@@ -1678,16 +1805,29 @@ final class AudioPlayerService {
     /// 与旧曲的淡出对称重叠。暂停恢复等非接缝场景保持短斜坡。
     private func startPlaybackWithFade(crossfadeFadeIn: Bool) {
         guard let avPlayer else { return }
-        let target = Float(rate)
+        let plan = transitionPlan
+        let incomingRate = crossfadeFadeIn ? (plan?.incomingRate ?? 1) : 1
+        let normalRate = Float(rate)
+        let target = Float(rate * incomingRate)
         avPlayer.volume = 0
         avPlayer.rate = target
-        let fade = crossfadeFadeIn ? settings.playerCrossfadeSeconds : 0
+        let configuration = settings.autoMixConfiguration
+        let fade = (crossfadeFadeIn && configuration.mode != .off)
+            ? (plan?.transitionDuration ?? settings.playerCrossfadeSeconds)
+            : 0
         if fade > 0 {
+            let curve = plan?.fadeCurve ?? configuration.fadeCurve
             let steps = 30
             let interval = fade / Double(steps)
             for step in 1...steps {
+                let volume = curve.incomingVolume(Double(step) / Double(steps))
                 DispatchQueue.main.asyncAfter(deadline: .now() + interval * Double(step)) { [weak avPlayer] in
-                    avPlayer?.volume = Float(step) / Float(steps)
+                    avPlayer?.volume = volume
+                }
+            }
+            if incomingRate != 1 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + fade + 0.05) { [weak avPlayer] in
+                    avPlayer?.rate = normalRate
                 }
             }
         } else {
@@ -1711,7 +1851,11 @@ final class AudioPlayerService {
     /// 指向 nil，让紧随其后的 teardown 碰不到它，然后按设置的时长把音量分步
     /// 斜坡到 0 再释放。关闭设置或旧曲没在响时什么都不做，行为与之前完全一致。
     private func carryOverPlayerForCrossfade() {
-        let fade = settings.playerCrossfadeSeconds
+        let configuration = settings.autoMixConfiguration
+        guard configuration.mode != .off else { return }
+        let plan = transitionPlan
+        let fade = plan?.transitionDuration ?? settings.playerCrossfadeSeconds
+        let curve = plan?.fadeCurve ?? configuration.fadeCurve
         guard backend == .avPlayer, fade > 0,
               let outgoing = avPlayer,
               outgoing.timeControlStatus == .playing,
@@ -1727,7 +1871,7 @@ final class AudioPlayerService {
         let steps = 30
         let interval = fade / Double(steps)
         for step in 1...steps {
-            let volume = Float(steps - step) / Float(steps)
+            let volume = curve.outgoingVolume(Double(step) / Double(steps))
             DispatchQueue.main.asyncAfter(deadline: .now() + interval * Double(step)) { [weak outgoing] in
                 guard let outgoing else { return }
                 if step == steps {
@@ -1756,12 +1900,61 @@ final class AudioPlayerService {
             guard !Task.isCancelled, let self, self.isBuffering else { return }
             AppLog.log("Buffering timed out after 15s")
             self.bufferWatchdog = nil
+            // 慢网先降一档音质重试一次，而不是直接报错。
+            if self.currentSong?.source == .online,
+               self.onlineQualityRetryCount < 1,
+               self.onlineService.currentStreamQualityPreference.lowered != nil {
+                let position = self.currentTime
+                self.teardownCurrentBackend()
+                self.retryOnlineAtLowerQuality(from: position)
+                return
+            }
             self.teardownCurrentBackend()
             self.isPlaying = false
             self.library.errorPresentation = AppErrorPresentation(
                 title: "播放超时",
                 message: "这首歌加载太久没有响应，请检查网络后重试。"
             )
+        }
+    }
+
+    /// 缓冲超时后按当前网络再降一档取流，从断点位置继续。只重试一次。
+    private func retryOnlineAtLowerQuality(from position: TimeInterval) {
+        guard let song = currentSong, song.source == .online else { return }
+        guard let lower = onlineService.currentStreamQualityPreference.lowered else { return }
+        onlineQualityRetryCount += 1
+        onlineResolveToken += 1
+        let token = onlineResolveToken
+        isBuffering = true
+        AppLog.log(
+            "Retrying online stream at lower quality \(lower.title) "
+                + "from \(String(format: "%.2f", position))s"
+        )
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let resolution = try await self.onlineService.resolveStream(
+                    for: song,
+                    qualityOverride: lower
+                )
+                guard token == self.onlineResolveToken, self.currentSong?.id == song.id else { return }
+                self.isPreviewOnly = resolution.isPreview
+                self.currentStreamQuality = resolution.quality
+                self.prepareAVPlayer(
+                    url: resolution.url,
+                    song: song,
+                    startAt: position,
+                    autoplay: true,
+                    preciseTiming: false
+                )
+            } catch {
+                self.isBuffering = false
+                self.isPlaying = false
+                self.library.errorPresentation = AppErrorPresentation(
+                    title: "播放超时",
+                    message: "这首歌加载太久没有响应，请检查网络后重试。"
+                )
+            }
         }
     }
 
@@ -2121,6 +2314,9 @@ final class AudioPlayerService {
             }
 
             isPlaying = false
+            isPreviewingSeek = false
+            isSeekInFlight = false
+            isRebuildingForSeek = false
             library.errorPresentation = AppErrorPresentation(
                 title: "播放失败",
                 message: message
@@ -2165,20 +2361,41 @@ final class AudioPlayerService {
     /// 淡入，两段声音重叠。没有下一首（队列末尾、无循环）就不提前切，让原曲
     /// 自然播完——静默切歌只会显得像跳针。
     private func maybeTriggerCrossfade(at seconds: TimeInterval) {
-        let fade = settings.playerCrossfadeSeconds
-        guard backend == .avPlayer, fade > 0, duration > 0, seconds.isFinite else { return }
+        let configuration = settings.autoMixConfiguration
+        guard configuration.mode != .off else { return }
+        guard backend == .avPlayer, duration > 0, seconds.isFinite else { return }
+        let plan: AutoMixPlan?
+        if let autoMixPlan {
+            plan = autoMixPlan
+        } else {
+            plan = AutoMixPlanner.plan(
+                configuration: configuration,
+                outgoingDuration: duration,
+                incomingAnalysis: nil,
+                outgoingAnalysis: nil
+            )
+        }
+        guard let plan else { return }
+        let lead = max(0.5, min(plan.outgoingLeadTime, max(0.5, duration - 1)))
         // 滑回窗口之外（往回 seek）时重新武装，允许下一次进入窗口再触发。
-        if seconds < duration - fade - 0.5 {
+        if seconds < duration - lead - 0.5 {
             crossfadeTriggered = false
             return
         }
         guard !crossfadeTriggered, isPlaying else { return }
         // 睡眠定时"播完这首停止"的意图优先：提前切歌会把它清掉。
         guard !stopAfterCurrentTrack else { return }
-        guard duration > fade + 0.5, duration - seconds <= fade else { return }
+        guard duration - seconds <= lead else { return }
         guard resolvedNextIndex() != nil else { return }
         crossfadeTriggered = true
-        AppLog.log("Crossfade: advancing \(String(format: "%.1f", max(0, duration - seconds)))s before track end")
+        transitionPlan = plan
+        pendingAutoMixTransition = true
+        pendingAutoMixStartOffset = plan.incomingStartOffset > 0 ? plan.incomingStartOffset : nil
+        AppLog.log(
+            "AutoMix: advancing \(String(format: "%.1f", max(0, duration - seconds)))s before track end "
+                + "(lead=\(String(format: "%.2f", lead))s, smart=\(plan.isSmart), "
+                + "incomingOffset=\(String(format: "%.2f", plan.incomingStartOffset))s)"
+        )
         next()
     }
 

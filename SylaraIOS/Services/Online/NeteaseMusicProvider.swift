@@ -18,6 +18,8 @@ struct NeteaseMusicProvider: OnlineMusicProvider {
     /// and refuses anything that needs an account. Passed in per request rather
     /// than read from a global so a signed-out state cannot leak a stale value.
     let cookie: String
+    /// 当前网络下的音质上限。低档直接走 MP3，避免慢网缓冲。
+    let streamQuality: StreamQualityPreference
     /// Internal so the Online/* extension files can reach the legacy unsigned
     /// routes (`/api/...`) that need no signing.
     let http: OnlineHTTPClient
@@ -25,6 +27,7 @@ struct NeteaseMusicProvider: OnlineMusicProvider {
     init(
         baseURL: URL,
         cookie: String = "",
+        streamQuality: StreamQualityPreference = .hires,
         http: OnlineHTTPClient = OnlineHTTPClient()
     ) {
         // Normalised once here: the stream URL is built by string concatenation
@@ -34,6 +37,7 @@ struct NeteaseMusicProvider: OnlineMusicProvider {
         let trimmed = raw.hasSuffix("/") ? String(raw.dropLast()) : raw
         self.baseURL = URL(string: trimmed) ?? baseURL
         self.cookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.streamQuality = streamQuality
         self.http = http
     }
 
@@ -676,14 +680,14 @@ extension NeteaseMusicProvider {
             // （免费账号请求 hires 也会拿到 standard），返回「定论」（拿到地址
             // 或明确的权益限制）即停；「答不上来」才继续降档。这与桌面端
             // netease.js 的 levelsForCandidate 语义一致。
-            for level in ["hires", "lossless", "exhigh"] {
+            for level in streamQuality.levels {
                 do {
                     let data = try await weapiData(
                         "song/enhance/player/url/v1",
                         body: [
                             "ids": "[\(track.externalID)]",
                             "level": level,
-                            "encodeType": "flac"
+                            "encodeType": streamQuality.encodeType
                         ]
                     )
                     let attempt = parseStream(data, track: track)

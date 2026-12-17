@@ -31,6 +31,49 @@ final class AppSettings {
     var playerCrossfadeSeconds: Double {
         didSet { defaults.set(playerCrossfadeSeconds, forKey: SettingKey.playerCrossfadeSeconds.rawValue) }
     }
+    var autoMixMode: AutoMixMode {
+        didSet {
+            defaults.set(autoMixMode.rawValue, forKey: SettingKey.autoMixMode.rawValue)
+            if autoMixMode != .off, playerCrossfadeSeconds <= 0 {
+                playerCrossfadeSeconds = 4
+            }
+        }
+    }
+    var autoMixFadeCurve: AutoMixFadeCurve {
+        didSet { defaults.set(autoMixFadeCurve.rawValue, forKey: SettingKey.autoMixFadeCurve.rawValue) }
+    }
+    var autoMixTailCutSeconds: Double {
+        didSet { defaults.set(autoMixTailCutSeconds, forKey: SettingKey.autoMixTailCutSeconds.rawValue) }
+    }
+    var autoMixSkipQuietOpening: Bool {
+        didSet { defaults.set(autoMixSkipQuietOpening, forKey: SettingKey.autoMixSkipQuietOpening.rawValue) }
+    }
+    var autoMixTempoMatching: Bool {
+        didSet { defaults.set(autoMixTempoMatching, forKey: SettingKey.autoMixTempoMatching.rawValue) }
+    }
+    var autoMixMaxTempoAdjustPercent: Double {
+        didSet { defaults.set(autoMixMaxTempoAdjustPercent, forKey: SettingKey.autoMixMaxTempoAdjustPercent.rawValue) }
+    }
+
+    var autoMixConfiguration: AutoMixConfiguration {
+        AutoMixConfiguration(
+            mode: autoMixMode,
+            transitionDuration: playerCrossfadeSeconds > 0 ? playerCrossfadeSeconds : 4,
+            fadeCurve: autoMixFadeCurve,
+            tailCutSeconds: autoMixTailCutSeconds,
+            skipQuietOpening: autoMixSkipQuietOpening,
+            tempoMatching: autoMixTempoMatching,
+            maxTempoAdjustPercent: autoMixMaxTempoAdjustPercent
+        )
+    }
+    /// Wi-Fi 下的在线音质上限。默认 Hi-Res；慢网可在设置里降到「较高」。
+    var wifiStreamQuality: StreamQualityPreference {
+        didSet { defaults.set(wifiStreamQuality.rawValue, forKey: SettingKey.wifiStreamQuality.rawValue) }
+    }
+    /// 蜂窝网络下的在线音质上限。默认「较高」，避免大文件长时间缓冲。
+    var cellularStreamQuality: StreamQualityPreference {
+        didSet { defaults.set(cellularStreamQuality.rawValue, forKey: SettingKey.cellularStreamQuality.rawValue) }
+    }
     var lyricsFontSize: Double {
         didSet { defaults.set(lyricsFontSize, forKey: SettingKey.lyricsFontSize.rawValue) }
     }
@@ -92,6 +135,10 @@ final class AppSettings {
     }
     var animatedArtworkEnabled: Bool {
         didSet { defaults.set(animatedArtworkEnabled, forKey: SettingKey.animatedArtworkEnabled.rawValue) }
+    }
+    /// 实验性动态封面：用歌名/歌手/专辑在 Apple Music 网页匹配并下载动态封面。
+    var motionArtworkEnabled: Bool {
+        didSet { defaults.set(motionArtworkEnabled, forKey: SettingKey.motionArtworkEnabled.rawValue) }
     }
     /// Full-screen lock screen effect from the cover. Only iOS 26 and later can
     /// draw it; the flag itself is now fixed at `true` (the switch is gone).
@@ -211,6 +258,29 @@ final class AppSettings {
         ) ?? .frosted
         playerCrossfadeSeconds = defaults.object(forKey: SettingKey.playerCrossfadeSeconds.rawValue)
             as? Double ?? 0
+        if let raw = defaults.string(forKey: SettingKey.autoMixMode.rawValue),
+           let stored = AutoMixMode(rawValue: raw) {
+            autoMixMode = stored
+        } else {
+            // 旧版本只有时长开关：开着就迁移为固定交叉淡化。
+            autoMixMode = playerCrossfadeSeconds > 0 ? .fixed : .off
+        }
+        autoMixFadeCurve = AutoMixFadeCurve(
+            rawValue: defaults.string(forKey: SettingKey.autoMixFadeCurve.rawValue) ?? ""
+        ) ?? .equalPower
+        autoMixTailCutSeconds = defaults.object(forKey: SettingKey.autoMixTailCutSeconds.rawValue)
+            as? Double ?? 0
+        autoMixSkipQuietOpening = defaults.object(forKey: SettingKey.autoMixSkipQuietOpening.rawValue)
+            as? Bool ?? false
+        autoMixTempoMatching = defaults.object(forKey: SettingKey.autoMixTempoMatching.rawValue)
+            as? Bool ?? false
+        autoMixMaxTempoAdjustPercent = defaults.object(forKey: SettingKey.autoMixMaxTempoAdjustPercent.rawValue)
+            as? Double ?? 6
+        wifiStreamQuality = StreamQualityPreference.stored(
+            defaults.string(forKey: SettingKey.wifiStreamQuality.rawValue)
+        )
+        cellularStreamQuality = defaults.string(forKey: SettingKey.cellularStreamQuality.rawValue)
+            .flatMap(StreamQualityPreference.init(rawValue:)) ?? .exhigh
         lyricsFontSize = defaults.object(forKey: SettingKey.lyricsFontSize.rawValue) as? Double ?? 22
         lyricsFontWeight = defaults.object(forKey: SettingKey.lyricsFontWeight.rawValue) as? Int ?? 800
         translationFontSize = defaults.object(forKey: SettingKey.translationFontSize.rawValue) as? Double ?? 16
@@ -229,6 +299,7 @@ final class AppSettings {
         playerTextWeight = defaults.object(forKey: SettingKey.playerTextWeight.rawValue) as? Int ?? 800
         playerHeaderYOffset = defaults.object(forKey: SettingKey.playerHeaderYOffset.rawValue) as? Double ?? 0
         animatedArtworkEnabled = defaults.object(forKey: SettingKey.animatedArtworkEnabled.rawValue) as? Bool ?? true
+        motionArtworkEnabled = defaults.object(forKey: SettingKey.motionArtworkEnabled.rawValue) as? Bool ?? false
         // 锁屏全屏特效与「收藏同步到在线喜欢」都已去掉开关，恒为开。键保留只为
         // 兼容旧导出文件；读到的旧值一律忽略，否则一台机器上关过一次就再也回
         // 不到默认状态。
@@ -343,6 +414,15 @@ final class AppSettings {
     /// values agree.
     func resetToDefaults() {
         apply(Self.defaultSnapshot)
+        wifiStreamQuality = .hires
+        cellularStreamQuality = .exhigh
+        motionArtworkEnabled = false
+        autoMixMode = .off
+        autoMixFadeCurve = .equalPower
+        autoMixTailCutSeconds = 0
+        autoMixSkipQuietOpening = false
+        autoMixTempoMatching = false
+        autoMixMaxTempoAdjustPercent = 6
     }
 
     private static let defaultSnapshot = AppSettingsSnapshot(

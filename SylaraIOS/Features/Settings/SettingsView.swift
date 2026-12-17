@@ -103,11 +103,71 @@ struct SettingsView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
             }
-            SettingsRow(title: "歌曲间交叉淡入淡出") {
-                Picker("歌曲间交叉淡入淡出", selection: $settings.playerCrossfadeSeconds) {
-                    Text("关闭").tag(0.0)
-                    ForEach([1.0, 2.0, 3.0, 5.0], id: \.self) { seconds in
-                        Text("\(Int(seconds)) 秒").tag(seconds)
+            SettingsRow(title: "自动混音", detail: settings.autoMixMode.detail) {
+                Picker("自动混音", selection: $settings.autoMixMode) {
+                    ForEach(AutoMixMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+            }
+            if settings.autoMixMode != .off {
+                SettingsRow(title: "过渡时长") {
+                    Picker("过渡时长", selection: $settings.playerCrossfadeSeconds) {
+                        ForEach([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0], id: \.self) { seconds in
+                            Text("\(Int(seconds)) 秒").tag(seconds)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                }
+                SettingsRow(title: "淡化曲线") {
+                    Picker("淡化曲线", selection: $settings.autoMixFadeCurve) {
+                        ForEach(AutoMixFadeCurve.allCases) { curve in
+                            Text(curve.title).tag(curve)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                }
+                if settings.autoMixMode == .smart {
+                    SettingsRow(title: "尾部裁切", detail: "提前结束旧曲，减少拖尾") {
+                        Picker("尾部裁切", selection: $settings.autoMixTailCutSeconds) {
+                            ForEach([0.0, 2.0, 4.0, 8.0], id: \.self) { seconds in
+                                Text(seconds == 0 ? "关闭" : "\(Int(seconds)) 秒").tag(seconds)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                    }
+                    SettingsRow(title: "跳过安静开头") {
+                        Toggle("跳过安静开头", isOn: $settings.autoMixSkipQuietOpening)
+                            .labelsHidden()
+                    }
+                    SettingsRow(title: "节拍匹配") {
+                        Toggle("节拍匹配", isOn: $settings.autoMixTempoMatching)
+                            .labelsHidden()
+                    }
+                }
+            }
+            SettingsRow(title: "动态封面", detail: "实验性，仅 iPhone 竖屏播放页") {
+                Toggle("动态封面", isOn: $settings.motionArtworkEnabled)
+                    .labelsHidden()
+            }
+            SettingsRow(title: "Wi-Fi 在线音质", detail: "当前：\(settings.wifiStreamQuality.title)") {
+                Picker("Wi-Fi 在线音质", selection: $settings.wifiStreamQuality) {
+                    ForEach(StreamQualityPreference.allCases) { quality in
+                        Text(quality.title).tag(quality)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+            }
+            SettingsRow(title: "蜂窝在线音质", detail: "当前：\(settings.cellularStreamQuality.title)") {
+                Picker("蜂窝在线音质", selection: $settings.cellularStreamQuality) {
+                    ForEach(StreamQualityPreference.allCases) { quality in
+                        Text(quality.title).tag(quality)
                     }
                 }
                 .labelsHidden()

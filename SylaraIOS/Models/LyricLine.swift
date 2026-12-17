@@ -5,6 +5,8 @@ struct LyricWord: Codable, Hashable, Identifiable {
     var startTime: TimeInterval
     var endTime: TimeInterval
     var text: String
+    /// TTML 和声/背景人声：界面可以画得更小更暗。
+    var isBackground: Bool? = nil
 }
 
 struct LyricLine: Codable, Hashable, Identifiable {

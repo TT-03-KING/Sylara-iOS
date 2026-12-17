@@ -39,6 +39,8 @@ struct NowPlayingView: View {
     @State private var showsOffsetEditor = false
     @State private var backgroundImage: UIImage?
     @State private var backgroundTint: UIColor?
+    /// 当前歌曲匹配到的本地动态封面文件（nil = 用静态封面）。
+    @State private var motionCoverURL: URL?
     /// The song-action menu's picker sheets. One item-driven sheet, the same
     /// pattern as everywhere else — stacked `.sheet` modifiers on one view are
     /// the trap that makes buttons look dead.
@@ -602,12 +604,20 @@ struct NowPlayingView: View {
     }
 
     private func largeArtwork(side: CGFloat) -> some View {
-        ArtworkView(
-            song: player.currentSong,
-            cornerRadius: Rd.artworkLarge,
-            symbolScale: 0.20,
-            maxSide: 900
-        )
+        ZStack {
+            ArtworkView(
+                song: player.currentSong,
+                cornerRadius: Rd.artworkLarge,
+                symbolScale: 0.20,
+                maxSide: 900
+            )
+            if let motionCoverURL {
+                MotionCoverPlayerView(url: motionCoverURL)
+                    .id(motionCoverURL)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
         // An explicit square: the artwork already keeps its own 1:1 ratio, and a
         // second ratio modifier on top of it left the height up to the layout
         // instead of the player.
@@ -622,9 +632,37 @@ struct NowPlayingView: View {
             .offset(y: -140)
                 .combined(with: .opacity)
         )
+        .task(id: motionCoverTaskID) {
+            await loadMotionCover()
+        }
         .onTapGesture {
             togglePanel(.lyrics)
         }
+    }
+
+    private var motionCoverTaskID: String {
+        let songID = player.currentSong?.id.uuidString ?? "-"
+        return "\(songID)-\(settings.motionArtworkEnabled)"
+    }
+
+    private func loadMotionCover() async {
+        motionCoverURL = nil
+        guard settings.motionArtworkEnabled,
+              UIDevice.current.userInterfaceIdiom == .phone,
+              let song = player.currentSong,
+              !UIAccessibility.isReduceMotionEnabled else { return }
+        // 低电量模式不发网络请求。
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { return }
+        let query = MotionCoverQuery(
+            songID: song.id,
+            title: song.title,
+            artist: song.displayArtist,
+            album: song.album,
+            duration: song.duration
+        )
+        let url = await MotionCoverStore.shared.asset(for: query)
+        guard !Task.isCancelled, player.currentSong?.id == song.id else { return }
+        motionCoverURL = url
     }
 
     private var compactArtwork: some View {

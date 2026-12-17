@@ -34,6 +34,12 @@ final class OnlineMusicService {
     /// Track lists fetched this session, keyed by playlist id.
     @ObservationIgnored private var playlistTrackCache: [String: [OnlineTrack]] = [:]
     private(set) var recommendedPlaylists: [NeteasePlaylist] = []
+    // 首页内容货架
+    private(set) var banners: [OnlineBanner] = []
+    private(set) var newAlbums: [OnlineAlbumSummary] = []
+    private(set) var toplists: [OnlineChart] = []
+    private(set) var topArtists: [OnlineArtist] = []
+    private(set) var hotPlaylists: [NeteasePlaylist] = []
     private(set) var isLoadingHome = false
     private(set) var homeError: String?
     @ObservationIgnored private var isRefreshingAccount = false
@@ -126,9 +132,28 @@ final class OnlineMusicService {
     /// values in one `Cookie` header is ambiguous, and the server picks one —
     /// which produced "the like landed on the wrong account" style bugs in the
     /// desktop build before identities were explicit.
-    private func makeProvider(cookie: String) -> NeteaseMusicProvider? {
+    /// 当前网络应有的音质上限。缓冲超时降档时由调用方传 override。
+    var currentStreamQualityPreference: StreamQualityPreference {
+        streamQuality()
+    }
+
+    private func streamQuality(override: StreamQualityPreference? = nil) -> StreamQualityPreference {
+        if let override { return override }
+        return NetworkPathMonitor.shared.usesCellular
+            ? settings.cellularStreamQuality
+            : settings.wifiStreamQuality
+    }
+
+    private func makeProvider(
+        cookie: String,
+        qualityOverride: StreamQualityPreference? = nil
+    ) -> NeteaseMusicProvider? {
         guard let baseURL = configuredBaseURL else { return nil }
-        return NeteaseMusicProvider(baseURL: baseURL, cookie: cookie)
+        return NeteaseMusicProvider(
+            baseURL: baseURL,
+            cookie: cookie,
+            streamQuality: streamQuality(override: qualityOverride)
+        )
     }
 
     /// Reads and writes: playlists, daily picks, likes, recent plays.
@@ -389,7 +414,10 @@ final class OnlineMusicService {
     /// clip for a members-only track under a free account, so the walk keeps the
     /// first preview it finds and only stops early on a full-length answer — the
     /// caller then knows playback is a trial instead of believing it worked.
-    func resolveStream(for song: Song) async throws -> PlaybackResolution {
+    func resolveStream(
+        for song: Song,
+        qualityOverride: StreamQualityPreference? = nil
+    ) async throws -> PlaybackResolution {
         guard configuredBaseURL != nil else { throw OnlineMusicError.notConfigured }
         guard let track = track(for: song) else { throw OnlineMusicError.noStream }
         if let known = unplayableTracks[track.id] { throw error(for: known) }
@@ -406,7 +434,7 @@ final class OnlineMusicService {
            member.slot != session.contentAccountSlot,
            member.isMemberEntitled,
            session.isUsableForPlayback(member.slot),
-           let provider = makeProvider(cookie: session.playbackCookie) {
+           let provider = makeProvider(cookie: session.playbackCookie, qualityOverride: qualityOverride) {
             candidates.append((provider, .playback, member.displayName))
             triedCookies.insert(session.playbackCookie)
         }
@@ -414,13 +442,14 @@ final class OnlineMusicService {
         // 2. The content account, with all of its own (lack of) entitlement.
         if let content = session.contentAccount, !session.contentCookie.isEmpty,
            !triedCookies.contains(session.contentCookie),
-           let provider = contentAPI {
+           let provider = makeProvider(cookie: session.contentCookie, qualityOverride: qualityOverride) {
             candidates.append((provider, .content, content.displayName))
             triedCookies.insert(session.contentCookie)
         }
 
         // 3. Anonymous.
-        if !triedCookies.contains(""), let provider = anonymousAPI {
+        if !triedCookies.contains(""),
+           let provider = makeProvider(cookie: "", qualityOverride: qualityOverride) {
             candidates.append((provider, .anonymous, "未登录"))
         }
 
@@ -872,6 +901,9 @@ final class OnlineMusicService {
             AppLog.log("Online recommended playlists failed: \(error.localizedDescription)")
         }
 
+        // 货架数据独立加载：任一接口失败只空那一块，不影响每日推荐/账号/歌单。
+        await loadShelves(api: contentAPI, generation: generation)
+
         do {
             let resolved = try await contentAPI.accountProfile()
             guard generation == homeGeneration else { return }
@@ -978,6 +1010,66 @@ final class OnlineMusicService {
         AppLog.log("Online identity changed; caches dropped")
     }
 
+    /// 首页内容货架。逐个接口容错，慢网下也不会互相拖死。
+    private func loadShelves(api: NeteaseMusicProvider, generation: Int) async {
+        do {
+            let value = try await api.homeBanners()
+            guard generation == homeGeneration else { return }
+            banners = value
+        } catch {
+            guard generation == homeGeneration else { return }
+            if !hasLoadedHome { banners = [] }
+            AppLog.log("Online banners failed: \(error.localizedDescription)")
+        }
+        do {
+            let value = try await api.newAlbums()
+            guard generation == homeGeneration else { return }
+            newAlbums = value
+        } catch {
+            guard generation == homeGeneration else { return }
+            if !hasLoadedHome { newAlbums = [] }
+            AppLog.log("Online new albums failed: \(error.localizedDescription)")
+        }
+        do {
+            let value = try await api.toplists()
+            guard generation == homeGeneration else { return }
+            toplists = value
+        } catch {
+            guard generation == homeGeneration else { return }
+            if !hasLoadedHome { toplists = [] }
+            AppLog.log("Online toplists failed: \(error.localizedDescription)")
+        }
+        do {
+            let value = try await api.topArtists()
+            guard generation == homeGeneration else { return }
+            topArtists = value
+        } catch {
+            guard generation == homeGeneration else { return }
+            if !hasLoadedHome { topArtists = [] }
+            AppLog.log("Online top artists failed: \(error.localizedDescription)")
+        }
+        do {
+            let value = try await api.hotPlaylists()
+            guard generation == homeGeneration else { return }
+            hotPlaylists = value
+        } catch {
+            guard generation == homeGeneration else { return }
+            if !hasLoadedHome { hotPlaylists = [] }
+            AppLog.log("Online hot playlists failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// 分类歌单页按需加载，不放进首页缓存。
+    func categoryPlaylists(_ category: String) async throws -> [NeteasePlaylist] {
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        return try await contentAPI.categoryPlaylists(category: category)
+    }
+
+    func albumTracks(_ album: OnlineAlbumSummary) async throws -> [OnlineTrack] {
+        guard let contentAPI else { throw OnlineMusicError.notConfigured }
+        return try await contentAPI.albumTracks(albumID: album.id)
+    }
+
     func clearHome() {
         // Invalidates anything already in flight; see `loadHome`.
         homeGeneration += 1
@@ -988,6 +1080,11 @@ final class OnlineMusicService {
         dailyTracks = []
         recentTracks = []
         recommendedPlaylists = []
+        banners = []
+        newAlbums = []
+        toplists = []
+        topArtists = []
+        hotPlaylists = []
         // Track lists belong to the account that fetched them; a different
         // session can see a different set for the same playlist id.
         playlistTrackCache.removeAll()

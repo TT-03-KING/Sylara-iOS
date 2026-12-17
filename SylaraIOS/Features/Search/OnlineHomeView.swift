@@ -47,8 +47,30 @@ struct OnlineHomeView: View {
                         .padding(.horizontal, Sp.gutter)
                 }
 
+                if !online.banners.isEmpty {
+                    OnlineBannerCarousel(banners: online.banners)
+                }
+
                 if !online.recommendedPlaylists.isEmpty || !online.dailyTracks.isEmpty {
                     recommendedSection
+                }
+
+                if !online.newAlbums.isEmpty {
+                    newAlbumsSection
+                }
+
+                categoriesSection
+
+                if !online.toplists.isEmpty {
+                    toplistsSection
+                }
+
+                if !online.topArtists.isEmpty {
+                    topArtistsSection
+                }
+
+                if !online.hotPlaylists.isEmpty {
+                    hotPlaylistsSection
                 }
 
                 // Shown whenever there is an account, even with nothing in it:
@@ -307,6 +329,106 @@ struct OnlineHomeView: View {
                 }
             }
             .padding(.horizontal, Sp.gutter)
+        }
+    }
+
+    // MARK: - 新碟 / 分类 / 排行榜 / 歌手 / 热门歌单
+
+    private var newAlbumsSection: some View {
+        OnlineHorizontalShelf(title: "新碟上架") {
+            ForEach(online.newAlbums) { album in
+                NavigationLink {
+                    OnlineAlbumDetailView(album: album)
+                } label: {
+                    OnlineShelfCard(
+                        artworkURL: album.coverURL,
+                        title: album.name,
+                        subtitle: album.artist
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var categoriesSection: some View {
+        VStack(alignment: .leading, spacing: Sp.m) {
+            Text("分类歌单")
+                .font(Ty.sectionTitle)
+                .padding(.horizontal, Sp.gutter)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Sp.s) {
+                    ForEach(OnlineHomeCategories.all) { item in
+                        NavigationLink {
+                            OnlineCategoryView(category: item.title)
+                        } label: {
+                            OnlineCategoryTile(title: item.title, systemImage: item.icon)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, Sp.gutter)
+            }
+        }
+    }
+
+    private var toplistsSection: some View {
+        OnlineHorizontalShelf(title: "排行榜") {
+            ForEach(online.toplists) { chart in
+                NavigationLink {
+                    OnlinePlaylistDetailView(
+                        playlist: NeteasePlaylist(
+                            id: chart.id,
+                            name: chart.name,
+                            coverURL: chart.coverURL,
+                            trackCount: 0,
+                            creatorID: 0,
+                            isOwned: false
+                        )
+                    )
+                } label: {
+                    OnlineShelfCard(
+                        artworkURL: chart.coverURL,
+                        title: chart.name,
+                        subtitle: chart.subtitle
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var topArtistsSection: some View {
+        OnlineHorizontalShelf(title: "推荐歌手") {
+            ForEach(online.topArtists) { artist in
+                NavigationLink {
+                    ArtistDetailView(artist: artist)
+                } label: {
+                    OnlineShelfCard(
+                        artworkURL: artist.avatarURL,
+                        title: artist.name,
+                        subtitle: "歌手"
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var hotPlaylistsSection: some View {
+        OnlineHorizontalShelf(title: "热门歌单") {
+            ForEach(online.hotPlaylists) { playlist in
+                NavigationLink {
+                    OnlinePlaylistDetailView(playlist: playlist)
+                } label: {
+                    OnlineShelfCard(
+                        artworkURL: playlist.coverURL,
+                        title: playlist.displayName,
+                        subtitle: playlist.trackCount > 0 ? "\(playlist.trackCount) 首" : nil
+                    )
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 

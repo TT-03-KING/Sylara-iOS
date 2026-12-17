@@ -171,7 +171,13 @@ final class LyricsService {
     ) -> LyricsDocument? {
         for candidate in candidates {
             let source = TextDecoding.repaired(candidate.text)
-            let document = LyricsParser.parse(source, duration: duration)
+            let document: LyricsDocument
+            if TTMLLyricsParser.looksLikeTTML(source),
+               let ttml = TTMLLyricsParser.parse(source, duration: duration) {
+                document = ttml
+            } else {
+                document = LyricsParser.parse(source, duration: duration)
+            }
             guard isUsableLyrics(document, songTitle: songTitle) else {
                 let sample = source
                     .replacingOccurrences(of: "\n", with: " / ")
