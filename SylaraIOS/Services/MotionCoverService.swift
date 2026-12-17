@@ -1,4 +1,6 @@
 import AVFoundation
+import CoreGraphics
+import CoreImage
 import Foundation
 
 /// 一首歌用于匹配动态封面的信息快照。
@@ -135,126 +137,358 @@ actor MotionCoverStore {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// 把 1:1 的动态封面合成到 3:4 画布（720x960）。
+    // MARK: - 3:4 动态封面合成
+
+    /// 把 1:1 的动态封面合成到 3:4 画布（720×960）。
     ///
     /// 3x4 动态封面 key 要求视频宽高比匹配；网易云兜底的 mp4 是正方形，直接
-    /// 交给系统会被忽略而退回静态预览。这里把原视频按比例缩放居中，上下用
-    /// 已生成的 3:4 模糊底静态循环视频垫底，导出成一个新的 mp4。
-    func composeTallMotion(
+    /// 交给系统会被忽略而退回静态预览。原做法是把正方形硬贴在 3:4 模糊底上，
+    /// 上下边缘是一条笔直横线，和网易云锁屏那种柔和渐隐差别很大。
+    ///
+    /// 现在改为逐帧合成：前景按静态海报 `makeCoverLayer` 的同一组渐隐曲线
+    /// （顶部 15%、底部 17% 的 cover 高度）羽化到模糊底，系统从静态 preview
+    /// 切到动态视频时边缘一致，不会出现硬切或跳变。
+    nonisolated func composeTallMotion(
         foreground: URL,
         background: URL,
         destination: URL
     ) async -> Bool {
-        let fgAsset = AVURLAsset(url: foreground)
-        let bgAsset = AVURLAsset(url: background)
-        guard let fgTrack = try? await fgAsset.loadTracks(withMediaType: .video).first,
-              let bgTrack = try? await bgAsset.loadTracks(withMediaType: .video).first,
-              let fgDuration = try? await fgAsset.load(.duration),
-              let bgDuration = try? await bgAsset.load(.duration),
-              fgDuration.seconds.isFinite, fgDuration.seconds > 0,
-              bgDuration.seconds.isFinite, bgDuration.seconds > 0 else {
-            return false
-        }
+        await Self.renderTallMotion(
+            foreground: foreground,
+            background: background,
+            destination: destination
+        )
+    }
 
-        let renderSize = CGSize(width: 720, height: 960)
-        let composition = AVMutableComposition()
-        guard let bgComp = composition.addMutableTrack(
-            withMediaType: .video,
-            preferredTrackID: kCMPersistentTrackID_Invalid
-        ),
-        let fgComp = composition.addMutableTrack(
-            withMediaType: .video,
-            preferredTrackID: kCMPersistentTrackID_Invalid
-        ) else { return false }
+    private static let tallRenderSize = CGSize(width: 720, height: 960)
 
+    private static func renderTallMotion(
+        foreground: URL,
+        background: URL,
+        destination: URL
+    ) async -> Bool {
+        let renderSize = tallRenderSize
         do {
-            // 背景循环补到前景时长：前景通常是 4s 或十几秒，背景静态循环 3s。
-            var cursor = CMTime.zero
-            while cursor < fgDuration {
-                let remaining = CMTimeSubtract(fgDuration, cursor)
-                let chunk = CMTimeMinimum(bgDuration, remaining)
-                guard chunk.seconds > 0 else { break }
-                try bgComp.insertTimeRange(
-                    CMTimeRange(start: .zero, duration: chunk),
-                    of: bgTrack,
-                    at: cursor
+            let fgAsset = AVURLAsset(url: foreground)
+            let bgAsset = AVURLAsset(url: background)
+            guard let fgTrack = try await fgAsset.loadTracks(withMediaType: .video).first,
+                  let bgTrack = try await bgAsset.loadTracks(withMediaType: .video).first else {
+                return false
+            }
+            let fgNatural = try await fgTrack.load(.naturalSize)
+            let fgPreferred = try await fgTrack.load(.preferredTransform)
+            let bgNatural = try await bgTrack.load(.naturalSize)
+            let bgPreferred = try await bgTrack.load(.preferredTransform)
+            let fgDuration = try await fgAsset.load(.duration)
+            guard fgDuration.seconds.isFinite, fgDuration.seconds > 0 else { return false }
+
+            // 前景按比例缩放居中（正方形 → 720×720，上下各留 120pt 模糊底边距）。
+            let fgOriented = CGRect(origin: .zero, size: fgNatural).applying(fgPreferred)
+            let fgWidth = abs(fgOriented.width)
+            let fgHeight = abs(fgOriented.height)
+            guard fgWidth > 0, fgHeight > 0 else { return false }
+            let fgFit = min(renderSize.width / fgWidth, renderSize.height / fgHeight)
+            let fgSize = CGSize(
+                width: max(2, (fgWidth * fgFit).rounded(.down)),
+                height: max(2, (fgHeight * fgFit).rounded(.down))
+            )
+            let fgRect = CGRect(
+                x: ((renderSize.width - fgSize.width) / 2).rounded(.down),
+                y: ((renderSize.height - fgSize.height) / 2).rounded(.down),
+                width: fgSize.width,
+                height: fgSize.height
+            )
+
+            let fgComposition = Self.readerComposition(
+                track: fgTrack,
+                natural: fgNatural,
+                preferred: fgPreferred,
+                duration: fgDuration,
+                renderSize: fgSize
+            )
+            let bgDuration = try await bgAsset.load(.duration)
+            let bgTime = bgDuration.seconds.isFinite && bgDuration.seconds > 0 ? bgDuration : fgDuration
+            let bgComposition = Self.readerComposition(
+                track: bgTrack,
+                natural: bgNatural,
+                preferred: bgPreferred,
+                duration: bgTime,
+                renderSize: renderSize
+            )
+
+            // 背景是静态海报生成的循环视频，每帧画面相同，取第一帧当底图即可。
+            let bgReader = try AVAssetReader(asset: bgAsset)
+            let bgOutput = AVAssetReaderVideoCompositionOutput(
+                videoTracks: [bgTrack],
+                videoSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ]
+            )
+            bgOutput.videoComposition = bgComposition
+            bgOutput.alwaysCopiesSampleData = false
+            guard bgReader.canAdd(bgOutput) else { return false }
+            bgReader.add(bgOutput)
+            guard bgReader.startReading(),
+                  let bgSample = bgOutput.copyNextSampleBuffer(),
+                  let bgBuffer = CMSampleBufferGetImageBuffer(bgSample) else {
+                bgReader.cancelReading()
+                return false
+            }
+            let canvas = CGRect(origin: .zero, size: renderSize)
+            let bgImage = CIImage(cvPixelBuffer: bgBuffer).cropped(to: canvas)
+            bgReader.cancelReading()
+
+            guard let maskImage = Self.tallFeatherMask(renderSize: renderSize, coverRect: fgRect) else {
+                return false
+            }
+
+            // 前景逐帧经 reader 的 video composition 读出（已按 preferredTransform 摆正并缩放）。
+            let fgReader = try AVAssetReader(asset: fgAsset)
+            let fgOutput = AVAssetReaderVideoCompositionOutput(
+                videoTracks: [fgTrack],
+                videoSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ]
+            )
+            fgOutput.videoComposition = fgComposition
+            fgOutput.alwaysCopiesSampleData = false
+            guard fgReader.canAdd(fgOutput) else { return false }
+            fgReader.add(fgOutput)
+            guard fgReader.startReading() else { return false }
+
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.createDirectory(
+                at: destination.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
+            let settings: [String: Any] = [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: Int(renderSize.width),
+                AVVideoHeightKey: Int(renderSize.height),
+                AVVideoColorPropertiesKey: [
+                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                    AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+                ],
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: 2_600_000,
+                    AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
+                ]
+            ]
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+            input.expectsMediaDataInRealTime = false
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+                assetWriterInput: input,
+                sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: Int(renderSize.width),
+                    kCVPixelBufferHeightKey as String: Int(renderSize.height)
+                ]
+            )
+            guard writer.canAdd(input) else { return false }
+            writer.add(input)
+            guard writer.startWriting() else { return false }
+            writer.startSession(atSourceTime: .zero)
+
+            let context = CIContext(options: [.useSoftwareRenderer: false])
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            let fgTranslation = CGAffineTransform(
+                translationX: fgRect.minX,
+                y: renderSize.height - fgRect.minY - fgRect.height
+            )
+
+            var firstPTS: CMTime?
+            var lastPTS: CMTime?
+            var wroteFrame = false
+            var failed = false
+
+            while !failed, fgReader.status == .reading {
+                guard let sample = fgOutput.copyNextSampleBuffer() else { break }
+                guard let fgBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                let base = firstPTS ?? pts
+                if firstPTS == nil { firstPTS = base }
+                let outputPTS = CMTimeSubtract(pts, base)
+                if let lastPTS, CMTimeCompare(outputPTS, lastPTS) <= 0 { continue }
+
+                var spins = 0
+                while !input.isReadyForMoreMediaData {
+                    if writer.status != .writing || Task.isCancelled {
+                        failed = true
+                        break
+                    }
+                    spins += 1
+                    guard spins < 2_000 else {
+                        failed = true
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 2_000_000)
+                }
+                if failed { break }
+
+                guard let pool = adaptor.pixelBufferPool else {
+                    failed = true
+                    break
+                }
+                var freeBuffer: CVPixelBuffer?
+                guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &freeBuffer) == kCVReturnSuccess,
+                      let outBuffer = freeBuffer else {
+                    failed = true
+                    break
+                }
+
+                let foregroundImage = CIImage(cvPixelBuffer: fgBuffer)
+                    .transformed(by: fgTranslation)
+                let composed = foregroundImage
+                    .applyingFilter("CIBlendWithMask", parameters: [
+                        kCIInputBackgroundImageKey: bgImage,
+                        kCIInputMaskImageKey: maskImage
+                    ])
+                    .cropped(to: canvas)
+                context.render(composed, to: outBuffer, bounds: canvas, colorSpace: colorSpace)
+                guard adaptor.append(outBuffer, withPresentationTime: outputPTS) else {
+                    failed = true
+                    break
+                }
+                lastPTS = outputPTS
+                wroteFrame = true
+            }
+
+            if failed || fgReader.status == .failed {
+                fgReader.cancelReading()
+                writer.cancelWriting()
+                try? FileManager.default.removeItem(at: destination)
+                AppLog.log(
+                    "Motion cover tall compose read failed: "
+                        + (fgReader.error?.localizedDescription ?? "status=\(fgReader.status.rawValue)")
                 )
-                cursor = CMTimeAdd(cursor, chunk)
+                return false
             }
-            try fgComp.insertTimeRange(
-                CMTimeRange(start: .zero, duration: fgDuration),
-                of: fgTrack,
-                at: .zero
-            )
+            fgReader.cancelReading()
+            guard wroteFrame else {
+                writer.cancelWriting()
+                try? FileManager.default.removeItem(at: destination)
+                return false
+            }
+            input.markAsFinished()
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                writer.finishWriting { continuation.resume() }
+            }
+            guard writer.status == .completed else {
+                AppLog.log(
+                    "Motion cover tall compose write failed: "
+                        + (writer.error?.localizedDescription ?? "status=\(writer.status.rawValue)")
+                )
+                try? FileManager.default.removeItem(at: destination)
+                return false
+            }
+            AppLog.log("Motion cover tall composed: \(destination.lastPathComponent)")
+            return true
         } catch {
-            AppLog.log("Motion cover tall compose insert failed: \(error.localizedDescription)")
-            return false
-        }
-
-        let fgNatural = (try? await fgTrack.load(.naturalSize))
-            ?? CGSize(width: 720, height: 720)
-        let fgTransform = (try? await fgTrack.load(.preferredTransform)) ?? .identity
-        let bgNatural = (try? await bgTrack.load(.naturalSize)) ?? renderSize
-        let bgTransform = (try? await bgTrack.load(.preferredTransform)) ?? .identity
-
-        let videoComposition = AVMutableVideoComposition()
-        videoComposition.renderSize = renderSize
-        videoComposition.frameDuration = CMTime(value: 1, timescale: 24)
-
-        let instruction = AVMutableVideoCompositionInstruction()
-        instruction.timeRange = CMTimeRange(start: .zero, duration: fgDuration)
-
-        let bgScale = CGAffineTransform(
-            scaleX: renderSize.width / max(bgNatural.width, 1),
-            y: renderSize.height / max(bgNatural.height, 1)
-        )
-        let bgLayer = AVMutableVideoCompositionLayerInstruction(assetTrack: bgComp)
-        bgLayer.setTransform(bgTransform.concatenating(bgScale), at: .zero)
-
-        let fit = min(
-            renderSize.width / max(fgNatural.width, 1),
-            renderSize.height / max(fgNatural.height, 1)
-        )
-        let scaledWidth = fgNatural.width * fit
-        let scaledHeight = fgNatural.height * fit
-        let fgLayer = AVMutableVideoCompositionLayerInstruction(assetTrack: fgComp)
-        fgLayer.setTransform(
-            fgTransform
-                .concatenating(CGAffineTransform(scaleX: fit, y: fit))
-                .concatenating(
-                    CGAffineTransform(
-                        translationX: (renderSize.width - scaledWidth) / 2,
-                        y: (renderSize.height - scaledHeight) / 2
-                    )
-                ),
-            at: .zero
-        )
-        // 数组第一个在最上层：前景动态视频盖在模糊底之上。
-        instruction.layerInstructions = [fgLayer, bgLayer]
-        videoComposition.instructions = [instruction]
-
-        try? FileManager.default.removeItem(at: destination)
-        guard let export = AVAssetExportSession(
-            asset: composition,
-            presetName: AVAssetExportPresetHighestQuality
-        ) else { return false }
-        export.videoComposition = videoComposition
-        export.outputURL = destination
-        export.outputFileType = .mp4
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            export.exportAsynchronously {
-                continuation.resume()
-            }
-        }
-        if export.status != .completed {
-            AppLog.log(
-                "Motion cover tall compose export failed: "
-                    + (export.error?.localizedDescription ?? "status=\(export.status.rawValue)")
-            )
+            AppLog.log("Motion cover tall compose failed: \(error.localizedDescription)")
             try? FileManager.default.removeItem(at: destination)
             return false
         }
-        return true
+    }
+
+    /// 给 `AVAssetReader` 用的一层直通 video composition：把轨道按
+    /// preferredTransform 摆正并等比缩放到指定画布大小。
+    private static func readerComposition(
+        track: AVAssetTrack,
+        natural: CGSize,
+        preferred: CGAffineTransform,
+        duration: CMTime,
+        renderSize: CGSize
+    ) -> AVMutableVideoComposition {
+        let composition = AVMutableVideoComposition()
+        composition.renderSize = renderSize
+        composition.frameDuration = CMTime(value: 1, timescale: 30)
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+        let oriented = CGRect(origin: .zero, size: natural).applying(preferred)
+        let width = abs(oriented.width)
+        let height = abs(oriented.height)
+        if width > 0, height > 0 {
+            let scale = min(renderSize.width / width, renderSize.height / height)
+            let transform = preferred
+                .concatenating(CGAffineTransform(translationX: -oriented.minX, y: -oriented.minY))
+                .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+                .concatenating(CGAffineTransform(
+                    translationX: (renderSize.width - width * scale) / 2,
+                    y: (renderSize.height - height * scale) / 2
+                ))
+            layer.setTransform(transform, at: .zero)
+        }
+        instruction.layerInstructions = [layer]
+        composition.instructions = [instruction]
+        return composition
+    }
+
+    /// 生成 3:4 画布的羽化蒙版：白色 = 前景视频，黑色 = 背景。
+    ///
+    /// 渐隐区间与静态海报 `AnimatedArtworkService.makeStaticFrame` 里的
+    /// `makeCoverLayer` 完全一致（顶部 15%、底部 17% 的 cover 高度，同一组
+    /// 曲线停靠点），保证静态 preview 和动态视频的边缘画面一致。
+    private static func tallFeatherMask(renderSize: CGSize, coverRect: CGRect) -> CIImage? {
+        let width = Int(renderSize.width)
+        let height = Int(renderSize.height)
+        guard width > 0, height > 0,
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                  data: nil,
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+
+        context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        // 翻成左上角为原点，和静态海报的 UIKit 坐标一致。
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+
+        let topMask = coverRect.height * 0.15
+        let bottomMask = coverRect.height * 0.17
+        let top = coverRect.minY
+        let bottom = coverRect.maxY
+        let bottomStart = max(top + topMask, bottom - bottomMask)
+
+        let ramp: [(CGFloat, CGFloat)] = [
+            (top, 0),
+            (top + topMask * 0.18, 0.08),
+            (top + topMask * 0.40, 0.26),
+            (top + topMask * 0.66, 0.54),
+            (top + topMask * 0.88, 0.80),
+            (top + topMask, 1),
+            (bottomStart, 1),
+            (bottomStart + bottomMask * 0.12, 0.80),
+            (bottomStart + bottomMask * 0.34, 0.54),
+            (bottomStart + bottomMask * 0.60, 0.26),
+            (bottomStart + bottomMask * 0.82, 0.08),
+            (bottom, 0)
+        ]
+        let locations = ramp.map { max(0, min(1, $0.0 / CGFloat(height))) }
+        let colors = ramp.map {
+            CGColor(red: 1, green: 1, blue: 1, alpha: $0.1)
+        } as CFArray
+        guard let gradient = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: colors,
+            locations: locations
+        ) else { return nil }
+        context.drawLinearGradient(
+            gradient,
+            start: CGPoint(x: 0, y: 0),
+            end: CGPoint(x: 0, y: CGFloat(height)),
+            options: []
+        )
+        guard let mask = context.makeImage() else { return nil }
+        return CIImage(cgImage: mask)
     }
 
     // MARK: - 匹配

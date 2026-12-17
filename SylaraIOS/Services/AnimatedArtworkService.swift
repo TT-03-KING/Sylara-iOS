@@ -8,7 +8,9 @@ enum AnimatedArtworkAspect: String {
     case square = "1x1"
     case tall = "3x4"
 
-    static let rendererVersion = "v8"
+    // v9: 上下留白改用主题色（强色→弱色过渡，不再压到黑色），并触发旧的
+    // 静态海报 / 3:4 合成视频重新生成。
+    static let rendererVersion = "v9"
 
     var videoSize: CGSize {
         switch self {
@@ -255,13 +257,17 @@ actor AnimatedArtworkService {
         let bottomMaskHeight = bottomHeight > 0
             ? coverRect.height * 0.17
             : 0
-        let topMaskColor = darkened(
-            edgeColor(from: image, topPortion: true),
-            factor: 0.34
+        // 上下留白用封面边缘色提炼出的"主题色"：保留色相/饱和度，只收敛
+        // 亮度。之前用 darkened(factor: 0.34 / 0.26) 直接按比例压暗，底部
+        // 几乎成了黑色，和网易云那种从较浓主题色渐隐到较淡/模糊封面底的
+        // 观感完全不同。
+        let topMaskColor = themedColor(
+            from: edgeColor(from: image, topPortion: true),
+            top: true
         )
-        let bottomMaskColor = darkened(
-            edgeColor(from: image, topPortion: false),
-            factor: 0.26
+        let bottomMaskColor = themedColor(
+            from: edgeColor(from: image, topPortion: false),
+            top: false
         )
 
         let format = UIGraphicsImageRendererFormat.default()
@@ -517,21 +523,35 @@ actor AnimatedArtworkService {
         )
     }
 
-    private nonisolated static func darkened(
-        _ color: UIColor,
-        factor: CGFloat
+    /// 把封面边缘色转成上下留白用的主题色。
+    ///
+    /// 保留封面色相并略微加强饱和度，只把亮度收敛到有主题感、又不影响锁屏
+    /// 白色文字可读性的区间：顶部偏深（托住状态栏/时钟），底部保持明显的
+    /// 暖色主题感（强色），再由渐变向模糊封面底（弱色）过渡。
+    private nonisolated static func themedColor(
+        from color: UIColor,
+        top: Bool
     ) -> UIColor {
-        var red: CGFloat = 0
-        var green: CGFloat = 0
-        var blue: CGFloat = 0
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        var brightness: CGFloat = 0
         var alpha: CGFloat = 0
-        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
-            return .black
+        guard color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else {
+            return top
+                ? UIColor(red: 0.16, green: 0.11, blue: 0.10, alpha: 1)
+                : UIColor(red: 0.36, green: 0.22, blue: 0.17, alpha: 1)
+        }
+        let strong = min(1, saturation * 1.10)
+        let target: CGFloat
+        if top {
+            target = min(0.26, max(0.11, brightness * 0.46))
+        } else {
+            target = min(0.44, max(0.22, brightness * 0.82))
         }
         return UIColor(
-            red: red * factor,
-            green: green * factor,
-            blue: blue * factor,
+            hue: hue,
+            saturation: strong,
+            brightness: target,
             alpha: 1
         )
     }
