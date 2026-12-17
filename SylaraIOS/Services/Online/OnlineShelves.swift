@@ -39,6 +39,27 @@ extension OnlineChart {
 // 用 JSONSerialization 做宽松解析：任一字段缺失只丢那一条，不让整块货架消失。
 
 extension NeteaseMusicProvider {
+    /// 网易云自家的动态封面。Apple Music 没有可用 motion video 时兜底。
+    ///
+    /// 这个接口走 eapi，body 键是 `songId`；返回 `data.videoPlayUrl`。
+    func dynamicCoverURL(externalID: String) async throws -> URL? {
+        let data = try await eapiData(
+            "api/songplay/dynamic-cover",
+            body: ["songId": externalID]
+        )
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw OnlineMusicError.malformedResponse
+        }
+        let payload = object["data"] as? [String: Any]
+        let raw = payload?["videoPlayUrl"] as? String
+            ?? object["videoPlayUrl"] as? String
+        guard let raw, !raw.isEmpty, let url = URL(string: raw), url.scheme == "http" || url.scheme == "https" else {
+            return nil
+        }
+        return url
+    }
+
+
     func homeBanners() async throws -> [OnlineBanner] {
         let root = try await browseData("v2/banner/get", query: ["clientType": "iphone"])
         let items = root["banners"] as? [[String: Any]] ?? []

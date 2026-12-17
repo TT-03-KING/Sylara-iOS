@@ -79,6 +79,31 @@ actor MotionCoverStore {
         return result
     }
 
+    /// 把第三方动态封面 mp4 下载到与 Apple Music 相同的缓存槽。
+    ///
+    /// 只在播放页已经拿不到 Apple motion video 时调用；下次同一首歌直接命中本地文件。
+    func cacheRemoteCover(for songID: UUID, from remoteURL: URL) async -> URL? {
+        let destination = directory.appendingPathComponent("\(songID.uuidString).mp4")
+        if FileManager.default.fileExists(atPath: destination.path) {
+            return destination
+        }
+        do {
+            let (data, response) = try await session.data(from: remoteURL)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  data.count > 0, data.count <= maximumBytes else {
+                AppLog.log("Motion cover remote download rejected: \(remoteURL.absoluteString)")
+                return nil
+            }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: destination, options: .atomic)
+            AppLog.log("Motion cover remote cached: \(destination.lastPathComponent) bytes=\(data.count)")
+            return destination
+        } catch {
+            AppLog.log("Motion cover remote download failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     // MARK: - 匹配
 
     private struct AlbumHit: Sendable {

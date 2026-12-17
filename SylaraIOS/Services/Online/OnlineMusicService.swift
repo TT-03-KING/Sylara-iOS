@@ -1065,6 +1065,15 @@ final class OnlineMusicService {
         return try await contentAPI.categoryPlaylists(category: category)
     }
 
+    /// 取网易云动态封面；非在线/非网易云歌返回 nil。
+    func dynamicCoverURL(for song: Song) async throws -> URL? {
+        guard song.source == .online,
+              song.onlineProviderID == "netease",
+              let externalID = song.externalID,
+              let contentAPI else { return nil }
+        return try await contentAPI.dynamicCoverURL(externalID: externalID)
+    }
+
     func albumTracks(_ album: OnlineAlbumSummary) async throws -> [OnlineTrack] {
         guard let contentAPI else { throw OnlineMusicError.notConfigured }
         return try await contentAPI.albumTracks(albumID: album.id)

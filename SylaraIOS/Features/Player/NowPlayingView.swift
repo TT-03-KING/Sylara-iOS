@@ -660,7 +660,21 @@ struct NowPlayingView: View {
             album: song.album,
             duration: song.duration
         )
-        let url = await MotionCoverStore.shared.asset(for: query)
+        var url = await MotionCoverStore.shared.asset(for: query)
+        // Apple Music 没有可用 motion video 时，尝试网易云自家动态封面。
+        if url == nil,
+           song.source == .online,
+           !ProcessInfo.processInfo.isLowPowerModeEnabled {
+            do {
+                if let remoteURL = try await online.dynamicCoverURL(for: song) {
+                    url = await MotionCoverStore.shared.cacheRemoteCover(for: song.id, from: remoteURL)
+                } else {
+                    AppLog.log("Motion cover netease dynamic cover absent: \(song.title)")
+                }
+            } catch {
+                AppLog.log("Motion cover netease dynamic cover failed: \(error.localizedDescription)")
+            }
+        }
         guard !Task.isCancelled, player.currentSong?.id == song.id else { return }
         motionCoverURL = url
     }
