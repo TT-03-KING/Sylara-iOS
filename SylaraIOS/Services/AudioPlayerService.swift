@@ -124,6 +124,8 @@ final class AudioPlayerService {
     @ObservationIgnored private var pendingAutoMixStartOffset: TimeInterval?
     /// 本次 playCurrent 是否由 AutoMix 自动切歌触发（决定是否沿用 transitionPlan）。
     @ObservationIgnored private var pendingAutoMixTransition = false
+    /// 锁屏动态封面的预取任务；播放页只复用同一份本地缓存。
+    @ObservationIgnored private var motionCoverTask: Task<Void, Never>?
     /// 心动模式的在途补队列任务与"这首歌已经补过"的标记。
     @ObservationIgnored private var heartFeelTask: Task<Void, Never>?
     @ObservationIgnored private var heartFeelSeededFor: UUID?
@@ -1420,6 +1422,59 @@ final class AudioPlayerService {
 
         ensureLyricsLoaded(for: song)
         prepareAutoMixPlan(for: song)
+        prepareMotionCover(for: song)
+    }
+
+    /// 预取动态封面并刷新锁屏 payload。
+    ///
+    /// 播放页打开时会拿到同一份 `MotionCoverStore` 缓存；这里的意义是让锁屏
+    /// 不依赖“用户是否已经打开播放页”。
+    private func prepareMotionCover(for song: Song) {
+        motionCoverTask?.cancel()
+        guard settings.motionArtworkEnabled,
+              UIDevice.current.userInterfaceIdiom == .phone,
+              !UIAccessibility.isReduceMotionEnabled,
+              !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+
+        let songID = song.id
+        let query = MotionCoverQuery(
+            songID: song.id,
+            title: song.title,
+            artist: song.displayArtist,
+            album: song.album,
+            duration: song.duration
+        )
+        let externalID = song.externalID
+        let providerID = song.onlineProviderID
+        let isOnline = song.source == .online
+        let title = song.title
+        let artist = song.displayArtist
+        let duration = song.duration
+
+        motionCoverTask = Task { @MainActor [weak self] in
+            var url = await MotionCoverStore.shared.asset(for: query)
+            if url == nil {
+                do {
+                    if let remoteURL = try await self?.online.dynamicCoverURL(
+                        externalID: externalID,
+                        providerID: providerID,
+                        isOnline: isOnline,
+                        title: title,
+                        artist: artist,
+                        duration: duration
+                    ) {
+                        url = await MotionCoverStore.shared.cacheRemoteCover(for: songID, from: remoteURL)
+                    } else {
+                        AppLog.log("Motion cover netease dynamic cover absent: \(title)")
+                    }
+                } catch {
+                    AppLog.log("Motion cover netease dynamic cover failed: \(error.localizedDescription)")
+                }
+            }
+
+            guard let self, !Task.isCancelled, self.currentSong?.id == songID else { return }
+            self.updateNowPlaying()
+        }
     }
 
     /// 预分析当前曲目与下一首（仅本地文件），生成这次切歌的衔接计划。

@@ -1071,33 +1071,54 @@ final class OnlineMusicService {
     /// 即使这台设备没有配置第三方音源也能请求。在线歌直接用 externalID；
     /// 本地歌先用标题/歌手搜索匹配。
     func dynamicCoverURL(for song: Song) async throws -> URL? {
+        try await dynamicCoverURL(
+            externalID: song.externalID,
+            providerID: song.onlineProviderID,
+            isOnline: song.source == .online,
+            title: song.title,
+            artist: song.displayArtist,
+            duration: song.duration
+        )
+    }
+
+    /// Value-typed variant. The player preloads covers before a `Song` model
+    /// can cross an `await`, so this is the safe entry point for background use.
+    func dynamicCoverURL(
+        externalID: String?,
+        providerID: String?,
+        isOnline: Bool,
+        title: String,
+        artist: String,
+        duration: TimeInterval
+    ) async throws -> URL? {
         let provider = NeteaseMusicProvider(
             baseURL: URL(string: "https://music.163.com") ?? URL(fileURLWithPath: "/"),
             cookie: ""
         )
-        if song.source == .online,
-           song.onlineProviderID == "netease",
-           let externalID = song.externalID {
-            let url = try await provider.dynamicCoverURL(externalID: externalID)
+        if isOnline,
+           providerID == "netease",
+           let externalID,
+           let id = Int(externalID) {
+            let url = try await provider.dynamicCoverURL(externalID: String(id))
             if url == nil {
-                AppLog.log("Motion cover netease absent by id: \(externalID)")
+                AppLog.log("Motion cover netease absent by id: \(id)")
             }
             return url
         }
 
-        let query = "\(song.title) \(song.displayArtist)"
+        let query = "\(title) \(artist)"
         let page = try await provider.search(query: query, limit: 20, offset: 0)
-        let targetDuration = max(0, song.duration)
+        let targetDuration = max(0, duration)
         let matched = page.tracks.first { track in
-            titleMatches(track.title, song.title)
-                && artistMatches(track.displayArtist, song.displayArtist)
+            titleMatches(track.title, title)
+                && artistMatches(track.displayArtist, artist)
                 && (targetDuration < 1 || abs(track.duration - targetDuration) <= 3)
         } ?? page.tracks.first { track in
-            titleMatches(track.title, song.title)
-                && artistMatches(track.displayArtist, song.displayArtist)
+            titleMatches(track.title, title)
+                && artistMatches(track.displayArtist, artist)
         }
         guard let matched else {
-            AppLog.log("Motion cover netease no search match: \(song.title) / \(song.displayArtist)")
+            AppLog.log("Motion cover netease no search match: \(title) / \(artist)")
             return nil
         }
         let url = try await provider.dynamicCoverURL(externalID: matched.externalID)

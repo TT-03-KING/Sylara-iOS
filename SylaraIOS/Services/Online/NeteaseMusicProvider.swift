@@ -1048,7 +1048,7 @@ extension NeteaseMusicProvider {
             throw OnlineMusicError.notConfigured
         }
         let (data, response) = try await http.postWithResponse(
-            form: signed,
+            form: ["params": signed.params, "encSecKey": signed.encSecKey],
             to: url,
             headers: [
                 "Referer": "https://music.163.com/",
@@ -1083,9 +1083,9 @@ extension NeteaseMusicProvider {
                 let pair = value.split(separator: ";").first.map(String.init) ?? value
                 let parts = pair.split(separator: "=", maxSplits: 1)
                 guard parts.count == 2 else { continue }
-                let name = parts[0].trimmingCharacters(in: .whitespaces)
+                let name = String(parts[0]).trimmingCharacters(in: .whitespaces)
                 if name == "MUSIC_A" || name == "__csrf" {
-                    fields[name] = parts[1].trimmingCharacters(in: .whitespaces)
+                    fields[name] = String(parts[1]).trimmingCharacters(in: .whitespaces)
                 }
             }
         }
