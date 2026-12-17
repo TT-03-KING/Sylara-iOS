@@ -1912,7 +1912,11 @@ final class LibraryStore {
     func markPlayed(_ song: Song) {
         song.lastPlayedAt = Date()
         song.lastPosition = 0
-        persistQuietly("mark played")
+        // 暂停点击不该等一次 SwiftData save。状态已写入模型，持久化放到下一
+        // 个 main-actor 任务，点按的响应路径先返回。
+        Task { @MainActor in
+            persistQuietly("mark played")
+        }
     }
 
     func exportFavorites() throws -> Data {

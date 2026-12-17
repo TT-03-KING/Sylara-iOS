@@ -64,7 +64,12 @@ actor MotionCoverStore {
         inFlight[query.songID] = task
         let result = await task.value
         inFlight[query.songID] = nil
-        if result == nil { misses.insert(query.songID) }
+        if result == nil {
+            misses.insert(query.songID)
+            AppLog.log("Motion cover miss: \(query.title) / \(query.artist)")
+        } else {
+            AppLog.log("Motion cover cached: \(query.title) / \(query.artist) -> \(result?.lastPathComponent ?? "")")
+        }
         return result
     }
 
@@ -125,13 +130,20 @@ actor MotionCoverStore {
         for id in ids where opened < 4 {
             opened += 1
             let html = try await page("album/\(id)", session: session)
-            guard let album = parseAlbum(html) else { continue }
+            guard let album = parseAlbum(html) else {
+                AppLog.log("Motion cover album page unparsed: album=\(id)")
+                continue
+            }
             guard sameRelease(album.title, query.album) || titleMatches(album.title, query.album) else { continue }
             let hasTrack = album.tracks.contains {
                 titleMatches($0.title, query.title) && abs($0.duration - query.duration) <= 6
             }
             guard hasTrack else { continue }
-            if let url = album.tallVideo ?? album.squareVideo { return url }
+            if let url = album.tallVideo ?? album.squareVideo {
+                AppLog.log("Motion cover video found: album=\(id)")
+                return url
+            }
+            AppLog.log("Motion cover album matched but no video: album=\(id)")
         }
         return nil
     }
@@ -154,10 +166,14 @@ actor MotionCoverStore {
 
     private static func parseSearch(_ html: String) -> (albums: [AlbumHit], songs: [SongHit])? {
         guard let sections = sections(from: html) else { return nil }
-        var albums: [AlbumHit] = []
-        var songs: [SongHit] = []
-        var seenAlbums = Set<String>()
-        var seenSongs = Set<String>()
+
+        // Apple Music 把同一个搜索结果拆成多条重复 item：有的只有标题、有的
+        // 只有艺人。这里按 id 聚合，不再要求单条同时有两者。
+        var albumTitles: [String: String] = [:]
+        var albumArtists: [String: [String]] = [:]
+        var songTitles: [String: String] = [:]
+        var songArtists: [String: [String]] = [:]
+        var songAlbumIDs: [String: String] = [:]
 
         for item in sections.flatMap(items) {
             guard let descriptor = item["contentDescriptor"] as? [String: Any],
@@ -167,24 +183,58 @@ actor MotionCoverStore {
                 ?? titles(item["titleLinks"]).first
                 ?? ""
             let artists = titles(item["subtitleLinks"])
-            guard !title.isEmpty, !artists.isEmpty else { continue }
+
             switch kind {
             case "album":
-                if seenAlbums.insert(id).inserted {
-                    albums.append(AlbumHit(id: id, title: title, artists: artists))
+                if !title.isEmpty { albumTitles[id] = title }
+                if !artists.isEmpty {
+                    var existing = albumArtists[id] ?? []
+                    for artist in artists where !existing.contains(artist) {
+                        existing.append(artist)
+                    }
+                    albumArtists[id] = existing
                 }
             case "song":
-                guard let rawURL = descriptor["url"] as? String,
-                      let parts = URLComponents(string: rawURL),
-                      parts.path.contains("/album/"),
-                      let albumID = parts.path.split(separator: "/").last.map(String.init),
-                      Int(albumID) != nil,
-                      seenSongs.insert(id).inserted else { continue }
-                songs.append(SongHit(albumID: albumID, title: title, artists: artists))
+                if !title.isEmpty { songTitles[id] = title }
+                if !artists.isEmpty {
+                    var existing = songArtists[id] ?? []
+                    for artist in artists where !existing.contains(artist) {
+                        existing.append(artist)
+                    }
+                    songArtists[id] = existing
+                }
+                if let rawURL = descriptor["url"] as? String,
+                   let parts = URLComponents(string: rawURL),
+                   parts.path.contains("/album/"),
+                   let albumID = parts.path.split(separator: "/").last.map(String.init),
+                   Int(albumID) != nil {
+                    songAlbumIDs[id] = albumID
+                }
             default:
                 continue
             }
         }
+
+        var albums: [AlbumHit] = []
+        var seenAlbums = Set<String>()
+        for (id, title) in albumTitles {
+            let artists = albumArtists[id] ?? []
+            guard seenAlbums.insert(id).inserted, !title.isEmpty, !artists.isEmpty else { continue }
+            albums.append(AlbumHit(id: id, title: title, artists: artists))
+        }
+
+        var songs: [SongHit] = []
+        var seenSongs = Set<String>()
+        for (id, title) in songTitles {
+            let artists = songArtists[id] ?? []
+            guard seenSongs.insert(id).inserted, !title.isEmpty, !artists.isEmpty,
+                  let albumID = songAlbumIDs[id] else { continue }
+            songs.append(SongHit(albumID: albumID, title: title, artists: artists))
+        }
+
+        AppLog.log(
+            "Motion cover search parsed: albums=\(albums.count) songs=\(songs.count)"
+        )
         return (albums, songs)
     }
 

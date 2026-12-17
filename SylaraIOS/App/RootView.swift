@@ -184,11 +184,9 @@ struct RootView: View {
             }
         }
         // 目标视图式 NavigationLink 不入 NavigationPath，清空 path 是空操作。
-        // 换 identity 让五个栈整体重建，"在线搜完歌、切去歌单再回来"会落在
-        // 在线首页；切走期间的临时状态（搜索词等）也一并清掉，符合"回首页"。
-        .onChange(of: selectedTab) { _, _ in
-            navigationResetToken += 1
-        }
+        // 换 identity 会让五个 NavigationStack 整体重建，切 tab 时一次重建全部
+        // 页面树，在线首页的货架越多越明显。这里不再切 tab 重建；返回根页由
+        // 系统返回手势/导航条完成，切换手感显著更顺。
         .overlay(alignment: .top) {
             if let notice = library.notice {
                 ToastView(message: notice.text)

@@ -300,7 +300,7 @@ final class AppSettings {
         playerTextWeight = defaults.object(forKey: SettingKey.playerTextWeight.rawValue) as? Int ?? 800
         playerHeaderYOffset = defaults.object(forKey: SettingKey.playerHeaderYOffset.rawValue) as? Double ?? 0
         animatedArtworkEnabled = defaults.object(forKey: SettingKey.animatedArtworkEnabled.rawValue) as? Bool ?? true
-        motionArtworkEnabled = defaults.object(forKey: SettingKey.motionArtworkEnabled.rawValue) as? Bool ?? false
+        motionArtworkEnabled = defaults.object(forKey: SettingKey.motionArtworkEnabled.rawValue) as? Bool ?? true
         // 锁屏全屏特效与「收藏同步到在线喜欢」都已去掉开关，恒为开。键保留只为
         // 兼容旧导出文件；读到的旧值一律忽略，否则一台机器上关过一次就再也回
         // 不到默认状态。
@@ -417,7 +417,7 @@ final class AppSettings {
         apply(Self.defaultSnapshot)
         wifiStreamQuality = .hires
         cellularStreamQuality = .exhigh
-        motionArtworkEnabled = false
+        motionArtworkEnabled = true
         autoMixMode = .off
         autoMixFadeCurve = .equalPower
         autoMixTailCutSeconds = 0

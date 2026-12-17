@@ -23,7 +23,7 @@ struct OnlineHorizontalShelf<Content: View>: View {
             }
             .padding(.horizontal, Sp.gutter)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: Sp.m) {
+                LazyHStack(alignment: .top, spacing: Sp.m) {
                     content()
                 }
                 .padding(.horizontal, Sp.gutter)
@@ -40,24 +40,24 @@ struct OnlineShelfCard: View {
     var side: CGFloat = 116
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Sp.xs) {
+        VStack(alignment: .center, spacing: Sp.xs) {
             RemoteArtworkFill(url: artworkURL, cornerRadius: Rd.card, symbolSize: 20)
                 .frame(width: side, height: side)
             Text(title)
                 .font(Ty.rowSubtitle)
                 .foregroundStyle(.primary)
                 .lineLimit(2)
-                .multilineTextAlignment(.leading)
-                .frame(width: side, alignment: .leading)
+                .multilineTextAlignment(.center)
+                .frame(width: side, alignment: .center)
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(Ty.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .frame(width: side, alignment: .leading)
+                    .frame(width: side, alignment: .center)
             }
         }
-        .frame(width: side, alignment: .leading)
+        .frame(width: side, alignment: .center)
     }
 }
 
@@ -180,7 +180,7 @@ struct OnlineAlbumDetailView: View {
             LazyVStack(spacing: 0) {
                 HStack(alignment: .top, spacing: Sp.m) {
                     RemoteArtwork(url: album.coverURL, side: 96)
-                    VStack(alignment: .leading, spacing: Sp.xs) {
+                    VStack(alignment: .center, spacing: Sp.xs) {
                         Text(album.name)
                             .font(Ty.rowTitle)
                             .lineLimit(2)

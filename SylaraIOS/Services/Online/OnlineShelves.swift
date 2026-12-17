@@ -37,7 +37,7 @@ extension OnlineChart {
 
 extension NeteaseMusicProvider {
     func homeBanners() async throws -> [OnlineBanner] {
-        let root = try await browseData("v1/banner", query: ["type": "0"])
+        let root = try await browseData("v2/banner/get", query: ["clientType": "iphone"])
         let items = root["banners"] as? [[String: Any]] ?? []
         return items.compactMap { item in
             guard let id = stringValue(item["bannerId"]) ?? stringValue(item["targetId"]) else { return nil }
@@ -129,14 +129,14 @@ extension NeteaseMusicProvider {
     }
 
     func hotPlaylists(limit: Int = 12) async throws -> [NeteasePlaylist] {
-        let root = try await browseData("playlist/hot", query: ["limit": "\(limit)"])
+        let root = try await browseData("playlist/list", query: ["cat": "全部", "limit": "\(limit)", "offset": "0", "order": "hot"])
         let items = root["playlists"] as? [[String: Any]] ?? []
         return items.compactMap { playlist(from: $0) }
     }
 
     func categoryPlaylists(category: String, limit: Int = 30) async throws -> [NeteasePlaylist] {
         let root = try await browseData(
-            "top/playlist",
+            "playlist/list",
             query: ["cat": category, "limit": "\(limit)", "offset": "0", "order": "hot"]
         )
         let items = root["playlists"] as? [[String: Any]] ?? []

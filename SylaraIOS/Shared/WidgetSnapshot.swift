@@ -154,14 +154,18 @@ enum WidgetSnapshotStore {
     static func write(_ snapshot: WidgetSnapshot) {
         var snapshot = snapshot
         snapshot.updatedAt = Date()
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        for container in containerURLs {
-            try? data.write(
-                to: container.appendingPathComponent(snapshotFileName),
-                options: .atomic
-            )
+        // 播放页点击暂停/切歌时同步写 App Group 文件并刷新 timelines，会让
+        // 主线程多等一拍。编码和文件 IO 都在后台做，WidgetCenter 本身可跨线程。
+        Task.detached(priority: .utility) {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            for container in containerURLs {
+                try? data.write(
+                    to: container.appendingPathComponent(snapshotFileName),
+                    options: .atomic
+                )
+            }
+            WidgetCenter.shared.reloadAllTimelines()
         }
-        WidgetCenter.shared.reloadAllTimelines()
     }
 
     /// 扩展按文件名找封面：可能在任意一个可读容器里。

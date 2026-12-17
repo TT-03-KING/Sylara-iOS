@@ -47,6 +47,8 @@ struct OnlineHomeView: View {
                         .padding(.horizontal, Sp.gutter)
                 }
 
+                categoriesSection
+
                 if !online.banners.isEmpty {
                     OnlineBannerCarousel(banners: online.banners)
                 }
@@ -58,8 +60,6 @@ struct OnlineHomeView: View {
                 if !online.newAlbums.isEmpty {
                     newAlbumsSection
                 }
-
-                categoriesSection
 
                 if !online.toplists.isEmpty {
                     toplistsSection
@@ -76,11 +76,6 @@ struct OnlineHomeView: View {
                 // Shown whenever there is an account, even with nothing in it:
                 // that is where the create button lives, and hiding the section
                 // on an empty account left no way to make the first playlist.
-                if online.session.isLoggedIn
-                    || !online.myPlaylists.isEmpty
-                    || !online.recentTracks.isEmpty {
-                    myPlaylistsSection
-                }
             }
             .padding(.top, Sp.xs)
             .padding(.bottom, Sp.xxl)
@@ -357,7 +352,7 @@ struct OnlineHomeView: View {
                 .font(Ty.sectionTitle)
                 .padding(.horizontal, Sp.gutter)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Sp.s) {
+                LazyHStack(spacing: Sp.s) {
                     ForEach(OnlineHomeCategories.all) { item in
                         NavigationLink {
                             OnlineCategoryView(category: item.title)
