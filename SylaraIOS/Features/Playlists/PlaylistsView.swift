@@ -160,6 +160,41 @@ struct PlaylistsView: View {
         }
     }
 
+    private let onlinePlaylistColumns = Array(
+        repeating: GridItem(.flexible(), spacing: Sp.m),
+        count: 3
+    )
+
+    /// 在线歌单沿用首页/货架的三列大封面卡片。
+    @ViewBuilder
+    private var onlinePlaylistCards: some View {
+        LazyVGrid(columns: onlinePlaylistColumns, spacing: Sp.l) {
+            ForEach(online.myPlaylists) { playlist in
+                NavigationLink {
+                    OnlinePlaylistDetailView(playlist: playlist)
+                } label: {
+                    OnlineGridCard(
+                        artworkURL: playlist.coverURL,
+                        title: playlist.displayName
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            if !online.recentTracks.isEmpty {
+                NavigationLink {
+                    OnlineRecentView()
+                } label: {
+                    OnlineGridCard(
+                        artworkURL: online.recentTracks.first?.artworkURL,
+                        title: "最近播放"
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, Sp.gutter)
+    }
+
     private var coverPickerBinding: Binding<Bool> {
         Binding(
             get: { coverPickerPlaylist != nil },
@@ -174,24 +209,10 @@ struct PlaylistsView: View {
             List {
                 if online.isEnabled {
                     Section("在线歌单") {
-                        ForEach(online.myPlaylists) { playlist in
-                            NavigationLink {
-                                OnlinePlaylistDetailView(playlist: playlist)
-                            } label: {
-                                OnlinePlaylistRow(playlist: playlist)
-                            }
+                        onlinePlaylistCards
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
-                        }
-                        if !online.recentTracks.isEmpty {
-                            NavigationLink {
-                                OnlineRecentView()
-                            } label: {
-                                OnlineRecentRow()
-                            }
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                        }
+                            .listRowInsets(EdgeInsets())
                     }
                 }
 
@@ -235,22 +256,9 @@ struct PlaylistsView: View {
                         Text("在线歌单")
                             .font(Ty.sectionTitle)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        ForEach(online.myPlaylists) { playlist in
-                            NavigationLink {
-                                OnlinePlaylistDetailView(playlist: playlist)
-                            } label: {
-                                OnlinePlaylistRow(playlist: playlist)
-                            }
-                        }
-                        if !online.recentTracks.isEmpty {
-                            NavigationLink {
-                                OnlineRecentView()
-                            } label: {
-                                OnlineRecentRow()
-                            }
-                        }
+                            .padding(.horizontal, Sp.gutter)
+                        onlinePlaylistCards
                     }
-                    .padding(.horizontal, Sp.gutter)
                 }
 
                 Text("本地歌单")

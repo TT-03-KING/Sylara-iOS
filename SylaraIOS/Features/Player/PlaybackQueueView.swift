@@ -178,6 +178,14 @@ struct PlaybackQueueContent: View {
         )
         .offset(y: verticalOffset(index: index, id: entry.id))
         .zIndex(isDragging ? 1 : 0)
+        // 队列行可以直接点播；长按/拖动排序仍由上面的 UIKit 手势负责。
+        .onTapGesture {
+            guard !isDragging else { return }
+            player.playQueueIndex(entry.index)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(entry.song.title)，\(entry.song.displayArtist)")
+        .accessibilityHint("轻点播放这首歌")
     }
 
     private func beginDrag(at index: Int, entries: [QueueEntry]) {

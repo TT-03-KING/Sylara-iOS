@@ -7,6 +7,9 @@ struct OnlineBanner: Identifiable, Equatable, Sendable {
     var title: String
     var imageURL: URL?
     var targetURL: URL?
+    /// targetId / targetType 与网易云官方语义一致：1000 是歌单，3000 是网页活动。
+    var targetID: String?
+    var targetType: Int?
 }
 
 struct OnlineAlbumSummary: Identifiable, Equatable, Sendable {
@@ -48,7 +51,9 @@ extension NeteaseMusicProvider {
                 id: id,
                 title: title,
                 imageURL: httpsURL(image),
-                targetURL: target.flatMap(URL.init(string:))?.upgradedToHTTPS
+                targetURL: target.flatMap(URL.init(string:))?.upgradedToHTTPS,
+                targetID: stringValue(item["targetId"]),
+                targetType: (item["targetType"] as? Int) ?? Int(stringValue(item["targetType"]) ?? "")
             )
         }
     }

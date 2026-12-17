@@ -40,6 +40,12 @@ actor MotionCoverStore {
         directory = support.appendingPathComponent("MotionCovers", isDirectory: true)
     }
 
+    /// 只查本地已缓存的动态封面；锁屏动画封面用它，不发网络请求。
+    func cachedAssetURL(for songID: UUID) async -> URL? {
+        let destination = directory.appendingPathComponent("\(songID.uuidString).mp4")
+        return FileManager.default.fileExists(atPath: destination.path) ? destination : nil
+    }
+
     func asset(for query: MotionCoverQuery) async -> URL? {
         let destination = directory.appendingPathComponent("\(query.songID.uuidString).mp4")
         if FileManager.default.fileExists(atPath: destination.path) {

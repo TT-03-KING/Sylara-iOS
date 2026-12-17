@@ -192,7 +192,7 @@ struct NeteaseAccount: Sendable, Equatable {
 ///
 /// Not to be confused with the app's own `Playlist` model: this one lives on the
 /// account, is read-only here, and its tracks are streamed rather than stored.
-struct NeteasePlaylist: Identifiable, Sendable, Equatable {
+struct NeteasePlaylist: Identifiable, Sendable, Equatable, Hashable {
     let id: String
     var name: String
     var coverURL: URL?

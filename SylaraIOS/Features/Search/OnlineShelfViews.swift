@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import WebKit
 
 // MARK: - 通用货架组件
 
@@ -66,6 +67,8 @@ struct OnlineBannerCarousel: View {
     let banners: [OnlineBanner]
 
     @State private var page = 0
+    @State private var webTarget: IdentifiableURL?
+    @State private var playlistTarget: NeteasePlaylist?
 
     var body: some View {
         if !banners.isEmpty {
@@ -79,6 +82,27 @@ struct OnlineBannerCarousel: View {
             .frame(height: 156)
             .clipShape(RoundedRectangle(cornerRadius: Rd.card, style: .continuous))
             .padding(.horizontal, Sp.gutter)
+            .sheet(item: $webTarget) { target in
+                OnlineWebViewSheet(url: target.url)
+            }
+            .navigationDestination(item: $playlistTarget) { playlist in
+                OnlinePlaylistDetailView(playlist: playlist)
+            }
+        }
+    }
+
+    private func openTarget(_ banner: OnlineBanner) {
+        if banner.targetType == 1000, let id = banner.targetID, Int(id) != nil {
+            playlistTarget = NeteasePlaylist(
+                id: id,
+                name: banner.title.isEmpty ? "推荐歌单" : banner.title,
+                coverURL: banner.imageURL,
+                trackCount: 0,
+                creatorID: 0,
+                isOwned: false
+            )
+        } else if let url = banner.targetURL {
+            webTarget = IdentifiableURL(url: url)
         }
     }
 
@@ -116,12 +140,48 @@ struct OnlineBannerCarousel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
 
-        if let url = banner.targetURL {
-            Link(destination: url) { content }
-        } else {
-            content
+        Button {
+            openTarget(banner)
+        } label: { content }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct IdentifiableURL: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+/// 站内打开 Banner / 活动网页，不再跳出 Safari。
+struct OnlineWebViewSheet: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            OnlineWebView(url: url)
+                .ignoresSafeArea(.container, edges: .bottom)
+                .navigationTitle("活动")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("关闭") { dismiss() }
+                    }
+                }
         }
     }
+}
+
+private struct OnlineWebView: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> WKWebView {
+        let view = WKWebView()
+        view.load(URLRequest(url: url))
+        return view
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
 // MARK: - 专辑详情

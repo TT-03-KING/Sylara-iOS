@@ -376,6 +376,12 @@ final class NowPlayingService {
             },
             videoAssetFileURLRequestHandler: { [weak self] _, completion in
                 Task { @MainActor [weak self] in
+                    // 播放页已经下载到的 Apple Music 动态封面优先给锁屏：
+                    // 同一素材，不额外生成静态循环视频。
+                    if let motionURL = await MotionCoverStore.shared.cachedAssetURL(for: songID) {
+                        completion(motionURL)
+                        return
+                    }
                     // The lock screen wanted this song's video: that is the moment
                     // the (expensive) encoder is worth running at all.
                     self?.scheduleArtworkWarmup(
