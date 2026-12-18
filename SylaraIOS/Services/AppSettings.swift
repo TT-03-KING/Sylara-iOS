@@ -136,6 +136,11 @@ final class AppSettings {
     var animatedArtworkEnabled: Bool {
         didSet { defaults.set(animatedArtworkEnabled, forKey: SettingKey.animatedArtworkEnabled.rawValue) }
     }
+    /// 锁屏动画封面合成实验档位：off（正常管线）/ A（封面铺满画布）/ B（居中+洋红标记带）/ C（居中+氛围带）。
+    /// 切换档位立即生效——档位在 payload 签名里，变化会重建 nowPlayingInfo。
+    var animatedArtworkTestVariant: String {
+        didSet { defaults.set(animatedArtworkTestVariant, forKey: SettingKey.animatedArtworkTestVariant.rawValue) }
+    }
     /// 实验性动态封面：用歌名/歌手/专辑在 Apple Music 网页匹配并下载动态封面。
     var motionArtworkEnabled: Bool {
         didSet { defaults.set(motionArtworkEnabled, forKey: SettingKey.motionArtworkEnabled.rawValue) }
@@ -300,6 +305,7 @@ final class AppSettings {
         playerTextWeight = defaults.object(forKey: SettingKey.playerTextWeight.rawValue) as? Int ?? 800
         playerHeaderYOffset = defaults.object(forKey: SettingKey.playerHeaderYOffset.rawValue) as? Double ?? 0
         animatedArtworkEnabled = defaults.object(forKey: SettingKey.animatedArtworkEnabled.rawValue) as? Bool ?? true
+        animatedArtworkTestVariant = defaults.string(forKey: SettingKey.animatedArtworkTestVariant.rawValue) ?? "off"
         motionArtworkEnabled = defaults.object(forKey: SettingKey.motionArtworkEnabled.rawValue) as? Bool ?? true
         // 锁屏全屏特效与「收藏同步到在线喜欢」都已去掉开关，恒为开。键保留只为
         // 兼容旧导出文件；读到的旧值一律忽略，否则一台机器上关过一次就再也回

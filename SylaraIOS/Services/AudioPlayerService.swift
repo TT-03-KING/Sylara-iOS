@@ -3129,7 +3129,8 @@ final class AudioPlayerService {
             duration: duration,
             rate: nowPlayingRate,
             lyrics: systemLyrics,
-            subtitleLyric: currentLyricText
+            subtitleLyric: currentLyricText,
+            testVariant: settings.animatedArtworkTestVariant
         )
     }
 

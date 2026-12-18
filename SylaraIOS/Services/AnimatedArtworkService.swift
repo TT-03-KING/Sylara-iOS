@@ -8,9 +8,10 @@ enum AnimatedArtworkAspect: String {
     case square = "1x1"
     case tall = "3x4"
 
-    // v13: 羽化定为 3.5% / 3.5%，封面主体完整、边缘柔和过渡到主题色；
-    // 并让旧海报 / 3:4 合成视频 / 预览图重新生成。
-    static let rendererVersion = "v13"
+    // v14: 上下主题色带改为由弱到强的渐变，消除与封面之间的色块割裂；
+    // 羽化曲线仍为 3.5% / 3.5%，封面主体完整。升版让旧海报 / 3:4 合成
+    // 视频 / 预览图全部重新生成，三者始终使用同一条曲线。
+    static let rendererVersion = "v14"
 
     /// 3:4 锁屏封面的上下羽化高度（占封面高度比例）。
     ///
@@ -501,11 +502,33 @@ actor AnimatedArtworkService {
         )
     }
 
+    /// 把主题色按亮度系数压暗，色相与饱和度比例不变。
+    ///
+    /// 上下留白的边缘用压暗主题色而不是黑色：黑色会让照片背景变成一条死黑带，
+    /// 和封面的暖色接不上；同色相压暗则保持整体色调统一，越靠近封面越亮。
+    private nonisolated static func dimmed(_ color: UIColor, brightness factor: CGFloat) -> UIColor {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return color }
+        let k = max(0, min(1, factor))
+        return UIColor(red: red * k, green: green * k, blue: blue * k, alpha: alpha)
+    }
+
     /// 锁屏封面的主题色画布。
     ///
-    /// 上下留白直接铺主题色纯色带（顶部较深托住时钟，底部较暖有主题感），
-    /// 中间被封面盖住的区域在两条纯色带之间平滑过渡。封面再按羽化曲线淡入
-    /// 到主题色，于是上下边缘是“封面 → 主题色”的柔和过渡，而不是暗带或硬边。
+    /// v13 时上下留白是两条**纯色带**（0→topEnd 恒为 topColor、bottomStart→1
+    /// 恒为 bottomColor），和封面主体的亮度落差很大，看起来像两条色块硬贴在
+    /// 照片上下——这就是“割裂”。现在改为从屏幕边缘到封面由弱到强的渐变：
+    /// 两端只做轻微压暗（80%→90%→100%），全程保持封面同色相、强度贴近封面，
+    /// 既不发黑也不跳色，正好接住封面按羽化曲线淡出的边缘。
+    ///
+    /// 注意弱端不能压太狠：色相再对，一旦压到接近黑，强弱两端看起来就一样了，
+    /// 渐变等于白做——这是实际渲染图发现的坑。
+    ///
+    /// 这条曲线被静态海报、锁屏预览图、3:4 动态合成视频三处共用，改这里即可
+    /// 三处同步；配合 rendererVersion 升版让旧缓存全部失效。
     nonisolated static func themeCanvas(
         size: CGSize,
         coverRect: CGRect,
@@ -520,6 +543,10 @@ actor AnimatedArtworkService {
         let height = max(size.height, 1)
         let topEnd = min(size.height, coverRect.minY + topMaskHeight)
         let bottomStart = max(0, coverRect.maxY - bottomMaskHeight)
+        // 弱端只压到 80% 亮度：仍是可辨识的封面同色相，不会黑到看不见变化。
+        // 用户要的是“和封面主题色强度一致”的柔和起伏，不是压暗成黑带——
+        // 黑色端无论强弱都看不出区别，反而又变回一条色块。
+        let edgeBrightness: CGFloat = 0.80
         var stops: [(CGFloat, UIColor)] = []
         func add(_ location: CGFloat, _ color: UIColor) {
             let clamped = max(0, min(1, location))
@@ -529,10 +556,12 @@ actor AnimatedArtworkService {
             }
             stops.append((clamped, color))
         }
-        add(0, topColor)
+        add(0, dimmed(topColor, brightness: edgeBrightness))
+        add(min(topEnd, height) / height * 0.55, dimmed(topColor, brightness: 0.90))
         add(topEnd / height, topColor)
         add(bottomStart / height, bottomColor)
-        add(1, bottomColor)
+        add(bottomStart / height + (1 - bottomStart / height) * 0.45, dimmed(bottomColor, brightness: 0.90))
+        add(1, dimmed(bottomColor, brightness: edgeBrightness))
         let locations = stops.map { $0.0 }
         let colors = stops.map { $0.1.cgColor } as CFArray
         return UIGraphicsImageRenderer(size: size, format: format).image { context in

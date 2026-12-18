@@ -239,7 +239,18 @@ final class Song {
         if let mediaLibraryID {
             return "media-\(mediaLibraryID)"
         }
-        return "empty"
+        // 在线歌没有 artworkData 也没有 mediaLibraryID，旧版统一返回 "empty"，
+        // 于是所有在线歌共用一个缓存身份：锁屏 static artwork、widget 封面导出
+        // 谁最后写入谁覆盖，表现为“compact/控制中心显示上一首，全屏显示当前首”
+        // （全屏走 songID 所以正确）。改用 externalID 派生唯一 key；覆盖不到的
+        // 情况再退回封面 URL，最后才用 song.id 兜底，保证每首歌互不串台。
+        if let externalID, !externalID.isEmpty {
+            return "online-\(onlineProviderID ?? "netease")-\(externalID)"
+        }
+        if let onlineArtworkURL, !onlineArtworkURL.isEmpty {
+            return "onlineurl-\(onlineArtworkURL)"
+        }
+        return "song-\(id.uuidString)"
     }
 
     private var songKey: UUID { id }

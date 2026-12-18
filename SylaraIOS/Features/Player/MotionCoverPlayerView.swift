@@ -124,9 +124,16 @@ final class MotionCoverPlayerCache {
         player.isMuted = true
         player.preventsDisplaySleepDuringVideoPlayback = false
         player.allowsExternalPlayback = false
-        // 封面只是画面装饰：进后台允许系统暂停视频渲染，绝不让它为了“保活”
-        // 去占用/争抢主播放器的音频会话。
-        player.audiovisualBackgroundPlaybackPolicy = .pauses
+        // 动态封面要“一直在播”：下拉锁屏/切后台时若让系统暂停（.pauses），
+        // 回前台 AVPlayerLayer 需要重新起播到第 1 帧，那一瞬会露出底下的静态
+        // 封面，就是用户看到的“闪一下”。改为 .continuesIfPossible 让时钟在
+        // 后台继续走，回前台图层手上已有当前帧，无需重新起播。
+        //
+        // 代价只是这一个静音、720p、几秒循环的解码，且：
+        // - isMuted = true + 素材无音轨，不占也不争抢主播放器的音频会话；
+        // - preventsDisplaySleepDuringVideoPlayback = false，不阻止系统锁屏休眠；
+        // - 只有 attachedURLs 里的播放器会被保留播放，离屏的一律 pause 释放资源。
+        player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         player.actionAtItemEnd = .none
         players[url] = player
         observers[url] = NotificationCenter.default.addObserver(
@@ -143,8 +150,15 @@ final class MotionCoverPlayerCache {
         return player
     }
 
-    /// 从后台/锁屏回来时，只恢复仍挂在图层上的播放器。视频源已是全关键帧，
-    /// 续播不需要从第 0 帧重解码，不会再出现空白帧。
+    /// 从后台/锁屏回来时，只恢复仍挂在图层上的播放器。
+    ///
+    /// player(for:) 已把后台策略设为 .continuesIfPossible：下拉锁屏期间播放器
+    /// 时钟继续走，回前台时 AVPlayerLayer 手上就有当前帧，不必重新起播。此时
+    /// 这里通常空转（timeControlStatus 仍是 .playing），正是“不闪一帧”的关键。
+    /// 只有系统因资源紧张仍暂停了播放器时才补一次 play()。
+    ///
+    /// 视频源已是全关键帧，续播不需要从第 0 帧重解码；停在末尾时先 seek 回
+    /// 开头再播，等待 seek 完成，避免 play() 抢在 seek 前把画面卡在中间帧。
     private func resumeAttachedPlayersIfNeeded() {
         for url in attachedURLs {
             guard let player = players[url] else { continue }
