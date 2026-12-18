@@ -176,16 +176,27 @@ final class NowPlayingService {
         // payload it is the wrong place to spend it. A miss defers to
         // `scheduleArtworkFallback`, which decodes at the right size off the main
         // thread.
-        let artworkImage = ArtworkImageCache.shared.image(for: song)
-        if let image = artworkImage {
+        // 只把「2048 全分辨率」那档当作就绪：缓存里可能只有页面背景 600 / 播放页
+        // 900 的列表图（解码快、先落缓存），拿它去生成锁屏 3:4 预览与静态循环
+        // 视频会被放大 1.5~2 倍，而且 animated artwork / 静态视频都按歌曲缓存，
+        // 一旦小图版本先生成就会一直沿用——「同一张专辑有的糊有的清」就是这么来的。
+        // 只有小图时先拿它当静态图占位，再异步补 2048，落地后重建换全清版。
+        if let image = ArtworkImageCache.shared.lockScreenImage(for: song) {
             applyArtwork(image, for: song, to: &info)
         } else {
-            // 必须放一个中性占位：payload 不带 artwork 键时，锁屏 compact /
-            // 控制中心会沿用上一首的封面，直到解码完成才换——这正是“封面是
-            // 上一首、全屏是当前首”的来源（全屏走 animated artwork 按 songID
-            // 取，所以一直正确）。占位是灰色方块，没有可辨识内容，解码落地后
-            // rebuildWithArtworkIfCurrent 立刻替换，视觉上只是一瞬。
-            info[MPMediaItemPropertyArtwork] = placeholderArtwork
+            if let small = ArtworkImageCache.shared.image(for: song) {
+                info[MPMediaItemPropertyArtwork] = staticArtwork(
+                    for: small,
+                    artworkKey: song.artworkCacheKey
+                )
+            } else {
+                // 必须放一个中性占位：payload 不带 artwork 键时，锁屏 compact /
+                // 控制中心会沿用上一首的封面，直到解码完成才换——这正是“封面是
+                // 上一首、全屏是当前首”的来源（全屏走 animated artwork 按 songID
+                // 取，所以一直正确）。占位是灰色方块，没有可辨识内容，解码落地后
+                // rebuildWithArtworkIfCurrent 立刻替换，视觉上只是一瞬。
+                info[MPMediaItemPropertyArtwork] = placeholderArtwork
+            }
             scheduleArtworkFallback(for: song)
         }
         commandCenter.likeCommand.isActive = song.isFavorite
@@ -255,14 +266,18 @@ final class NowPlayingService {
     }
 
     private func staticArtwork(for image: UIImage, artworkKey: String) -> MPMediaItemArtwork {
-        if let cached = staticArtworkCache[artworkKey] {
+        // 尺寸进缓存键：小图（600/900）占位与 2048 版本必须分开缓存，否则
+        // 2048 到达后仍会命中旧的小图 MPMediaItemArtwork。
+        let side = Int(max(image.size.width, image.size.height))
+        let key = "\(artworkKey)-\(side)"
+        if let cached = staticArtworkCache[key] {
             return cached
         }
         let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         if staticArtworkCache.count >= Self.animatedArtworkCacheLimit * 2 {
             staticArtworkCache.removeAll()
         }
-        staticArtworkCache[artworkKey] = artwork
+        staticArtworkCache[key] = artwork
         return artwork
     }
 
@@ -433,7 +448,11 @@ final class NowPlayingService {
         // 封面从"未就绪"变成"已就绪"时必须换新 ID，系统才会重新调用视频
         // handler 拿到真正的动态 mp4，而不是沿用旧的静态循环视频。
         let motionSuffix = MotionCoverStore.cachedFileURL(for: songID) != nil ? "-motion" : ""
-        let cacheKey = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion)\(motionSuffix)"
+        // 图片边长进 cacheKey：小图（600/900）版本与 2048 版本必须分开缓存，
+        // 否则 2048 到了之后会命中旧的小图 animated artwork（糊 preview + 糊视频）。
+        let imageSide = image.cgImage.map { max($0.width, $0.height) }
+            ?? Int(max(image.size.width, image.size.height))
+        let cacheKey = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion)\(motionSuffix)-\(imageSide)"
         if let cached = animatedArtworkCache[cacheKey] {
             return cached
         }

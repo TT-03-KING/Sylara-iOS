@@ -51,6 +51,13 @@ final class ArtworkImageCache {
         return nil
     }
 
+    /// 只取「全分辨率（锁屏级 2048）」那一档缓存；小尺寸的列表/背景图（600/900）
+    /// 算未就绪。锁屏 3:4 预览与静态循环视频必须用 2048 封面生成——拿小图放大
+    /// 会被 1412 画布放大 1.5 倍以上，糊，而且 animated artwork 会按歌曲缓存锁死。
+    func lockScreenImage(for song: Song) -> UIImage? {
+        images.object(forKey: imageKey(for: song, maxSide: AnimatedArtworkAspect.lockScreenArtworkSide))
+    }
+
     /// Decodes, downscales and caches cover art away from the main thread.
     func imageAsync(for song: Song, maxSide: CGFloat) async -> UIImage? {
         let key = imageKey(for: song, maxSide: maxSide)

@@ -257,7 +257,10 @@ actor AnimatedArtworkService {
         image: CGImage,
         aspect: AnimatedArtworkAspect
     ) async -> URL? {
-        let key = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion)"
+        // 缓存键带图片边长：600/900 小图生成的静态循环视频不能顶替 2048 的，
+        // 否则后面即使拿到 2048 封面也会命中旧的小图视频（锁屏一直糊）。
+        let imageSide = max(image.width, image.height)
+        let key = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion)-\(imageSide)"
         if let cached = generatedURLs[key],
            Self.isUsableVideoFile(cached) {
             return cached

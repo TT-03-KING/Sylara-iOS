@@ -1383,7 +1383,9 @@ final class AudioPlayerService {
         // The now-playing payload looks the cover up synchronously and cannot wait
         // for a decode, so anything not already cached is decoded now — while the
         // song is starting — and the payload is rebuilt when it lands.
-        if ArtworkImageCache.shared.image(for: song) == nil {
+        // 必须以「2048 全分辨率那把」为准：缓存里只有 600/900 的列表图不算就绪，
+        // 否则锁屏会拿小图生成 3:4 预览/静态视频（放大糊，且被缓存锁死）。
+        if ArtworkImageCache.shared.lockScreenImage(for: song) == nil {
             warmArtwork(for: song)
         }
         // Always the position the caller asked for. An earlier version resumed
