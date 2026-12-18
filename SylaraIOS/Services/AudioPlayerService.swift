@@ -163,8 +163,6 @@ final class AudioPlayerService {
     @ObservationIgnored private var backend: PlaybackBackend = .none
     /// 当前在线流的地址与 asset 是否开了精确 timing。起播用普通 asset 保证速度，
     /// 第一次拖动时再用精确 asset 重建，代价只落在 seek 那一刻。
-    @ObservationIgnored private var currentStreamURL: URL?
-    @ObservationIgnored private var currentAssetUsesPreciseTiming = false
     /// 缓冲超时降档只重试一次，避免慢网下无限换 URL。
     @ObservationIgnored private var onlineQualityRetryCount = 0
     @ObservationIgnored private var playbackAnchorTime: TimeInterval = 0
@@ -245,6 +243,8 @@ final class AudioPlayerService {
     @ObservationIgnored private var isSeekInFlight = false
     /// Force-finishes a seek whose completion block never runs.
     @ObservationIgnored private var seekWatchdog: Task<Void, Never>?
+    /// 本次拖动的近似 seek 校正次数（最多 1 次），新拖动开始时清零。
+    @ObservationIgnored private var seekCorrections = 0
     /// Whether the song was playing when the in-flight seek paused it.
     ///
     /// `seek(to:)` pauses before moving so the decoder flushes; this is what the
@@ -792,6 +792,7 @@ final class AudioPlayerService {
             return
         }
         lastSeekRequestTime = now
+        seekCorrections = 0
         currentTime = target
         syncPlaybackAnchor()
         updateWidgetSnapshot(force: true)
@@ -813,13 +814,11 @@ final class AudioPlayerService {
                 isPreviewingSeek = true
                 return
             }
-            if currentSong?.source == .online,
-               !currentAssetUsesPreciseTiming,
-               let url = currentStreamURL {
-                rebuildForPreciseSeek(url: url, target: target)
-            } else {
-                seekInPlace(to: target)
-            }
+            // 网络流不再“首次拖动就重建 precise asset”：远程 FLAC 加 precise
+            // 标志要重新解析整个文件，弱网下要么等 8 秒以上、要么直接报
+            // “无法完成此操作”（AVPlayerItem failed）。统一原地 seek；
+            // 近似访问的落点偏差由 `finishSeeking` 里的校正 seek 兜底。
+            seekInPlace(to: target)
         case .systemPlayer:
             // The system player starts its own transition to the new position
             // asynchronously and the timer keeps reporting the old one for up to
@@ -842,39 +841,6 @@ final class AudioPlayerService {
             positionRevision += 1
         }
         updateNowPlaying()
-    }
-
-    /// 在线流第一次拖动时，用精确 timing 的 asset 重建播放器。
-    ///
-    /// 起播用普通 asset 保证速度；这里只在 seek 时付一次精确解析的代价。
-    /// 重建后沿用 ready-gating：新 item 就绪后由 `applyPendingStartPosition`
-    /// 应用目标位置并恢复播放。
-    private func rebuildForPreciseSeek(url: URL, target: TimeInterval) {
-        guard let song = currentSong else { return }
-        let wasPlaying = isPlaying || (avPlayer?.rate ?? 0) > 0
-        seekToken += 1
-        isSeekInFlight = true
-        isRebuildingForSeek = true
-        isPreviewingSeek = true
-        pendingSeekWasPlaying = wasPlaying
-        currentTime = target
-        syncPlaybackAnchor()
-        AppLog.log(
-            "Seek rebuild with precise asset at \(String(format: "%.2f", target))s "
-                + "(wasPlaying=\(wasPlaying))"
-        )
-        prepareAVPlayer(
-            url: url,
-            song: song,
-            startAt: target,
-            autoplay: wasPlaying,
-            preciseTiming: true,
-            forSeek: true
-        )
-        // 重建后的 item 若一直不就绪，看门狗要能把预览/重建标记收回来。
-        armSeekWatchdog(token: seekToken)
-        positionRevision += 1
-        updateLyricIndex()
     }
 
     /// In-place seek.
@@ -930,6 +896,7 @@ final class AudioPlayerService {
         isSeekInFlight = false
         seekTarget = nil
         nearEndTickCount = 0
+        seekCorrections = 0
         // Bumping the token invalidates a completion that is still in flight, so
         // it cannot resettle the position of the song that replaced it.
         seekToken += 1
@@ -938,8 +905,11 @@ final class AudioPlayerService {
     /// Force-finishes a seek whose completion never arrived.
     private func armSeekWatchdog(token: Int) {
         seekWatchdog?.cancel()
+        // 网络流的 seek 要从目标偏移重新拉数据，弱网下 2.5s 常常不够；提前
+        // 强制结束会把播放恢复到旧位置。本地文件保持 2.5s，网络流放宽到 6s。
+        let timeout: UInt64 = currentSong?.source == .online ? 6_000_000_000 : 2_500_000_000
         seekWatchdog = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            try? await Task.sleep(nanoseconds: timeout)
             guard !Task.isCancelled, let self, self.isSeekInFlight, token == self.seekToken else {
                 return
             }
@@ -1018,6 +988,20 @@ final class AudioPlayerService {
             updateLyricIndex()
             resumeIfNeeded(resumePlayback)
             updateNowPlayingElapsed()
+            return
+        }
+        // 网络流用普通 asset，seek 是近似随机访问：落点偏差超过 1.5s 时补一次
+        // 校正 seek（每次拖动最多一次），避免“时钟到了、声音没到”的旧毛病
+        // 在去掉 precise 重建后回来。
+        if completed,
+           currentSong?.source == .online,
+           seekCorrections < 1,
+           abs(drift) > 1.5 {
+            seekCorrections += 1
+            AppLog.log(
+                "Seek drift \(String(format: "%+.2f", drift))s exceeds tolerance; correcting once"
+            )
+            seekInPlace(to: requested)
             return
         }
         currentTime = landed
@@ -1564,19 +1548,14 @@ final class AudioPlayerService {
         song: Song,
         startAt: TimeInterval,
         autoplay: Bool,
-        preciseTiming: Bool = true,
-        forSeek: Bool = false
+        preciseTiming: Bool = true
     ) {
         AppLog.log(
-            "Preparing AVPlayer: \(url.absoluteString) precise=\(preciseTiming) forSeek=\(forSeek)"
+            "Preparing AVPlayer: \(url.absoluteString) precise=\(preciseTiming)"
         )
-        if !forSeek {
-            carryOverPlayerForCrossfade()
-        }
+        carryOverPlayerForCrossfade()
         teardownCurrentBackend()
         crossfadeTriggered = false
-        currentStreamURL = url
-        currentAssetUsesPreciseTiming = preciseTiming
         // Precise timing, not approximate.
         //
         // `AVURLAssetPreferPreciseDurationAndTimingKey` is what makes random access
@@ -1591,11 +1570,12 @@ final class AudioPlayerService {
         // reports. The flag makes AVFoundation parse enough of the stream to seek
         // precisely.
         //
-        // Online streams start with `preciseTiming: false`: a remote FLAC asset
-        // with the precise flag can stay `.unknown` until a large part of the
-        // file has downloaded, which made Wi-Fi playback wait far too long.
-        // The first drag instead rebuilds the item with the precise asset
-        // (`rebuildForPreciseSeek`), so accuracy is paid for only when seeking.
+        // Online streams keep `preciseTiming: false`: a remote FLAC asset with
+        // the precise flag can stay `.unknown` until a large part of the file
+        // has downloaded — at start *and* on the first seek (the rebuild attempt
+        // timed out or failed outright on weak networks). Seeks go in-place on
+        // this fast asset; `finishSeeking` corrects the landing point when the
+        // approximate access drifts.
         let asset = preciseTiming
             ? AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             : AVURLAsset(url: url)

@@ -40,6 +40,8 @@ struct NowPlayingView: View {
     /// 定时停止的自定义分钟输入弹窗（单位 min）。
     @State private var showsSleepTimerInput = false
     @State private var sleepTimerInput = ""
+    /// 已设定时点月亮图标弹出的管理弹窗（取消定时 / 重新设置）。
+    @State private var showsSleepTimerManage = false
     @State private var backgroundImage: UIImage?
     @State private var backgroundTint: UIColor?
     /// The song-action menu's picker sheets. One item-driven sheet, the same
@@ -161,6 +163,22 @@ struct NowPlayingView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("输入分钟后自动停止播放（单位：min）")
+        }
+        .alert("定时停止", isPresented: $showsSleepTimerManage) {
+            Button("取消定时", role: .destructive) {
+                player.cancelSleepTimer()
+            }
+            Button("重新设置") {
+                sleepTimerInput = ""
+                showsSleepTimerInput = true
+            }
+            Button("关闭", role: .cancel) {}
+        } message: {
+            if player.stopAfterCurrentTrack {
+                Text("本曲播完后停止播放")
+            } else if let end = player.sleepTimerEndDate {
+                Text("约 \(max(1, Int((end.timeIntervalSinceNow / 60).rounded(.up)))) 分钟后停止播放")
+            }
         }
         .onDisappear {
             // Closing the player with a finger on the progress bar cancels the
@@ -341,29 +359,16 @@ struct NowPlayingView: View {
         .animation(.easeInOut(duration: 0.4), value: player.currentSong?.id)
     }
 
-    /// 定时停止入口（歌词面板右上角，原「倍速 + 定时」菜单；倍速已去掉）。
-    /// 未设定时显示闹钟图标，设定后变成月亮睡眠图标。
+    /// 定时停止入口（歌词面板右上角）。未设定时显示闹钟图标，点按直接弹
+    /// 居中的输入弹窗；已设定时变月亮图标，点按弹出居中的管理弹窗
+    /// （取消定时 / 重新设置），不再走居左的下拉菜单。
     private var optionsMenu: some View {
-        Menu {
-            Section("定时停止") {
-                Button {
-                    sleepTimerInput = ""
-                    showsSleepTimerInput = true
-                } label: {
-                    Label("自定义定时…", systemImage: "alarm")
-                }
-                if player.sleepTimerEndDate != nil {
-                    // The timer has fired mid-song: playback stops when this
-                    // track ends, so say that instead of implying an instant stop.
-                    if player.stopAfterCurrentTrack {
-                        Label("本曲播完后停止", systemImage: "moon.zzz.fill")
-                            .foregroundStyle(.secondary)
-                            .font(.footnote)
-                    }
-                    Button("取消定时", role: .destructive) {
-                        player.cancelSleepTimer()
-                    }
-                }
+        Button {
+            if player.sleepTimerEndDate != nil {
+                showsSleepTimerManage = true
+            } else {
+                sleepTimerInput = ""
+                showsSleepTimerInput = true
             }
         } label: {
             Image(systemName: optionsIcon)
@@ -613,7 +618,9 @@ struct NowPlayingView: View {
             song: player.currentSong,
             cornerRadius: Rd.artworkLarge,
             symbolScale: 0.20,
-            maxSide: 900
+            // 与锁屏同一档全分辨率（2048）：共享同一份缓存，不额外解码，
+            // 播放页大图不再用 900 的列表图放大。
+            maxSide: AnimatedArtworkAspect.lockScreenArtworkSide
         )
         // An explicit square: the artwork already keeps its own 1:1 ratio, and a
         // second ratio modifier on top of it left the height up to the layout

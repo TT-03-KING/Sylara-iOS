@@ -124,7 +124,11 @@ struct LaunchContainerView: View {
             artworkTint = nil
             return
         }
-        let image = await ArtworkImageCache.shared.imageAsync(for: song, maxSide: 640)
+        // 与锁屏/播放页同档全分辨率：共享同一份缓存，启动动画的封面不糊。
+        let image = await ArtworkImageCache.shared.imageAsync(
+            for: song,
+            maxSide: AnimatedArtworkAspect.lockScreenArtworkSide
+        )
         guard !Task.isCancelled else { return }
         artwork = image
         let tint = await ArtworkImageCache.shared.colorAsync(for: song)
