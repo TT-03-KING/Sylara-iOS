@@ -137,11 +137,11 @@ final class OnlineMusicService {
         streamQuality()
     }
 
+    /// 音质选项已去掉（Wi-Fi/蜂窝两个档位都不再提供）：在线流恒按最高档
+    /// Hi-Res 请求；`override` 只用于缓冲超时等内部临时降档。
     private func streamQuality(override: StreamQualityPreference? = nil) -> StreamQualityPreference {
         if let override { return override }
-        return NetworkPathMonitor.shared.usesCellular
-            ? settings.cellularStreamQuality
-            : settings.wifiStreamQuality
+        return .hires
     }
 
     private func makeProvider(

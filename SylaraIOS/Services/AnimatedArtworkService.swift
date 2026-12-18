@@ -8,24 +8,24 @@ enum AnimatedArtworkAspect: String {
     case square = "1x1"
     case tall = "3x4"
 
-    // v16: 锁屏 3:4 布局改为 29 方案——1:1 封面放大 1.10（水平裁掉左右各 5%），
-    // 上下各补 150px「渐变磨砂」补区（贴封面处清晰、越远越糊，无分割线）。
+    // v17: 锁屏 3:4 布局改为 P3 方案——1:1 封面放大 1.10（水平裁掉左右各 5%），
+    // 顶部贴齐（顶部不补区），整个多余的 300px 留给底部：取封面底部 300 行
+    // 镜像倒影向下延伸，越往下越模糊（sigma 0→40，无渐隐）。
     // 版本号变化让旧的预览/视频缓存全部重建。
-    static let rendererVersion = "v16"
+    static let rendererVersion = "v17"
 
     /// 锁屏静态封面（无动态视频时的全屏图）的请求边长。
     /// 系统全屏请求 1284×1712 的 3:4 资源；取 2048 对齐网易云 CDN 的
     /// ?param=2048 上限。锁屏预热与解码必须用同一个值，否则缓存 key 不匹配。
     static let lockScreenArtworkSide: CGFloat = 2048
 
-    /// 锁屏 3:4 布局（29 方案）几何参数：
+    /// 锁屏 3:4 布局（P3 方案）几何参数：
     /// - 1:1 封面放大 `tallCoverScale`(1.10) → 1412×1412，水平居中裁到 1284 宽
-    ///   （左右各裁 64px ≈ 5%），垂直居中占 150..1562；
-    /// - 上下各 150px 补区取自封面顶部/底部 300 行缩放到 150 行，逐行渐变模糊：
-    ///   贴封面处 sigma=0（无缝），越远越糊，最远 sigma=`tallPaddingMaxSigma`(20)。
+    ///   （左右各裁 64px ≈ 5%），**顶部贴齐**（占 0..1412，顶部不补区）；
+    /// - 底部 300px 补区 = 封面底部 300 行**镜像翻转**向下延伸，逐行梯度模糊：
+    ///   贴封面处 sigma=0（与封面底边无缝），越往下越糊，最远 sigma=40。
     static let tallCoverScale: CGFloat = 1.10
-    static let tallPaddingBandHeight: Int = 300
-    static let tallPaddingMaxSigma: CGFloat = 20
+    static let tallMirrorMaxSigma: CGFloat = 40
     static let tallPaddingLevels: Int = 24
 
     var videoSize: CGSize {
@@ -55,7 +55,7 @@ actor AnimatedArtworkService {
         return UIImage(cgImage: frame)
     }
 
-    /// 按宽高比出静态帧：1:1 铺满方形；3:4 走 `tallStaticFrame`（29 布局）。
+    /// 按宽高比出静态帧：1:1 铺满方形；3:4 走 `tallStaticFrame`（P3 布局）。
     nonisolated static func staticFrame(
         from image: CGImage,
         aspect: AnimatedArtworkAspect
@@ -80,17 +80,18 @@ actor AnimatedArtworkService {
         }.cgImage
     }
 
-    /// 锁屏 3:4 封面帧（29 布局）：
-    /// 1:1 封面放大 1.10 → 1412×1412，水平居中裁到 1284 宽（左右各裁 64px）；
-    /// 垂直居中占 1284×1412，上下各 150px 是渐变磨砂补区（贴封面处清晰、
-    /// 越远越糊）。与 `MotionCoverService.renderTallMotion` 的逐帧合成使用
-    /// 同一套参数，保证 preview 与视频首帧一致。
+    /// 锁屏 3:4 封面帧（P3 布局）：
+    /// 1:1 封面放大 1.10 → 1412×1412，水平居中裁到 1284 宽（左右各裁 64px），
+    /// **顶部贴齐**占 1284×1412，底部 300px 是镜像倒影补区：取封面底部 300 行
+    /// 垂直翻转（贴封面第一行 = 封面最底行，无缝）后越往下越模糊（sigma 0→40）。
+    /// 与 `MotionCoverService.renderTallMotion` 的逐帧合成使用同一套参数，
+    /// 保证 preview 与视频首帧一致。
     nonisolated static func tallStaticFrame(from image: CGImage) -> CGImage? {
         let canvas = AnimatedArtworkAspect.tall.videoSize
         let width = Int(canvas.width.rounded())
         let height = Int(canvas.height.rounded())
         let side = Int((canvas.width * AnimatedArtworkAspect.tallCoverScale).rounded())
-        let pad = (height - side) / 2
+        let pad = height - side
         guard width > 0, height > 0, side > 0, pad > 0 else { return nil }
 
         let format = UIGraphicsImageRendererFormat.default()
@@ -108,30 +109,19 @@ actor AnimatedArtworkService {
             to: CGRect(x: cropX, y: 0, width: width, height: side)
         ) else { return nil }
 
-        guard let topStrip = progressivePaddingStrip(
+        guard let bottomStrip = progressiveMirroredStrip(
                 from: middle,
                 width: width,
                 sourceHeight: side,
                 padHeight: pad,
-                bandHeight: AnimatedArtworkAspect.tallPaddingBandHeight,
-                maxSigma: AnimatedArtworkAspect.tallPaddingMaxSigma,
-                fromTop: true
-            ),
-            let bottomStrip = progressivePaddingStrip(
-                from: middle,
-                width: width,
-                sourceHeight: side,
-                padHeight: pad,
-                bandHeight: AnimatedArtworkAspect.tallPaddingBandHeight,
-                maxSigma: AnimatedArtworkAspect.tallPaddingMaxSigma,
-                fromTop: false
+                maxSigma: AnimatedArtworkAspect.tallMirrorMaxSigma,
+                levels: AnimatedArtworkAspect.tallPaddingLevels
             ) else { return nil }
 
         return UIGraphicsImageRenderer(size: canvas, format: format).image { _ in
-            UIImage(cgImage: topStrip).draw(in: CGRect(x: 0, y: 0, width: width, height: pad))
-            UIImage(cgImage: middle).draw(in: CGRect(x: 0, y: pad, width: width, height: side))
+            UIImage(cgImage: middle).draw(in: CGRect(x: 0, y: 0, width: width, height: side))
             UIImage(cgImage: bottomStrip).draw(
-                in: CGRect(x: 0, y: pad + side, width: width, height: pad)
+                in: CGRect(x: 0, y: side, width: width, height: pad)
             )
         }.cgImage
     }
@@ -148,55 +138,50 @@ actor AnimatedArtworkService {
         UIImage(cgImage: image).draw(in: drawRect)
     }
 
-    /// 渐变磨砂补区：从 `middle` 顶部（或底部）取 `bandHeight` 行，缩到补区
-    /// 高度 `padHeight` 后垂直翻转（贴封面行取自封面边缘、远端行取更深的
-    /// 内容），再按行做渐变模糊：贴封面端 sigma=0（与封面边界无缝），越远
-    /// sigma 越大（最大 `maxSigma`）。分 `levels` 档量化，避免逐行全图模糊。
-    private nonisolated static func progressivePaddingStrip(
+    /// 镜像倒影补区（P3）：从 `middle` 底部取 `padHeight` 行，**垂直翻转**后
+    /// 贴在下方（第一行 = 封面最底行，与封面底边无缝），再逐行做梯度模糊：
+    /// 贴封面处 sigma=0，越往下 sigma 越大（最远 `maxSigma`，不渐隐）。
+    /// 分 `levels` 档量化，避免逐行全图模糊。
+    private nonisolated static func progressiveMirroredStrip(
         from middle: CGImage,
         width: Int,
         sourceHeight: Int,
         padHeight: Int,
-        bandHeight: Int,
         maxSigma: CGFloat,
-        fromTop: Bool
+        levels: Int
     ) -> CGImage? {
-        let bandRows = min(bandHeight, sourceHeight)
-        guard bandRows > 0, padHeight > 0, width > 0 else { return nil }
-        let bandRect = fromTop
-            ? CGRect(x: 0, y: 0, width: width, height: bandRows)
-            : CGRect(x: 0, y: sourceHeight - bandRows, width: width, height: bandRows)
+        guard width > 0, padHeight > 0, sourceHeight >= padHeight else { return nil }
+        let bandRect = CGRect(
+            x: 0,
+            y: sourceHeight - padHeight,
+            width: width,
+            height: padHeight
+        )
         guard let band = middle.cropping(to: bandRect) else { return nil }
 
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
         format.opaque = true
         let stripSize = CGSize(width: width, height: padHeight)
-        let resized = UIGraphicsImageRenderer(size: stripSize, format: format).image { _ in
-            UIImage(cgImage: band).draw(in: CGRect(origin: .zero, size: stripSize))
-        }
-        guard let resizedImage = resized.cgImage else { return nil }
-
         let flipped = UIGraphicsImageRenderer(size: stripSize, format: format).image { ctx in
             ctx.cgContext.translateBy(x: 0, y: CGFloat(padHeight))
             ctx.cgContext.scaleBy(x: 1, y: -1)
-            UIImage(cgImage: resizedImage).draw(in: CGRect(origin: .zero, size: stripSize))
+            UIImage(cgImage: band).draw(in: CGRect(origin: .zero, size: stripSize))
         }
         guard let flippedImage = flipped.cgImage else { return nil }
 
-        let levels = max(1, AnimatedArtworkAspect.tallPaddingLevels)
+        let count = max(1, levels)
         let ciContext = CIContext(options: [.useSoftwareRenderer: false])
         let extent = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(padHeight))
         let clamped = CIImage(cgImage: flippedImage).clampedToExtent()
 
         return UIGraphicsImageRenderer(size: stripSize, format: format).image { ctx in
-            for level in 0..<levels {
-                let y0 = CGFloat(level) * CGFloat(padHeight) / CGFloat(levels)
-                let y1 = CGFloat(level + 1) * CGFloat(padHeight) / CGFloat(levels)
+            for level in 0..<count {
+                let y0 = CGFloat(level) * CGFloat(padHeight) / CGFloat(count)
+                let y1 = CGFloat(level + 1) * CGFloat(padHeight) / CGFloat(count)
                 let mid = (y0 + y1) / 2 / CGFloat(padHeight)
-                // 距封面端的归一化距离：顶部补区远端在 y=0，贴封面在 y=padHeight-1。
-                let distance = fromTop ? (1 - mid) : mid
-                let sigma = maxSigma * distance
+                // 距封面端的归一化距离：补区顶部贴封面（0），越往下越大（1）。
+                let sigma = maxSigma * mid
                 let blurred: CGImage
                 if sigma < 0.4 {
                     blurred = flippedImage
@@ -241,7 +226,7 @@ actor AnimatedArtworkService {
             return await task.value
         }
 
-        let task = Task.detached(priority: .utility) {
+        let task = Task.detached(priority: .userInitiated) {
             await Self.generateVideo(
                 from: image,
                 destination: destination,

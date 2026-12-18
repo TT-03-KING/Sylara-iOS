@@ -37,6 +37,9 @@ struct NowPlayingView: View {
     @State private var scrubProgress = 0.0
     @State private var activePanel: NowPlayingPanel = .none
     @State private var showsOffsetEditor = false
+    /// 定时停止的自定义分钟输入弹窗（单位 min）。
+    @State private var showsSleepTimerInput = false
+    @State private var sleepTimerInput = ""
     @State private var backgroundImage: UIImage?
     @State private var backgroundTint: UIColor?
     /// The song-action menu's picker sheets. One item-driven sheet, the same
@@ -143,6 +146,18 @@ struct NowPlayingView: View {
                     showsArtistPage = true
                 }
             }
+        }
+        .alert("定时停止", isPresented: $showsSleepTimerInput) {
+            TextField("分钟", text: $sleepTimerInput)
+                .keyboardType(.numberPad)
+            Button("开始") {
+                if let minutes = Self.sleepTimerMinutes(from: sleepTimerInput) {
+                    player.setSleepTimer(minutes: minutes)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("输入分钟后自动停止播放（单位：min）")
         }
         .onDisappear {
             // Closing the player with a finger on the progress bar cancels the
@@ -323,30 +338,16 @@ struct NowPlayingView: View {
         .animation(.easeInOut(duration: 0.4), value: player.currentSong?.id)
     }
 
-    /// Speed and sleep timer. Both are "how the song plays" rather than "where in
-    /// the song", so they sit beside the lyric offset instead of in the transport
-    /// row, which has no room left.
+    /// 定时停止入口（歌词面板右上角，原「倍速 + 定时」菜单；倍速已去掉）。
+    /// 未设定时显示闹钟图标，设定后变成月亮睡眠图标。
     private var optionsMenu: some View {
         Menu {
-            Section("播放速度") {
-                ForEach(Self.playbackRates, id: \.self) { value in
-                    Button {
-                        player.setRate(value)
-                    } label: {
-                        if abs(player.rate - value) < 0.001 {
-                            Label(Self.rateTitle(value), systemImage: "checkmark")
-                        } else {
-                            Text(Self.rateTitle(value))
-                        }
-                    }
-                }
-            }
-
             Section("定时停止") {
-                ForEach([15, 30, 45, 60], id: \.self) { minutes in
-                    Button("\(minutes) 分钟后") {
-                        player.setSleepTimer(minutes: minutes)
-                    }
+                Button {
+                    sleepTimerInput = ""
+                    showsSleepTimerInput = true
+                } label: {
+                    Label("自定义定时…", systemImage: "alarm")
                 }
                 if player.sleepTimerEndDate != nil {
                     // The timer has fired mid-song: playback stops when this
@@ -369,23 +370,18 @@ struct NowPlayingView: View {
         }
         .buttonStyle(.plain)
         .minimumHitTarget()
-        .accessibilityLabel("播放速度与定时停止")
+        .accessibilityLabel("定时停止")
     }
 
     private var optionsIcon: String {
-        if player.sleepTimerEndDate != nil {
-            return "moon.zzz.fill"
-        }
-        if abs(player.rate - 1) > 0.001 {
-            return "gauge.with.dots.needle.33percent"
-        }
-        return "ellipsis"
+        player.sleepTimerEndDate != nil ? "moon.zzz.fill" : "alarm"
     }
 
-    private static let playbackRates: [Double] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
-
-    private static func rateTitle(_ value: Double) -> String {
-        value == 1 ? "正常" : String(format: "%.2g×", value)
+    /// 解析分钟输入：正整数，上限 24 小时。
+    private static func sleepTimerMinutes(from text: String) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(trimmed), value > 0 else { return nil }
+        return min(value, 24 * 60)
     }
 
     private var standardContent: some View {

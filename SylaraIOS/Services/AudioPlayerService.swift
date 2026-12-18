@@ -452,16 +452,6 @@ final class AudioPlayerService {
         updateNowPlaying()
     }
 
-    /// Sets the playback speed. Takes effect immediately while playing.
-    func setRate(_ newRate: Double) {
-        let clamped = min(2.0, max(0.5, (newRate * 4).rounded() / 4))
-        rate = clamped
-        if isPlaying, backend == .avPlayer {
-            avPlayer?.rate = Float(clamped)
-        }
-        updateNowPlaying()
-    }
-
     /// Arms (or clears, with `nil`) the sleep timer. When it fires, a player
     /// that is still playing does not stop at once: it sets
     /// `stopAfterCurrentTrack` so the current song finishes naturally, and the
@@ -1586,6 +1576,9 @@ final class AudioPlayerService {
             }
         }
         let player = AVPlayer(playerItem: item)
+        // 起播不等缓冲水位：默认 `true` 会让在线 FLAC 等到缓冲足够才出声，
+        // 切歌/起播要多等一拍。缓冲卡顿由 `startBufferWatchdog` 兜底（超时降档）。
+        player.automaticallyWaitsToMinimizeStalling = false
         // Keeps the output quiet, so a new track can fade in instead of starting
         // with a click on the very first sample.
         player.volume = 1

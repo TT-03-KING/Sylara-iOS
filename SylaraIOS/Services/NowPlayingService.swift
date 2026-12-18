@@ -582,9 +582,9 @@ final class NowPlayingService {
     /// `MPMediaItemAnimatedArtwork` 要求视频宽高比与所挂的 key 一致
     /// （本机只支持 `MPNowPlayingInfoProperty3x4AnimatedArtwork`）。
     /// - 视频本身是 3:4（Apple Music 的 tall 素材）：直接用，跳过静态的裁切/补区；
-    /// - 视频是 1:1（网易云 720×720 / 1280×1280）：把静态 29 布局的中间区换成
-    ///   视频内容（放大 1.10、左右各裁 5%），上下各 150px 的渐变磨砂补区与静态
-    ///   一致不动。
+    /// - 视频是 1:1（网易云 720×720 / 1280×1280）：把静态 P3 布局的中间区换成
+    ///   视频内容（放大 1.10、左右各裁 5%、顶部贴齐），底部 300px 的镜像倒影
+    ///   梯度模糊补区与静态一致不动。
     private func tallMotionVideoURL(
         songID: UUID,
         artworkKey: String,
@@ -649,8 +649,8 @@ final class NowPlayingService {
         artworkWarmup = Task { [weak self] in
             // The request itself is already generating the video; the warmup only
             // gets ahead of the next one, so it waits until the immediate work has
-            // settled instead of competing with it.
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            // settled instead of competing with it. 4 秒太久——第二首锁屏要等它。
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard !Task.isCancelled else { return }
             guard self?.currentAnimatedArtworkSongID == songID else { return }
             _ = await AnimatedArtworkService.shared.videoURL(

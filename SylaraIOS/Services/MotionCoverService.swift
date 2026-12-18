@@ -32,7 +32,9 @@ actor MotionCoverStore {
     private var remoteInFlight: [UUID: Task<URL?, Never>] = [:]
 
     private init() {
-        let configuration = URLSessionConfiguration.ephemeral
+        // 默认配置带 URLCache：同一专辑页/搜索结果重复命中时省掉整页下载
+        // （网易云兜底失败后重试、连续几首同专辑的歌都会重复访问同一个页面）。
+        let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 90
         configuration.httpAdditionalHeaders = [
@@ -263,9 +265,9 @@ actor MotionCoverStore {
         }
     }
 
-    /// 与 `renderTallMotion` 首帧一致（29 布局）：1:1 帧放大 1.10 裁左右各 5%，
-    /// 上下 150px 渐变磨砂补区。preview 必须等于视频第一帧，否则锁屏下拉/上拉
-    /// 会看到“静态→视频首帧”的跳变。
+    /// 与 `renderTallMotion` 首帧一致（P3 布局）：1:1 帧放大 1.10 裁左右各 5%、
+    /// 顶部贴齐，底部 300px 镜像倒影 + 梯度模糊（0→40）。preview 必须等于视频
+    /// 第一帧，否则锁屏下拉/上拉会看到“静态→视频首帧”的跳变。
     private nonisolated static func tallPreviewImage(
         from frame: CGImage
     ) -> UIImage? {
@@ -440,9 +442,10 @@ actor MotionCoverStore {
 
     // MARK: - 3:4 动态封面合成
 
-    /// 把 1:1 的动态封面合成为 3:4 锁屏视频（29 布局）：
-    /// 中间 1284×1412 = 视频放大 1.10 并水平裁掉左右各 64px（与静态封面同几何）；
-    /// 上下各 150px 用视频首帧生成的渐变磨砂补区（与静态 29 一致，不动）。
+    /// 把 1:1 的动态封面合成为 3:4 锁屏视频（P3 布局）：
+    /// 视频放大 1.10、水平裁掉左右各 64px，**顶部贴齐**占 1284×1412；
+    /// 底部 300px = 视频首帧封面底部 300 行镜像倒影 + 梯度模糊（0→40，不渐隐），
+    /// 与静态封面 P3 完全同几何。
     nonisolated func composeTallMotion(
         foreground: URL,
         destination: URL
@@ -467,9 +470,11 @@ actor MotionCoverStore {
         let canvasRect = CGRect(origin: .zero, size: renderSize)
         let midSide = (renderSize.width * AnimatedArtworkAspect.tallCoverScale).rounded()
         let midSize = CGSize(width: midSide, height: midSide)
+        // 顶对齐：中间区从画布顶部开始占 0..1412，底部 300 留给镜像倒影补区。
+        // Core Image 原点在左下，所以中间区在 CI 坐标系里的 y 起点是 300。
         let midOrigin = CGPoint(
             x: (renderSize.width - midSide) / 2,
-            y: (renderSize.height - midSide) / 2
+            y: renderSize.height - midSide
         )
         do {
             let fgAsset = AVURLAsset(url: foreground)
@@ -492,7 +497,7 @@ actor MotionCoverStore {
                 ?? CGColorSpaceCreateDeviceRGB()
 
             // 中间区：1:1 视频放大到 1412×1412（scale-to-fill），合成时按
-            // midOrigin（-64, 150）偏移，裁掉左右各 64px 得到 1284 宽。
+            // midOrigin（-64, 300）偏移（顶对齐），裁掉左右各 64px 得到 1284 宽。
             let fgComposition = Self.readerComposition(
                 track: fgTrack,
                 natural: fgNatural,
@@ -547,7 +552,7 @@ actor MotionCoverStore {
             var wroteFrame = false
             var failed = false
 
-            // 中间区相对画布的平移（Core Image 原点左下；上下补区等宽 150，
+            // 中间区相对画布的平移（Core Image 原点左下；底部补区高 300，
             // 与左上坐标系下的 y 一致）。
             let placeTransform = CGAffineTransform(
                 translationX: midOrigin.x,
@@ -743,24 +748,35 @@ actor MotionCoverStore {
     }
 
     private static func openAlbums(_ ids: [String], query: MotionCoverQuery, session: URLSession) async throws -> URL? {
-        var opened = 0
-        for id in ids where opened < 4 {
-            opened += 1
-            let html = try await page("album/\(id)", session: session)
-            guard let album = parseAlbum(html) else {
-                AppLog.log("Motion cover album page unparsed: album=\(id)")
-                continue
+        // 每个专辑页都要整页下载 + 解析；候选最多 4 个，串行最坏要等 4 段往返。
+        // 全部并发抓取（受 `prefix(4)` 限制），再按原候选顺序取第一个命中。
+        let candidates = Array(ids.prefix(4))
+        guard !candidates.isEmpty else { return nil }
+        let hits = await withTaskGroup(of: (Int, URL?).self) { group -> [(Int, URL?)] in
+            for (index, id) in candidates.enumerated() {
+                group.addTask {
+                    guard let html = try? await page("album/\(id)", session: session),
+                          let album = parseAlbum(html) else {
+                        return (index, nil)
+                    }
+                    guard sameRelease(album.title, query.album) || titleMatches(album.title, query.album) else {
+                        return (index, nil)
+                    }
+                    let hasTrack = album.tracks.contains {
+                        titleMatches($0.title, query.title) && abs($0.duration - query.duration) <= 6
+                    }
+                    guard hasTrack else { return (index, nil) }
+                    return (index, album.tallVideo ?? album.squareVideo)
+                }
             }
-            guard sameRelease(album.title, query.album) || titleMatches(album.title, query.album) else { continue }
-            let hasTrack = album.tracks.contains {
-                titleMatches($0.title, query.title) && abs($0.duration - query.duration) <= 6
-            }
-            guard hasTrack else { continue }
-            if let url = album.tallVideo ?? album.squareVideo {
-                AppLog.log("Motion cover video found: album=\(id)")
-                return url
-            }
-            AppLog.log("Motion cover album matched but no video: album=\(id)")
+            var collected: [(Int, URL?)] = []
+            for await hit in group { collected.append(hit) }
+            return collected
+        }
+        for (index, url) in hits.sorted(by: { $0.0 < $1.0 }) {
+            guard let url else { continue }
+            AppLog.log("Motion cover video found: album=\(candidates[index])")
+            return url
         }
         return nil
     }

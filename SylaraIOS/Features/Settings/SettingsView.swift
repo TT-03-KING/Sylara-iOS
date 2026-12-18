@@ -21,9 +21,8 @@ struct SettingsView: View {
     @Environment(AudioPlayerService.self) private var player
     @Environment(OnlineMusicService.self) private var online
 
-    /// The picker has no notion of "how long is left", so it reads as "关闭" when
-    /// no timer is armed and remembers the last choice otherwise.
-    @State private var lastSleepTimerMinutes = 30
+    /// 定时停止的自定义分钟输入（单位 min）。
+    @State private var sleepTimerInput = ""
     @State private var isSyncingLikes = false
     @State private var likedSyncNote: String?
 
@@ -94,15 +93,6 @@ struct SettingsView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
             }
-            SettingsRow(title: "播放速度") {
-                Picker("播放速度", selection: rateBinding) {
-                    ForEach(Self.playbackRates, id: \.self) { value in
-                        Text(Self.rateTitle(value)).tag(value)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-            }
             SettingsRow(title: "自动混音", detail: settings.autoMixMode.detail) {
                 Picker("自动混音", selection: $settings.autoMixMode) {
                     ForEach(AutoMixMode.allCases) { mode in
@@ -151,37 +141,29 @@ struct SettingsView: View {
                     }
                 }
             }
-            SettingsRow(title: "动态封面", detail: "实验性，仅 iPhone 竖屏播放页") {
-                Toggle("动态封面", isOn: $settings.motionArtworkEnabled)
-                    .labelsHidden()
-            }
-            SettingsRow(title: "Wi-Fi 在线音质", detail: "当前：\(settings.wifiStreamQuality.title)") {
-                Picker("Wi-Fi 在线音质", selection: $settings.wifiStreamQuality) {
-                    ForEach(StreamQualityPreference.allCases) { quality in
-                        Text(quality.title).tag(quality)
+            // 动态封面开关、Wi-Fi/蜂窝音质档位已去掉：动态封面恒开、音质恒 Hi-Res。
+            SettingsRow(title: "定时停止", detail: sleepTimerDetail) {
+                HStack(spacing: 6) {
+                    TextField("分钟", text: $sleepTimerInput)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 48)
+                    Text("分钟")
+                        .foregroundStyle(.secondary)
+                    if player.sleepTimerEndDate != nil {
+                        Button("取消") {
+                            player.cancelSleepTimer()
+                            sleepTimerInput = ""
+                        }
+                        .font(.footnote.weight(.semibold))
+                    } else {
+                        Button("开始") {
+                            armSleepTimerFromInput()
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .disabled(Self.sleepTimerMinutes(from: sleepTimerInput) == nil)
                     }
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-            }
-            SettingsRow(title: "蜂窝在线音质", detail: "当前：\(settings.cellularStreamQuality.title)") {
-                Picker("蜂窝在线音质", selection: $settings.cellularStreamQuality) {
-                    ForEach(StreamQualityPreference.allCases) { quality in
-                        Text(quality.title).tag(quality)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-            }
-            SettingsRow(title: "定时停止", detail: player.sleepTimerEndDate == nil ? nil : "已设置") {
-                Picker("定时停止", selection: sleepTimerBinding) {
-                    Text("关闭").tag(0)
-                    ForEach([15, 30, 45, 60], id: \.self) { minutes in
-                        Text("\(minutes) 分钟后").tag(minutes)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
             }
         } header: {
             Text("播放")
@@ -207,35 +189,25 @@ struct SettingsView: View {
         )
     }
 
-    private var rateBinding: Binding<Double> {
-        Binding(
-            get: { player.rate },
-            set: { player.setRate($0) }
-        )
+    /// 定时停止：输入框以分钟（min）为单位。
+    private func armSleepTimerFromInput() {
+        guard let minutes = Self.sleepTimerMinutes(from: sleepTimerInput) else { return }
+        player.setSleepTimer(minutes: minutes)
+        sleepTimerInput = ""
     }
 
-    /// The picker has no notion of "how long is left", so it reads as "关闭"
-    /// when no timer is armed and keeps the last choice otherwise.
-    private var sleepTimerBinding: Binding<Int> {
-        Binding(
-            get: {
-                player.sleepTimerEndDate == nil ? 0 : lastSleepTimerMinutes
-            },
-            set: { minutes in
-                if minutes == 0 {
-                    player.cancelSleepTimer()
-                } else {
-                    lastSleepTimerMinutes = minutes
-                    player.setSleepTimer(minutes: minutes)
-                }
-            }
-        )
+    private var sleepTimerDetail: String? {
+        guard let end = player.sleepTimerEndDate else { return "单位：分钟" }
+        if player.stopAfterCurrentTrack { return "本曲播完后停止" }
+        let remaining = max(1, Int((end.timeIntervalSinceNow / 60).rounded(.up)))
+        return "已设置 · 约 \(remaining) 分钟后停止"
     }
 
-    private static let playbackRates: [Double] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
-
-    private static func rateTitle(_ value: Double) -> String {
-        value == 1 ? "正常" : String(format: "%.2g×", value)
+    /// 解析分钟输入：正整数，上限 24 小时。
+    private static func sleepTimerMinutes(from text: String) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(trimmed), value > 0 else { return nil }
+        return min(value, 24 * 60)
     }
 
     // MARK: - 外观

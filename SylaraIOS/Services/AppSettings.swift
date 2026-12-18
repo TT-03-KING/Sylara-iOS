@@ -277,11 +277,10 @@ final class AppSettings {
             as? Bool ?? false
         autoMixMaxTempoAdjustPercent = defaults.object(forKey: SettingKey.autoMixMaxTempoAdjustPercent.rawValue)
             as? Double ?? 6
-        wifiStreamQuality = StreamQualityPreference.stored(
-            defaults.string(forKey: SettingKey.wifiStreamQuality.rawValue)
-        )
-        cellularStreamQuality = defaults.string(forKey: SettingKey.cellularStreamQuality.rawValue)
-            .flatMap(StreamQualityPreference.init(rawValue:)) ?? .exhigh
+        // 音质选项已去掉：恒为最高档 Hi-Res；旧版本存过的降档值（如蜂窝「较高」）
+        // 一律忽略，否则升级后仍然播低音质。
+        wifiStreamQuality = .hires
+        cellularStreamQuality = .hires
         lyricsFontSize = defaults.object(forKey: SettingKey.lyricsFontSize.rawValue) as? Double ?? 22
         lyricsFontWeight = defaults.object(forKey: SettingKey.lyricsFontWeight.rawValue) as? Int ?? 800
         translationFontSize = defaults.object(forKey: SettingKey.translationFontSize.rawValue) as? Double ?? 16
@@ -300,7 +299,8 @@ final class AppSettings {
         playerTextWeight = defaults.object(forKey: SettingKey.playerTextWeight.rawValue) as? Int ?? 800
         playerHeaderYOffset = defaults.object(forKey: SettingKey.playerHeaderYOffset.rawValue) as? Double ?? 0
         animatedArtworkEnabled = defaults.object(forKey: SettingKey.animatedArtworkEnabled.rawValue) as? Bool ?? true
-        motionArtworkEnabled = defaults.object(forKey: SettingKey.motionArtworkEnabled.rawValue) as? Bool ?? true
+        // 动态封面开关已去掉，恒为开；键保留只为兼容旧导出文件，读到旧值忽略。
+        motionArtworkEnabled = true
         // 锁屏全屏特效与「收藏同步到在线喜欢」都已去掉开关，恒为开。键保留只为
         // 兼容旧导出文件；读到的旧值一律忽略，否则一台机器上关过一次就再也回
         // 不到默认状态。
@@ -416,7 +416,7 @@ final class AppSettings {
     func resetToDefaults() {
         apply(Self.defaultSnapshot)
         wifiStreamQuality = .hires
-        cellularStreamQuality = .exhigh
+        cellularStreamQuality = .hires
         motionArtworkEnabled = true
         autoMixMode = .off
         autoMixFadeCurve = .equalPower
