@@ -1470,26 +1470,24 @@ final class AudioPlayerService {
         let title = song.title
         let artist = song.displayArtist
         let duration = song.duration
+        // 网易云在线歌有一次 eapi 直连通道，先走它，跳过注定超时的 Apple Music
+        // 网页搜索；本地/资料库歌曲仍走 Apple Music 优先。
+        let preferNetease = isOnline && providerID == "netease" && externalID != nil
 
         motionCoverTask = Task { @MainActor [weak self] in
-            var url = await MotionCoverStore.shared.asset(for: query)
-            if url == nil {
-                do {
-                    if let remoteURL = try await self?.onlineService.dynamicCoverURL(
-                        externalID: externalID,
-                        providerID: providerID,
-                        isOnline: isOnline,
-                        title: title,
-                        artist: artist,
-                        duration: duration
-                    ) {
-                        url = await MotionCoverStore.shared.cacheRemoteCover(for: songID, from: remoteURL)
-                    } else {
-                        AppLog.log("Motion cover netease dynamic cover absent: \(title)")
-                    }
-                } catch {
-                    AppLog.log("Motion cover netease dynamic cover failed: \(error.localizedDescription)")
-                }
+            let url = await MotionCoverStore.shared.resolve(
+                for: query,
+                preferNetease: preferNetease
+            ) {
+                guard let self else { return nil }
+                return try await self.onlineService.dynamicCoverURL(
+                    externalID: externalID,
+                    providerID: providerID,
+                    isOnline: isOnline,
+                    title: title,
+                    artist: artist,
+                    duration: duration
+                )
             }
 
             guard let self, !Task.isCancelled, self.currentSong?.id == songID else { return }
@@ -1852,17 +1850,18 @@ final class AudioPlayerService {
         // await would risk a fault on an invalidated object.
         let onlineArtworkURL = song.onlineArtworkURL.flatMap(URL.init(string:))
         Task { @MainActor [weak self] in
+            let lockSide = AnimatedArtworkAspect.lockScreenArtworkSide
             guard let image = await ArtworkImageCache.shared.decodedArtwork(
                 artworkData: artworkData,
                 mediaLibraryID: mediaLibraryID,
                 onlineArtworkURL: onlineArtworkURL,
-                maxSide: 900
+                maxSide: lockSide
             ) else { return }
             ArtworkImageCache.shared.store(
                 image,
                 songID: songID,
                 artworkKey: artworkKey,
-                maxSide: 900
+                maxSide: lockSide
             )
             guard let self, self.currentSong?.id == songID else { return }
             // Straight onto the published payload: `updateNowPlaying()` would be
@@ -3129,8 +3128,7 @@ final class AudioPlayerService {
             duration: duration,
             rate: nowPlayingRate,
             lyrics: systemLyrics,
-            subtitleLyric: currentLyricText,
-            testVariant: settings.animatedArtworkTestVariant
+            subtitleLyric: currentLyricText
         )
     }
 

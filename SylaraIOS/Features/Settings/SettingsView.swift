@@ -155,16 +155,6 @@ struct SettingsView: View {
                 Toggle("动态封面", isOn: $settings.motionArtworkEnabled)
                     .labelsHidden()
             }
-            SettingsRow(title: "锁屏封面实验", detail: "A/B/C 真机对照，实验用") {
-                Picker("锁屏封面实验", selection: $settings.animatedArtworkTestVariant) {
-                    Text("关闭").tag("off")
-                    Text("A · 封面铺满画布").tag("A")
-                    Text("B · 洋红标记带").tag("B")
-                    Text("C · 氛围带融合").tag("C")
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-            }
             SettingsRow(title: "Wi-Fi 在线音质", detail: "当前：\(settings.wifiStreamQuality.title)") {
                 Picker("Wi-Fi 在线音质", selection: $settings.wifiStreamQuality) {
                     ForEach(StreamQualityPreference.allCases) { quality in

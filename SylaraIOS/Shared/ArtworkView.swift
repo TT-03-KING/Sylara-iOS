@@ -39,9 +39,11 @@ final class ArtworkImageCache {
         if let cached = images.object(forKey: key) {
             return cached
         }
-        // A smaller rendition of the same cover is visually identical once drawn
-        // at this size, and avoids a decode just to fill the lock screen.
-        for candidate: CGFloat in [900, 600, 480, 420, 320, 220] {
+        // 锁屏静态封面按 2048 解码并缓存，必须排在候选首位，否则同步查找
+        // miss 会让锁屏退回灰色占位图、再异步重解一次。其余是列表等小尺寸。
+        for candidate: CGFloat in [
+            AnimatedArtworkAspect.lockScreenArtworkSide, 900, 600, 480, 420, 320, 220
+        ] {
             if let image = images.object(forKey: imageKey(for: song, maxSide: candidate)) {
                 return image
             }
@@ -90,7 +92,7 @@ final class ArtworkImageCache {
     private func largerCachedImage(for song: Song, atLeast maxSide: CGFloat) -> UIImage? {
         // Every size the app actually requests, ascending. Smaller sizes are
         // filtered out: scaling one up would look worse than the placeholder.
-        let candidateSides: [CGFloat] = [220, 320, 420, 480, 600, 900]
+        let candidateSides: [CGFloat] = [220, 320, 420, 480, 600, 900, AnimatedArtworkAspect.lockScreenArtworkSide]
         for side in candidateSides where side > maxSide {
             if let image = images.object(forKey: imageKey(for: song, maxSide: side)) {
                 return image
@@ -194,45 +196,62 @@ final class ArtworkImageCache {
     }
 
     private nonisolated static func renderImage(_ request: ArtworkRequest) async -> UIImage? {
+        let wantsHiRes = request.maxSide > 900
+        let lockSide = AnimatedArtworkAspect.lockScreenArtworkSide
+
+        // 入库的 artworkData（本地导入/媒体库预取/在线回填）统一压到 900。
+        // 先解出它作为兜底：锁屏要 2048 而源图不够时再按来源升级，升级失败
+        // 就退回这张图——总比锁屏停在占位图强。
+        var fallback: UIImage?
         if let data = request.artworkData {
-            return autoreleasepool { () -> UIImage? in
+            fallback = autoreleasepool { () -> UIImage? in
                 guard let image = UIImage(data: data) else { return nil }
                 return downscaled(image, maxSide: request.maxSide)
             }
+            if let image = fallback {
+                let sourceSide = max(image.size.width, image.size.height)
+                if !wantsHiRes || sourceSide >= request.maxSide {
+                    return image
+                }
+            }
         }
 
-        // An online song keeps its cover on disk rather than in the database, so
-        // this is the path the mini player, the queue and the now-playing screen
-        // all take. `dataOrFetch` hits the file first, which is why switching
-        // songs draws a cover immediately instead of waiting on the CDN again.
-        //
-        // 锁屏 payload（maxSide >= 900）会把网易云封面的 ?param= 升级到
-        // 2048：系统请求 1284×1712 的 3:4 资源，scale-to-fill 后原图至少要
-        // 1712 高才不糊。列表等小尺寸请求仍走原 URL，避免缓存翻倍。
+        // 在线歌：封面正文在磁盘缓存里，`dataOrFetch` 先查文件，切歌时无需
+        // 再等 CDN。只有锁屏静态封面（maxSide = 2048）才把网易云 ?param= 升到
+        // 2048——全屏请求 1284×1712 的 3:4 资源，1:1 封面至少要 1712 高才不糊。
+        // 播放页大图（900）与列表小图走原 URL，避免下载/缓存翻倍。
         if let url = request.onlineArtworkURL {
-            let fetchURL = request.maxSide >= 900
-                ? Self.upgradedNeteaseCover(url, side: 2048)
+            let fetchURL = request.maxSide >= lockSide
+                ? Self.upgradedNeteaseCover(url, side: Int(lockSide))
                 : url
-            guard let data = await CoverDiskCache.dataOrFetch(for: fetchURL) else { return nil }
-            return autoreleasepool { () -> UIImage? in
-                guard let image = UIImage(data: data) else { return nil }
+            if let data = await CoverDiskCache.dataOrFetch(for: fetchURL) {
+                let upgraded = autoreleasepool { () -> UIImage? in
+                    guard let image = UIImage(data: data) else { return nil }
+                    return downscaled(image, maxSide: request.maxSide)
+                }
+                if let upgraded { return upgraded }
+            }
+        }
+
+        // 媒体库歌：实时向系统取大图（跟随 maxSide），绕开入库的 900 压缩图。
+        // 媒体项查询是 main-actor API 且冷缓存会遍历整个资料库，包起来以免
+        // 同步路径在主线程付这个代价。
+        if let mediaLibraryID = request.mediaLibraryID {
+            let boxed = await MainActor.run { () -> SendableImage? in
+                guard let item = MediaLibraryService.mediaItem(withPersistentID: mediaLibraryID),
+                      let image = item.artwork?.image(
+                        at: CGSize(width: request.maxSide, height: request.maxSide)
+                      ) else {
+                    return nil
+                }
+                return SendableImage(image: image)
+            }
+            if let image = boxed?.image {
                 return downscaled(image, maxSide: request.maxSide)
             }
         }
 
-        guard let mediaLibraryID = request.mediaLibraryID else { return nil }
-        // The media item lookup is a main-actor API and, on a cold cache, walks
-        // the whole system library. It is wrapped so the caller's synchronous
-        // path never pays for that on the main thread.
-        let boxed = await MainActor.run { () -> SendableImage? in
-            guard let item = MediaLibraryService.mediaItem(withPersistentID: mediaLibraryID),
-                  let image = item.artwork?.image(at: CGSize(width: 900, height: 900)) else {
-                return nil
-            }
-            return SendableImage(image: image)
-        }
-        guard let image = boxed?.image else { return nil }
-        return downscaled(image, maxSide: request.maxSide)
+        return fallback
     }
 
     /// 把网易云封面 URL 的 `?param=` 升级到指定边长（无 param 则追加）。

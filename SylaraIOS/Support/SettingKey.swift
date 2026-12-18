@@ -56,9 +56,6 @@ enum SettingKey: String {
     case animatedArtworkEnabled = "sylara.ios.animatedArtworkEnabled"
     case motionArtworkEnabled = "sylara.ios.motionArtworkEnabled"
     case lockScreenFullScreenEffect = "sylara.ios.lockScreenFullScreenEffect"
-    /// 临时实验：锁屏 3:4 动画封面的合成档位（off/A/B/C），用于真机测定
-    /// 系统对 3:4 资源的布局与 letterbox 延伸行为。实验结束后移除。
-    case animatedArtworkTestVariant = "sylara.ios.animatedArtworkTestVariant"
 
     // Online source
     case onlineSearchEnabled = "sylara.ios.onlineSearchEnabled"

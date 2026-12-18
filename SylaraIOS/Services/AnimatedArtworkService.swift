@@ -14,12 +14,18 @@ enum AnimatedArtworkAspect: String {
     // 色带 + 羽化的旧结构。资源分辨率同步提升到系统请求的 1284×1712。
     static let rendererVersion = "v15"
 
+    /// 锁屏静态封面（无动态视频时的全屏图）的请求边长。
+    /// 系统全屏请求 1284×1712 的 3:4 资源，scale-to-fill 后 1:1 封面至少要有
+    /// 1712 高才不糊；取 2048 同时对齐网易云 CDN 的 ?param=2048 上限。
+    /// 锁屏预热与解码必须用同一个值，否则缓存 key 不匹配、每次都重新解码。
+    static let lockScreenArtworkSide: CGFloat = 2048
+
     var videoSize: CGSize {
         switch self {
         case .square:
             return CGSize(width: 720, height: 720)
         case .tall:
-            // 系统在 iPhone 14 Pro 锁屏上请求的精确尺寸（[AA-Test] 日志）。
+            // 系统在 iPhone 14 Pro 锁屏上请求的精确尺寸（真机实测）。
             return CGSize(width: 1284, height: 1712)
         }
     }

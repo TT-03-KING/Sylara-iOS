@@ -37,10 +37,6 @@ final class NowPlayingService {
     private var lastElapsedPublish: Date?
     private var lastPublishedElapsed: TimeInterval = 0
     private var lastPublishedRate: Float = 0
-    /// 锁屏封面合成实验档位（off/A/B/C）。update() 每次写入；handler 闭包
-    /// 读取它路由到实验资源。档位切换会改变 payload 签名 → 新 artworkID →
-    /// 系统重新请求 preview/video，无需重启。
-    private var testVariant: String = AnimatedArtworkTestVariants.off
 
     /// 所有对 MPNowPlayingInfoCenter 的写入都走这里，保证 nowPlayingInfo 与
     /// playbackState 永远同步更新。
@@ -134,10 +130,8 @@ final class NowPlayingService {
         duration: TimeInterval,
         rate: Float,
         lyrics: String?,
-        subtitleLyric: String?,
-        testVariant: String = AnimatedArtworkTestVariants.off
+        subtitleLyric: String?
     ) {
-        self.testVariant = testVariant
         // 完整 payload（含解码封面、MPMediaItemArtwork、animated artwork）只在
         // 歌曲身份/封面/歌词文档/动态封面就绪状态变化时重建。逐句变化的字幕
         // 改走 applyNowPlayingText，只原地更新标题/歌手两栏——以前 subtitle
@@ -153,8 +147,7 @@ final class NowPlayingService {
             artworkKey: song.artworkCacheKey,
             lyricsCount: lyrics?.count ?? 0,
             fullScreenEffect: Self.fullScreenEffectEnabled,
-            motionCoverAvailable: motionCoverAvailable,
-            testVariant: testVariant
+            motionCoverAvailable: motionCoverAvailable
         )
         let subtitle = subtitleLyric.flatMap { $0.isEmpty ? nil : $0 }
         if signature == lastPayloadSignature, var info = infoCenter.nowPlayingInfo {
@@ -249,11 +242,12 @@ final class NowPlayingService {
         let onlineArtworkURL = song.onlineArtworkURL.flatMap(URL.init(string:))
         artworkFallback?.cancel()
         artworkFallback = Task { @MainActor [weak self] in
+            let lockSide = AnimatedArtworkAspect.lockScreenArtworkSide
             let image = await ArtworkImageCache.shared.decodedArtwork(
                 artworkData: artworkData,
                 mediaLibraryID: mediaLibraryID,
                 onlineArtworkURL: onlineArtworkURL,
-                maxSide: 900
+                maxSide: lockSide
             )
             guard let image else { return }
             // Cache it before anything else. Without this write the decode was
@@ -265,7 +259,7 @@ final class NowPlayingService {
                 image,
                 songID: songID,
                 artworkKey: artworkKey,
-                maxSide: 900
+                maxSide: lockSide
             )
             guard let self, self.lastPayloadSignature?.songID == songID else { return }
             self.rebuildWithArtworkIfCurrent(songID: songID, artworkKey: artworkKey, image: image)
@@ -453,9 +447,6 @@ final class NowPlayingService {
         /// 首次组装时封面可能还在下载（网易云兜底路径常见），旧的 animated
         /// artwork 会让系统沿用生成的静态循环视频，锁屏就不会变成动态封面。
         var motionCoverAvailable: Bool
-        /// 锁屏封面合成实验档位。切档位即触发 payload 重建与新的 artworkID，
-        /// 系统随之重新请求 preview/video——真机切换后立即生效。
-        var testVariant: String
     }
 
     /// True when the system dropped the now playing payload, for example after
@@ -494,8 +485,7 @@ final class NowPlayingService {
         // 封面从"未就绪"变成"已就绪"时必须换新 ID，系统才会重新调用视频
         // handler 拿到真正的动态 mp4，而不是沿用旧的静态循环视频。
         let motionSuffix = MotionCoverStore.cachedFileURL(for: songID) != nil ? "-motion" : ""
-        let variantSuffix = AnimatedArtworkTestVariants.isActive(testVariant) ? "-t\(testVariant)" : ""
-        let cacheKey = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion)\(motionSuffix)\(variantSuffix)"
+        let cacheKey = "\(songID.uuidString)-\(aspect.rawValue)-\(artworkKey)-\(AnimatedArtworkAspect.rendererVersion)\(motionSuffix)"
         if let cached = animatedArtworkCache[cacheKey] {
             return cached
         }
@@ -516,64 +506,14 @@ final class NowPlayingService {
         }
         let artwork = MPMediaItemAnimatedArtwork(
             artworkID: cacheKey,
-            previewImageRequestHandler: { [weak self] requestedSize, completion in
-                let variant = self?.testVariant ?? AnimatedArtworkTestVariants.off
-                AppLog.log(
-                    "[AA-Test] preview request aspect=\(aspect.rawValue) "
-                        + "requestedSize=\(requestedSize.width)x\(requestedSize.height) "
-                        + "variant=\(variant)"
-                )
-                // 实验档位：直接返回按档位合成的 3:4 / 1:1 资源，同步、尽快，
-                // 避免系统因等待回退静态图污染观察。必须传当前封面——无封面
-                // 入口会退化为纯洋红块，污染实验结果。
-                if let coverCG = image.cgImage,
-                   let preview = AnimatedArtworkTestVariants.previewImage(
-                       for: variant, cover: coverCG, aspect: aspect
-                   ) {
-                    AppLog.log("[AA-Test] preview delivered variant=\(variant) aspect=\(aspect.rawValue)")
-                    completion(preview)
-                    return
-                }
+            previewImageRequestHandler: { _, completion in
                 if let matched = MotionCoverStore.cachedPreviewImage(for: songID, aspect: aspect) {
                     completion(matched)
                 } else {
                     completion(fallbackPreview)
                 }
             },
-            videoAssetFileURLRequestHandler: { [weak self] requestedSize, completion in
-                let variant = self?.testVariant ?? AnimatedArtworkTestVariants.off
-                AppLog.log(
-                    "[AA-Test] video request aspect=\(aspect.rawValue) "
-                        + "requestedSize=\(requestedSize.width)x\(requestedSize.height) "
-                        + "variant=\(variant)"
-                )
-                // 实验档位：用档位首帧生成静态循环视频（复用现有生成器），
-                // artworkKey 拼入档位避免与正常缓存串台。
-                if AnimatedArtworkTestVariants.isActive(variant) {
-                    guard let coverCG = image.cgImage,
-                          let preview = AnimatedArtworkTestVariants.previewImage(
-                              for: variant, cover: coverCG, aspect: aspect
-                          ),
-                          let frame = preview.cgImage else {
-                        AppLog.log("[AA-Test] video variant=\(variant) first frame unavailable")
-                        completion(nil)
-                        return
-                    }
-                    Task { @MainActor [weak self] in
-                        let url = await AnimatedArtworkService.shared.videoURL(
-                            for: songID,
-                            artworkKey: "\(artworkKey)-test-\(variant)",
-                            image: frame,
-                            aspect: aspect
-                        )
-                        AppLog.log(
-                            "[AA-Test] video delivered variant=\(variant) "
-                                + "url=\(url?.lastPathComponent ?? "nil")"
-                        )
-                        completion(url)
-                    }
-                    return
-                }
+            videoAssetFileURLRequestHandler: { [weak self] _, completion in
                 // 1x1 key 的视频要求 1:1 宽高比：本地缓存命中即可同步返回
                 // （与播放页共用 MotionCovers 目录和同一份 cachedFileURL 实现）。
                 // 首次下拉锁屏时若还要跨 actor 取缓存，completion 会晚一拍，

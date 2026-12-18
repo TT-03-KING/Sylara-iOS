@@ -91,6 +91,42 @@ actor MotionCoverStore {
         return FileManager.default.fileExists(atPath: destination.path) ? destination : nil
     }
 
+    /// 动态封面解析的统一入口，播放页与播放预热共用，保证策略只有一份。
+    ///
+    /// `preferNetease` 为真时（网易云在线歌、带 externalID）先走网易云直连
+    /// ——一次 eapi 即可拿到视频 URL——跳过 Apple Music 网页搜索。后者对这类
+    /// 歌几乎必然 miss，却要串行下载并解析多个整页（每页 15s 超时），是
+    /// “动态封面半天不出来”的主因。直连失败仍回退 Apple Music 保底。
+    ///
+    /// 其余歌曲（本地文件/资料库）保持 Apple Music 优先、网易云兜底的顺序。
+    func resolve(
+        for query: MotionCoverQuery,
+        preferNetease: Bool,
+        neteaseLookup: @escaping @MainActor () async throws -> URL?
+    ) async -> URL? {
+        var url: URL?
+        var triedNetease = false
+
+        if preferNetease {
+            // 查过就不再重复：lookup 返回 nil 表示这首歌网易云确实没有动态
+            // 封面，后面 Apple 搜索 miss 后没必要再问一次（白耗一轮网络）。
+            triedNetease = true
+            if let remote = try? await neteaseLookup(),
+               let cached = await cacheRemoteCover(for: query.songID, from: remote) {
+                return cached
+            }
+        }
+
+        if let fromApple = await asset(for: query) {
+            return fromApple
+        }
+
+        if !triedNetease, let remote = try? await neteaseLookup() {
+            url = await cacheRemoteCover(for: query.songID, from: remote)
+        }
+        return url
+    }
+
     func asset(for query: MotionCoverQuery) async -> URL? {
         let destination = directory.appendingPathComponent("\(query.songID.uuidString).mp4")
         if FileManager.default.fileExists(atPath: destination.path) {
@@ -669,7 +705,13 @@ actor MotionCoverStore {
     private static func findVideo(for query: MotionCoverQuery, session: URLSession) async throws -> URL? {
         guard !query.album.isEmpty,
               !query.artist.isEmpty else { return nil }
-        let searchAlbum = try await searchHTML(term: "\(query.album) \(query.artist)", session: session)
+        // 两次搜索并行发出：专辑名搜索与歌名搜索互不依赖，原来串行等于把
+        // 命中率最高的歌名搜索整体压在专辑搜索之后，白等一轮整页下载+解析。
+        // 两条都用 async let 起飞，再按原优先级（专辑优先）消费结果。
+        async let albumSearch = searchHTML(term: "\(query.album) \(query.artist)", session: session)
+        async let songSearch = searchHTML(term: "\(query.title) \(query.artist)", session: session)
+
+        let searchAlbum = try await albumSearch
         if let parsed = parseSearch(searchAlbum) {
             let albums = parsed.albums.filter {
                 sameRelease($0.title, query.album) && creditsArtist($0.artists, query.artist)
@@ -679,8 +721,7 @@ actor MotionCoverStore {
                 return video
             }
         }
-        let searchSong = try await searchHTML(term: "\(query.title) \(query.artist)", session: session)
-        if let parsed = parseSearch(searchSong) {
+        if let parsed = parseSearch(try await songSearch) {
             let songs = parsed.songs.filter {
                 titleMatches($0.title, query.title) && creditsArtist($0.artists, query.artist)
             }
