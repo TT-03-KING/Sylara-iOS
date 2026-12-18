@@ -675,20 +675,8 @@ struct NowPlayingView: View {
             album: song.album,
             duration: song.duration
         )
-        let externalID = song.externalID
-        let providerID = song.onlineProviderID
-        let isOnline = song.source == .online
-        // Apple Music 优先（更精美），miss 才回退网易云直连。
-        let url = await MotionCoverStore.shared.resolve(for: query) {
-            try await online.dynamicCoverURL(
-                externalID: externalID,
-                providerID: providerID,
-                isOnline: isOnline,
-                title: song.title,
-                artist: song.displayArtist,
-                duration: song.duration
-            )
-        }
+        // 动态封面只收 Apple Music 的 3:4 素材；1:1 视频已弃用。
+        let url = await MotionCoverStore.shared.resolve(for: query)
         guard !Task.isCancelled, player.currentSong?.id == song.id else { return }
         // 动态封面文件就绪后让锁屏 payload 重建一次：签名里带上了
         // "动态封面是否可用"，NowPlayingService 会生成新的 animated artwork，

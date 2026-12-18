@@ -43,6 +43,24 @@ actor MotionCoverStore {
         ]
         session = URLSession(configuration: configuration)
         directory = Self.storageDirectory()
+        // 1:1 兜底动态封面已弃用：清掉历史上按网易云兜底下载的 720p 视频与
+        // 旧版预览图，避免旧文件继续被当作动态封面，也回收磁盘。
+        Task.detached(priority: .utility) {
+            Self.purgeLegacySquareCovers()
+        }
+    }
+
+    /// 删除带 `.intra` 标记（网易云兜底转码）的歌所对应的全部缓存文件。
+    /// Apple Music 下载的 3:4 视频没有该标记，不受影响。
+    private nonisolated static func purgeLegacySquareCovers() {
+        let directory = storageDirectory()
+        let contents = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        for file in contents where file.hasSuffix(".intra") {
+            let songPrefix = String(file.dropLast(".intra".count))
+            for candidate in contents where candidate.hasPrefix(songPrefix) {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(candidate))
+            }
+        }
     }
 
     /// 动态封面缓存目录。v2 起对第三方兜底封面做“全关键帧”转码，旧目录里
@@ -95,23 +113,11 @@ actor MotionCoverStore {
 
     /// 动态封面解析的统一入口，播放页与播放预热共用，保证策略只有一份。
     ///
-    /// 优先级：**Apple Music 优先**（动态封面更精美，但资源少），拿不到才
-    /// 回退网易云（资源多，一次 eapi 直连）。加速不靠改优先级，而靠
-    /// `findVideo` 内两次搜索并行——既保住精美度，又不白等串行整页下载。
-    ///
-    /// 网易云在线歌带 externalID，直连只需一次请求；Apple 路径对任何歌都
-    /// 先查本地缓存，命中时连网络都不发，不会拖慢 repeat 播放。
-    func resolve(
-        for query: MotionCoverQuery,
-        neteaseLookup: @escaping @MainActor () async throws -> URL?
-    ) async -> URL? {
-        if let fromApple = await asset(for: query) {
-            return fromApple
-        }
-        if let remote = try? await neteaseLookup() {
-            return await cacheRemoteCover(for: query.songID, from: remote)
-        }
-        return nil
+    /// 只走 Apple Music 的 3:4 素材。网易云兜底（1:1 视频）已整体弃用：
+    /// 1:1 视频做得很水，观感不如 2048 静态全屏；策略是「3:4 视频 /
+    /// 静态全屏」两种模式，所以这里不再发起网易云动态封面请求。
+    func resolve(for query: MotionCoverQuery) async -> URL? {
+        await asset(for: query)
     }
 
     func asset(for query: MotionCoverQuery) async -> URL? {
@@ -767,7 +773,9 @@ actor MotionCoverStore {
                         titleMatches($0.title, query.title) && abs($0.duration - query.duration) <= 6
                     }
                     guard hasTrack else { return (index, nil) }
-                    return (index, album.tallVideo ?? album.squareVideo)
+                    // 动态封面只收 3:4（tall）素材：1:1 视频的水准不如 2048
+                    // 静态全屏，策略已改为「3:4 视频 / 静态全屏」两种模式。
+                    return (index, album.tallVideo)
                 }
             }
             var collected: [(Int, URL?)] = []
