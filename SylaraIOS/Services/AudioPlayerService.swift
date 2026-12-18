@@ -841,7 +841,6 @@ final class AudioPlayerService {
         if !isPreviewingSeek {
             positionRevision += 1
         }
-        nowPlayingService.invalidateElapsedCache()
         updateNowPlaying()
     }
 

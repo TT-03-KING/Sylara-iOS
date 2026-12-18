@@ -33,22 +33,6 @@ final class NowPlayingService {
     /// 静态封面对象按 artworkKey 复用：每句歌词都新建 MPMediaItemArtwork 会让
     /// 锁屏反复重载封面、并打断动态封面的渲染。
     private var staticArtworkCache: [String: MPMediaItemArtwork] = [:]
-    /// 上一次真正写进 nowPlayingInfo 的位置/速率/时间，用来避免高频重写。
-    private var lastElapsedPublish: Date?
-    private var lastPublishedElapsed: TimeInterval = 0
-    private var lastPublishedRate: Float = 0
-
-    /// 所有对 MPNowPlayingInfoCenter 的写入都走这里，保证 nowPlayingInfo 与
-    /// playbackState 永远同步更新。
-    ///
-    /// Coda 的 NowPlayingManager 每次都同时写这两个字段；Sylara 以前只写
-    /// nowPlayingInfo 里的 PlaybackRate，从未设置 playbackState。锁屏/控制中心
-    /// 的播放暂停图标由这两者共同决定，缺一个就会和 App 内的真实状态相反。
-    private func publish(_ info: [String: Any], rate: Float) {
-        infoCenter.nowPlayingInfo = info
-        infoCenter.playbackState = rate > 0 ? .playing : .paused
-    }
-
     /// 封面尚未解码出来时的中性占位。
     ///
     /// 关键不是“显示什么”，而是不要把 artwork 键整个省略：系统在本 App 的
@@ -152,9 +136,16 @@ final class NowPlayingService {
         let subtitle = subtitleLyric.flatMap { $0.isEmpty ? nil : $0 }
         if signature == lastPayloadSignature, var info = infoCenter.nowPlayingInfo {
             if applyNowPlayingText(subtitle: subtitle, song: song, to: &info) {
-                publish(info, rate: rate)
+                // 歌词行变化只改标题/歌手两栏，但这仍是整份 nowPlayingInfo
+                // 的写回：必须带上当前 elapsed / rate。沿用系统副本里旧的位置
+                // 会让锁屏进度退回上一次写入的时间（再被下一次校准拉回来），
+                // 表现就是时间乱跳。
+                info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, elapsed)
+                info[MPNowPlayingInfoPropertyPlaybackRate] = rate
+                infoCenter.nowPlayingInfo = info
+            } else {
+                updateElapsed(elapsed, rate: rate)
             }
-            updateElapsed(elapsed, rate: rate)
             return
         }
         lastPayloadSignature = signature
@@ -198,10 +189,7 @@ final class NowPlayingService {
             scheduleArtworkFallback(for: song)
         }
         commandCenter.likeCommand.isActive = song.isFavorite
-        publish(info, rate: rate)
-        lastPublishedElapsed = elapsed
-        lastPublishedRate = rate
-        lastElapsedPublish = Date()
+        infoCenter.nowPlayingInfo = info
     }
 
     /// 只更新标题/歌手两栏（歌词行变化时走这里），不碰 artwork。
@@ -372,18 +360,15 @@ final class NowPlayingService {
                 to: &info
             )
         }
-        // 回填 payload 时保留当前 rate，别把“占位期间的播放状态”写回去。
-        let currentRate = (info[MPNowPlayingInfoPropertyPlaybackRate] as? Float) ?? lastPublishedRate
-        publish(info, rate: currentRate)
+        infoCenter.nowPlayingInfo = info
         AppLog.log("Now playing artwork filled for \(artworkKey.prefix(12))")
     }
 
     /// The two fields that actually move during playback.
     ///
-    /// 不再每个 tick（0.2s）重写整份字典：系统会按 playbackRate 自己外推
-    /// elapsed。只有速率变化（播放/暂停/变速，调用方都会走到这里）、实际
-    /// 位置与外推值偏离超过 1s，或距上次发布超过 10s 才校准一次。高频重写
-    /// nowPlayingInfo 既会打断锁屏动画封面的渲染，也容易和远程控制状态打架。
+    /// 每次调用都直接写回 elapsed + PlaybackRate——回到 b07d5c9 已验证正常的
+    /// 写法。不做节流、也不手动写 `playbackState`：AVPlayer 下系统自己维护
+    /// 播放状态，混写会让锁屏按错误的基准重新外推位置（时间乱跳）。
     func updateElapsed(_ elapsed: TimeInterval, rate: Float) {
         guard var info = infoCenter.nowPlayingInfo else {
             // The system dropped the payload (for example after a long suspension)
@@ -391,40 +376,9 @@ final class NowPlayingService {
             // requested by whoever owns the player.
             return
         }
-        let now = Date()
-        let rateChanged = rate != lastPublishedRate
-        // 播放/暂停（rate 变化）必须立即同步：锁屏按钮图标读 playbackState +
-        // PlaybackRate，节流跳过这一拍就会出现“播放页在播、锁屏显示暂停”。
-        // 位置仍按漂移/10s 节流，避免 0.2s tick 的高频重写打断动态封面渲染。
-        guard rateChanged else {
-            let drifted: Bool
-            let stale: Bool
-            if let last = lastElapsedPublish {
-                let since = now.timeIntervalSince(last)
-                drifted = abs(elapsed - (lastPublishedElapsed + Double(lastPublishedRate) * since)) > 1.0
-                stale = since > 10
-            } else {
-                drifted = true
-                stale = true
-            }
-            guard drifted || stale else { return }
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, elapsed)
-            publish(info, rate: lastPublishedRate)
-            lastPublishedElapsed = elapsed
-            lastElapsedPublish = now
-            return
-        }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, elapsed)
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
-        publish(info, rate: rate)
-        lastPublishedElapsed = elapsed
-        lastPublishedRate = rate
-        lastElapsedPublish = now
-    }
-
-    /// 让下一次 `updateElapsed` 无条件写入（seek 等位置跳变小于漂移阈值时）。
-    func invalidateElapsedCache() {
-        lastElapsedPublish = nil
+        infoCenter.nowPlayingInfo = info
     }
 
     /// 锁屏全屏特效恒开。开关已从设置里去掉，没有"关闭"这个状态；保留这个
@@ -464,14 +418,8 @@ final class NowPlayingService {
         animatedArtworkCache.removeAll()
         staticArtworkCache.removeAll()
         lastPayloadSignature = nil
-        lastElapsedPublish = nil
-        lastPublishedElapsed = 0
-        lastPublishedRate = 0
         commandCenter.likeCommand.isActive = false
         infoCenter.nowPlayingInfo = nil
-        // 清空 payload 时必须把 playbackState 一并落到 stopped，否则系统会
-        // 保留上一次的 .playing，停播后锁屏/灵动岛仍画成播放中的按钮。
-        infoCenter.playbackState = .stopped
     }
 
     @available(iOS 26.0, *)
