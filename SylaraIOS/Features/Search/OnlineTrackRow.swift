@@ -389,6 +389,7 @@ enum OnlinePlayback {
                 && abs($0.duration - track.duration) < 2
         }) {
             AppLog.log("Online track matched a local copy; playing that instead: \(track.title)")
+            syncArtwork(from: track, onto: local, library: library)
             player.play(song: local, in: [local] + queue, title: title)
             return
         }
@@ -430,6 +431,7 @@ enum OnlinePlayback {
                 && abs($0.duration - track.duration) < 2
         }) {
             AppLog.log("Online track matched a local copy; inserting that instead: \(track.title)")
+            syncArtwork(from: track, onto: local, library: library)
             player.playInserting(song: local, title: title)
             return
         }
@@ -438,5 +440,18 @@ enum OnlinePlayback {
             title: "无法播放这首歌",
             message: "这首歌暂时没有进入播放队列，请稍后重试。"
         )
+    }
+
+    /// 本地拷贝兜底时的封面同步：资料库歌曲的封面来自系统专辑图，搜索行
+    /// 显示的是这首歌自己的封面，两者经常不同。把搜索结果的封面地址挂到
+    /// 歌行上（`renderImage` 里 onlineArtworkURL 优先于 mediaLibraryID 取图），
+    /// 并清掉旧缓存，播放页/锁屏按新地址重取全分辨率。
+    private static func syncArtwork(from track: OnlineTrack, onto song: Song, library: LibraryStore) {
+        guard let url = track.artworkURL?.absoluteString,
+              song.onlineArtworkURL != url else { return }
+        song.onlineArtworkURL = url
+        song.artworkData = nil
+        ArtworkImageCache.shared.remove(songID: song.id)
+        library.persistArtworkChanges()
     }
 }
