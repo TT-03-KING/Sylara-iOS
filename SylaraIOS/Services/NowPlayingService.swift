@@ -583,8 +583,8 @@ final class NowPlayingService {
     /// （本机只支持 `MPNowPlayingInfoProperty3x4AnimatedArtwork`）。
     /// - 视频本身是 3:4（Apple Music 的 tall 素材）：直接用，跳过静态的裁切/补区；
     /// - 视频是 1:1（网易云 720×720 / 1280×1280）：把静态 P3 布局的中间区换成
-    ///   视频内容（放大 1.10、左右各裁 5%、整体下移 64px），顶部顶缘延展 64px、
-    ///   底部 236px 镜像倒影梯度模糊补区与静态一致不动。
+    ///   视频内容（放大 1.10、左右各裁 5%、顶部贴齐），底部 300px 镜像倒影
+    ///   连续梯度模糊补区与静态一致不动。
     private func tallMotionVideoURL(
         songID: UUID,
         artworkKey: String,

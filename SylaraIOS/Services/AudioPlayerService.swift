@@ -355,6 +355,38 @@ final class AudioPlayerService {
         playCurrent(startAt: 0, autoplay: true)
     }
 
+    /// 把一首歌插进当前队列并立即播放它（搜索关键词结果点歌用）。
+    ///
+    /// 不替换队列：插在当前歌曲之后（currentIndex + 1），所以播完这首后
+    /// `next` 正好接回原队列里当前歌曲的下一首；原队列的歌与顺序都不动，
+    /// 队列标题也保持原样。歌已经在队列里时直接跳到那一首，不重复添加。
+    /// 当前没有可播的队列时退化为单曲队列。
+    func playInserting(song: Song, title: String) {
+        if let existing = queue.firstIndex(where: { $0.id == song.id }) {
+            playQueueIndex(existing)
+            return
+        }
+        guard !queue.isEmpty,
+              let currentIndex,
+              queue.indices.contains(currentIndex) else {
+            play(song: song, in: [song], title: title)
+            return
+        }
+        let insertIndex = currentIndex + 1
+        queue.insert(song, at: insertIndex)
+        // sourceQueue 是循环/模式切换重建队列的底稿：同样把它收进去，
+        // 否则重建后这首就没了。位置不讲究——重建时会按模式重排。
+        if !sourceQueue.contains(where: { $0.id == song.id }) {
+            sourceQueue.append(song)
+        }
+        self.currentIndex = insertIndex
+        stopAfterCurrentTrack = false
+        queueRevision += 1
+        persistQueueContext()
+        updateWidgetSnapshot()
+        playCurrent(startAt: 0, autoplay: true)
+    }
+
     /// Plays a whole collection, choosing the opening song from the play mode.
     ///
     /// The caller used to hand `songs.first` to `play(song:in:title:)`, and

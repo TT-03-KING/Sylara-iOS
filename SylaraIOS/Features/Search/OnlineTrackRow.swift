@@ -393,4 +393,45 @@ enum OnlinePlayback {
             message: "这首歌暂时没有进入播放队列，请稍后重试。"
         )
     }
+
+    /// 搜索关键词结果里点一行：把这首歌**插进当前队列**并立即播放，不把整页
+    /// 搜索结果设为新队列——播完这首后继续原来的队列（例如正在听的收藏）。
+    ///
+    /// 只给搜索关键词结果用。推荐、歌单、歌手页等整列表入口仍走
+    /// `play(_:from:title:...)`，那里整个列表就是要替换的新队列。
+    static func playInserting(
+        _ track: OnlineTrack,
+        title: String,
+        service: OnlineMusicService,
+        library: LibraryStore,
+        player: AudioPlayerService,
+        existing: [Song]
+    ) async {
+        let resolved = await resolve(
+            [track],
+            service: service,
+            library: library,
+            existing: existing,
+            fetchArtwork: false
+        )
+        if let song = resolved.first {
+            player.playInserting(song: song, title: title)
+            return
+        }
+        // 与 `play` 相同的兜底：本地已有同一首录音时播本地那份。
+        if let local = existing.first(where: {
+            $0.title == track.title
+                && $0.artist == track.displayArtist
+                && abs($0.duration - track.duration) < 2
+        }) {
+            AppLog.log("Online track matched a local copy; inserting that instead: \(track.title)")
+            player.playInserting(song: local, title: title)
+            return
+        }
+        AppLog.log("Online track could not be resolved, nothing played: \(track.title)")
+        library.errorPresentation = AppErrorPresentation(
+            title: "无法播放这首歌",
+            message: "这首歌暂时没有进入播放队列，请稍后重试。"
+        )
+    }
 }

@@ -343,10 +343,10 @@ struct SearchView: View {
 
     private func play(_ track: OnlineTrack) {
         Task { @MainActor in
-            // 搜索结果里点一首只播这一首：不把整页搜索结果当成队列替换掉。
-            await OnlinePlayback.play(
+            // 搜索关键词结果里点一首：插进当前队列并立即播放，不替换队列
+            // ——播完这首后继续原来的队列（比如正在听着的收藏）。
+            await OnlinePlayback.playInserting(
                 track,
-                from: [track],
                 title: "在线搜索",
                 service: online,
                 library: library,
