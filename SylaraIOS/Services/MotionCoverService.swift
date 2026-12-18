@@ -265,9 +265,9 @@ actor MotionCoverStore {
         }
     }
 
-    /// 与 `renderTallMotion` 首帧一致（P3 布局）：1:1 帧放大 1.10 裁左右各 5%、
-    /// 顶部贴齐，底部 300px 镜像倒影 + 梯度模糊（0→40）。preview 必须等于视频
-    /// 第一帧，否则锁屏下拉/上拉会看到“静态→视频首帧”的跳变。
+    /// 与 `renderTallMotion` 首帧一致（P3 + 下移）：1:1 帧放大 1.10 裁左右各 5%、
+    /// 整体下移 64px（顶部顶缘延展 / 底部 236px 镜像 + 模糊 0→40）。preview 必须
+    /// 等于视频第一帧，否则锁屏下拉/上拉会看到“静态→视频首帧”的跳变。
     private nonisolated static func tallPreviewImage(
         from frame: CGImage
     ) -> UIImage? {
@@ -442,10 +442,10 @@ actor MotionCoverStore {
 
     // MARK: - 3:4 动态封面合成
 
-    /// 把 1:1 的动态封面合成为 3:4 锁屏视频（P3 布局）：
-    /// 视频放大 1.10、水平裁掉左右各 64px，**顶部贴齐**占 1284×1412；
-    /// 底部 300px = 视频首帧封面底部 300 行镜像倒影 + 梯度模糊（0→40，不渐隐），
-    /// 与静态封面 P3 完全同几何。
+    /// 把 1:1 的动态封面合成为 3:4 锁屏视频（P3 + 下移）：
+    /// 视频放大 1.10、水平裁掉左右各 64px，整体下移 64px（顶部 64px 为顶缘
+    /// 延展，底部 236px 为视频首帧封面底部镜像倒影 + 梯度模糊 0→40），
+    /// 与静态封面完全同几何。
     nonisolated func composeTallMotion(
         foreground: URL,
         destination: URL
@@ -470,11 +470,13 @@ actor MotionCoverStore {
         let canvasRect = CGRect(origin: .zero, size: renderSize)
         let midSide = (renderSize.width * AnimatedArtworkAspect.tallCoverScale).rounded()
         let midSize = CGSize(width: midSide, height: midSide)
-        // 顶对齐：中间区从画布顶部开始占 0..1412，底部 300 留给镜像倒影补区。
-        // Core Image 原点在左下，所以中间区在 CI 坐标系里的 y 起点是 300。
+        // P3 + 整体下移：中间区从 y = tallTopShift(64) 开始占 1412（底部 236
+        // 留给镜像倒影补区，顶部 64 是顶缘延展）。Core Image 原点在左下，
+        // 所以中间区在 CI 坐标系里的 y 起点是 1712 - 1412 - 64 = 236。
+        let topShift = AnimatedArtworkAspect.tallTopShift
         let midOrigin = CGPoint(
             x: (renderSize.width - midSide) / 2,
-            y: renderSize.height - midSide
+            y: renderSize.height - midSide - topShift
         )
         do {
             let fgAsset = AVURLAsset(url: foreground)
@@ -497,7 +499,7 @@ actor MotionCoverStore {
                 ?? CGColorSpaceCreateDeviceRGB()
 
             // 中间区：1:1 视频放大到 1412×1412（scale-to-fill），合成时按
-            // midOrigin（-64, 300）偏移（顶对齐），裁掉左右各 64px 得到 1284 宽。
+            // midOrigin（-64, 236）偏移（整体下移 64），裁掉左右各 64px 得到 1284 宽。
             let fgComposition = Self.readerComposition(
                 track: fgTrack,
                 natural: fgNatural,

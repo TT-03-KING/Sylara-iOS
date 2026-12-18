@@ -21,8 +21,6 @@ struct SettingsView: View {
     @Environment(AudioPlayerService.self) private var player
     @Environment(OnlineMusicService.self) private var online
 
-    /// 定时停止的自定义分钟输入（单位 min）。
-    @State private var sleepTimerInput = ""
     @State private var isSyncingLikes = false
     @State private var likedSyncNote: String?
 
@@ -141,30 +139,8 @@ struct SettingsView: View {
                     }
                 }
             }
-            // 动态封面开关、Wi-Fi/蜂窝音质档位已去掉：动态封面恒开、音质恒 Hi-Res。
-            SettingsRow(title: "定时停止", detail: sleepTimerDetail) {
-                HStack(spacing: 6) {
-                    TextField("分钟", text: $sleepTimerInput)
-                        .keyboardType(.numberPad)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 48)
-                    Text("分钟")
-                        .foregroundStyle(.secondary)
-                    if player.sleepTimerEndDate != nil {
-                        Button("取消") {
-                            player.cancelSleepTimer()
-                            sleepTimerInput = ""
-                        }
-                        .font(.footnote.weight(.semibold))
-                    } else {
-                        Button("开始") {
-                            armSleepTimerFromInput()
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .disabled(Self.sleepTimerMinutes(from: sleepTimerInput) == nil)
-                    }
-                }
-            }
+            // 动态封面开关、Wi-Fi/蜂窝音质档位、定时停止入口都已从设置去掉：
+            // 动态封面恒开、音质恒 Hi-Res；定时停止只在播放页歌词面板提供。
         } header: {
             Text("播放")
         }
@@ -187,27 +163,6 @@ struct SettingsView: View {
             get: { player.repeatMode },
             set: { player.repeatMode = $0 }
         )
-    }
-
-    /// 定时停止：输入框以分钟（min）为单位。
-    private func armSleepTimerFromInput() {
-        guard let minutes = Self.sleepTimerMinutes(from: sleepTimerInput) else { return }
-        player.setSleepTimer(minutes: minutes)
-        sleepTimerInput = ""
-    }
-
-    private var sleepTimerDetail: String? {
-        guard let end = player.sleepTimerEndDate else { return "单位：分钟" }
-        if player.stopAfterCurrentTrack { return "本曲播完后停止" }
-        let remaining = max(1, Int((end.timeIntervalSinceNow / 60).rounded(.up)))
-        return "已设置 · 约 \(remaining) 分钟后停止"
-    }
-
-    /// 解析分钟输入：正整数，上限 24 小时。
-    private static func sleepTimerMinutes(from text: String) -> Int? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let value = Int(trimmed), value > 0 else { return nil }
-        return min(value, 24 * 60)
     }
 
     // MARK: - 外观

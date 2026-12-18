@@ -100,6 +100,9 @@ struct NowPlayingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)
+        // 定时停止弹窗里的输入框会弹键盘：默认 keyboard 安全区会把整个播放页
+        // 顶上去（封面往上缩）。播放页自身没有常驻输入框，直接忽略键盘 inset。
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .sheet(item: $sheet) { presented in
             switch presented {
             case .localPlaylist(let songs):
