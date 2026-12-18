@@ -245,6 +245,12 @@ final class AudioPlayerService {
     @ObservationIgnored private var seekWatchdog: Task<Void, Never>?
     /// 本次拖动的近似 seek 校正次数（最多 1 次），新拖动开始时清零。
     @ObservationIgnored private var seekCorrections = 0
+    /// 当前流的 URL 与 asset 是否带 precise timing（见 `prepareAVPlayer`）。
+    @ObservationIgnored private var currentStreamURL: URL?
+    @ObservationIgnored private var currentAssetUsesPreciseTiming = false
+    /// 后台 precise 重建任务：seek 后静默解析远程 FLAC，就绪后无缝接管。
+    @ObservationIgnored private var preciseSwapTask: Task<Void, Never>?
+    @ObservationIgnored private var preciseSwapToken = 0
     /// Whether the song was playing when the in-flight seek paused it.
     ///
     /// `seek(to:)` pauses before moving so the decoder flushes; this is what the
@@ -897,6 +903,7 @@ final class AudioPlayerService {
         seekTarget = nil
         nearEndTickCount = 0
         seekCorrections = 0
+        cancelPreciseSwap()
         // Bumping the token invalidates a completion that is still in flight, so
         // it cannot resettle the position of the song that replaced it.
         seekToken += 1
@@ -922,6 +929,133 @@ final class AudioPlayerService {
                 fromWatchdog: true
             )
         }
+    }
+
+    /// seek 完成后，后台用 precise asset 静默重建一个新 item，就绪并精确定位
+    /// 到目标后 `replaceCurrentItem` 无缝接管。
+    ///
+    /// 在线 FLAC 的普通 asset 只有近似随机访问：seek 秒回，但解码器可能落在
+    /// 按平均码率估算的字节偏移上，歌词与声音长期错位；precise asset 能把
+    /// 解码器钉在拖动位置，但要在弱网下解析整个远程文件（8s+ 甚至失败），
+    /// 直接重建会卡住播放。两段式：拖动瞬间先原地 seek（上一行已做，UI 立即
+    /// 响应、声音马上从附近继续），本任务在后台慢慢解析，完成前一直是近似
+    /// 播放。切歌（`resetSeekState`/`teardownCurrentBackend`）与再次拖动
+    /// （token 失效）都会取消它。
+    private func schedulePreciseSwap(to target: TimeInterval) {
+        guard currentSong?.source == .online,
+              !currentAssetUsesPreciseTiming,
+              let url = currentStreamURL,
+              let song = currentSong else { return }
+        preciseSwapToken += 1
+        let token = preciseSwapToken
+        let songID = song.id
+        preciseSwapTask?.cancel()
+        preciseSwapTask = Task { @MainActor [weak self] in
+            AppLog.log(
+                "Precise swap started for \(String(format: "%.2f", target))s"
+            )
+            let asset = AVURLAsset(
+                url: url,
+                options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+            )
+            let item = AVPlayerItem(asset: asset)
+            // 弱网给足 25s；超时放弃，保持当前的近似播放（不出错、不断声）。
+            let ready = await Self.waitForReady(item, timeout: 25)
+            guard let self else { return }
+            guard !Task.isCancelled, token == self.preciseSwapToken else { return }
+            guard ready,
+                  self.backend == .avPlayer,
+                  self.currentSong?.id == songID,
+                  self.avPlayer?.currentItem != nil else {
+                AppLog.log(
+                    ready ? "Precise swap superseded" : "Precise swap timed out; keeping approximate playback"
+                )
+                return
+            }
+            await item.seek(
+                to: CMTime(seconds: target, preferredTimescale: 600),
+                toleranceBefore: .zero,
+                toleranceAfter: .zero
+            )
+            guard !Task.isCancelled, token == self.preciseSwapToken,
+                  self.backend == .avPlayer,
+                  self.currentSong?.id == songID else { return }
+            self.swapInPreciseItem(item, at: target)
+        }
+    }
+
+    /// 轮询等待 AVPlayerItem 就绪；超时/失败返回 false。轮询而不是 KVO，
+    /// 是为了让取消语义保持简单（Task.isCancelled 即退出）。
+    private nonisolated static func waitForReady(
+        _ item: AVPlayerItem,
+        timeout: TimeInterval
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if Task.isCancelled { return false }
+            switch item.status {
+            case .readyToPlay:
+                return true
+            case .failed:
+                return false
+            default:
+                break
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        return false
+    }
+
+    /// 无缝换上 precise item：解绑旧观察 → `replaceCurrentItem` → 重挂周期
+    /// 时钟观察 → 按当前播放状态恢复。新 item 已就绪并定位到目标，所以切换
+    /// 后立即从精确位置发声（与近似位置的差距就是这次的小跳变）。
+    private func swapInPreciseItem(_ item: AVPlayerItem, at target: TimeInterval) {
+        guard let avPlayer, backend == .avPlayer else { return }
+        let wasPlaying = isPlaying
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+            Task { @MainActor in
+                guard let self, observed === self.avPlayer?.currentItem else { return }
+                if observed.status == .failed {
+                    AppLog.log(
+                        "Precise swap item failed: \(observed.error?.localizedDescription ?? "unknown")"
+                    )
+                }
+            }
+        }
+        avPlayer.replaceCurrentItem(with: item)
+        if let timeObserver {
+            avPlayer.removeTimeObserver(timeObserver)
+        }
+        timeObserver = avPlayer.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.2, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            let observedItem = item
+            Task { @MainActor [weak self] in
+                guard let self, self.avPlayer?.currentItem === observedItem else { return }
+                self.handleAVTimeUpdate(time)
+            }
+        }
+        currentTime = target
+        syncPlaybackAnchor()
+        currentAssetUsesPreciseTiming = true
+        updateLyricIndex()
+        AppLog.log(
+            "Precise swap done at \(String(format: "%.2f", target))s (wasPlaying=\(wasPlaying))"
+        )
+        if wasPlaying {
+            startPlaybackWithFade(crossfadeFadeIn: false)
+        } else {
+            avPlayer.pause()
+        }
+        updateNowPlayingElapsed()
+    }
+
+    private func cancelPreciseSwap() {
+        preciseSwapToken += 1
+        preciseSwapTask?.cancel()
+        preciseSwapTask = nil
     }
 
     /// Takes the position the player actually landed on once a seek is done, so
@@ -1009,6 +1143,7 @@ final class AudioPlayerService {
         updateLyricIndex()
         resumeIfNeeded(resumePlayback)
         updateNowPlayingElapsed()
+        schedulePreciseSwap(to: requested)
     }
 
     /// Restarts audio that was paused by `seek(to:)`.
@@ -1556,6 +1691,8 @@ final class AudioPlayerService {
         carryOverPlayerForCrossfade()
         teardownCurrentBackend()
         crossfadeTriggered = false
+        currentStreamURL = url
+        currentAssetUsesPreciseTiming = preciseTiming
         // Precise timing, not approximate.
         //
         // `AVURLAssetPreferPreciseDurationAndTimingKey` is what makes random access
@@ -1574,8 +1711,10 @@ final class AudioPlayerService {
         // the precise flag can stay `.unknown` until a large part of the file
         // has downloaded — at start *and* on the first seek (the rebuild attempt
         // timed out or failed outright on weak networks). Seeks go in-place on
-        // this fast asset; `finishSeeking` corrects the landing point when the
-        // approximate access drifts.
+        // this fast asset so the UI reacts instantly; afterwards
+        // `schedulePreciseSwap` silently rebuilds with the precise asset and
+        // takes over seamlessly, which is what actually pins the decoder to the
+        // dropped position.
         let asset = preciseTiming
             ? AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             : AVURLAsset(url: url)
@@ -2226,6 +2365,7 @@ final class AudioPlayerService {
     }
 
     private func teardownCurrentBackend(keepingSystemQueue: Bool = false) {
+        cancelPreciseSwap()
         bufferWatchdog?.cancel()
         bufferWatchdog = nil
         isBuffering = false
