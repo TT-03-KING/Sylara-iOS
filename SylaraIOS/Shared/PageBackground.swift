@@ -178,7 +178,9 @@ struct PageBackgroundLayer: View {
                         + "imageLoaded=\(customImage != nil)"
                 )
             }
-            .task(id: player.currentSong?.id) {
+            // 封面身份参与任务 key：同一首歌换了封面源（地址被同步更新）时
+            // 也要重新加载背景图与取色，只按 song.id 会一直用旧图。
+            .task(id: player.currentSong.map { "\($0.id.uuidString)-\($0.artworkCacheKey)" }) {
                 await loadArtwork()
             }
     }

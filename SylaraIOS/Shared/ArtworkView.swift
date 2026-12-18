@@ -441,8 +441,21 @@ final class ArtworkImageCache {
     }
 
     private func removeCacheEntries(for songID: UUID, version: String) {
+        // 图片键带尺寸后缀（`image-<id>-<key>-<maxSide>`，见 imageKey），
+        // 必须按各尺寸逐个删；旧的"无尺寸"键格式早已不存在，只删它等于
+        // 什么都没清——底部播放条命中残留的 320/600 旧封面就是这么来的。
+        for side in [220, 320, 420, 480, 600, 900, Int(AnimatedArtworkAspect.lockScreenArtworkSide)] {
+            images.removeObject(
+                forKey: "image-\(songID.uuidString)-\(version)-\(side)" as NSString
+            )
+        }
         images.removeObject(forKey: "image-\(songID.uuidString)-\(version)" as NSString)
         colors.removeObject(forKey: "color-\(songID.uuidString)-\(version)" as NSString)
+        for side in [320, 480, 600] {
+            blurredImages.removeObject(
+                forKey: "blur-\(songID.uuidString)-\(version)-\(side)" as NSString
+            )
+        }
         blurredImages.removeObject(forKey: "blur-\(songID.uuidString)-\(version)" as NSString)
     }
 }

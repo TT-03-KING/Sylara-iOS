@@ -236,8 +236,20 @@ final class Song {
             return key
         }
         Self.invalidateArtworkKey(for: songKey)
+        // 在线封面地址参与身份：同一首歌换封面源（例如搜索结果的歌曲封面替换
+        // 资料库/歌单时代写入的专辑图）时，key 随之变化——ArtworkImageCache 的
+        // 版本比对、ArtworkView 的 task id、锁屏 static/animated artwork 缓存、
+        // 页面取色/背景全部以这个 key 为身份，自动失效重取，不需要逐个清理。
+        // 地址进哈希而不是原文：key 还会被拼进锁屏视频文件名，URL 里的
+        // /:?& 字符不能直接当文件名。FNV-1a 纯算术，跨启动稳定。
+        let urlSuffix: String
+        if let onlineArtworkURL, !onlineArtworkURL.isEmpty {
+            urlSuffix = "-\(Self.artworkURLHash(onlineArtworkURL))"
+        } else {
+            urlSuffix = ""
+        }
         if let mediaLibraryID {
-            return "media-\(mediaLibraryID)"
+            return "media-\(mediaLibraryID)\(urlSuffix)"
         }
         // 在线歌没有 artworkData 也没有 mediaLibraryID，旧版统一返回 "empty"，
         // 于是所有在线歌共用一个缓存身份：锁屏 static artwork、widget 封面导出
@@ -245,12 +257,24 @@ final class Song {
         // （全屏走 songID 所以正确）。改用 externalID 派生唯一 key；覆盖不到的
         // 情况再退回封面 URL，最后才用 song.id 兜底，保证每首歌互不串台。
         if let externalID, !externalID.isEmpty {
-            return "online-\(onlineProviderID ?? "netease")-\(externalID)"
+            return "online-\(onlineProviderID ?? "netease")-\(externalID)\(urlSuffix)"
         }
         if let onlineArtworkURL, !onlineArtworkURL.isEmpty {
-            return "onlineurl-\(onlineArtworkURL)"
+            // 同样只进哈希：这个 key 也会被拼进锁屏视频文件名，URL 原文里的
+            // /:?& 不能出现在文件名里。
+            return "onlineurl-\(Self.artworkURLHash(onlineArtworkURL))"
         }
         return "song-\(id.uuidString)"
+    }
+
+    /// 在线封面地址的跨启动稳定哈希（FNV-1a，64 位，36 进制）。
+    private static func artworkURLHash(_ urlString: String) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in urlString.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return String(hash, radix: 36)
     }
 
     private var songKey: UUID { id }
