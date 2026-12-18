@@ -39,8 +39,6 @@ struct NowPlayingView: View {
     @State private var showsOffsetEditor = false
     @State private var backgroundImage: UIImage?
     @State private var backgroundTint: UIColor?
-    /// 当前歌曲匹配到的本地动态封面文件（nil = 用静态封面）。
-    @State private var motionCoverURL: URL?
     /// The song-action menu's picker sheets. One item-driven sheet, the same
     /// pattern as everywhere else — stacked `.sheet` modifiers on one view are
     /// the trap that makes buttons look dead.
@@ -606,22 +604,18 @@ struct NowPlayingView: View {
     }
 
     private func largeArtwork(side: CGFloat) -> some View {
-        ZStack {
-            // 静态封面始终垫在视频下面：视频层有画面时自然盖住它；某一帧
-            // 视频层意外为空时露出的是同一张静态封面，而不是页面背景。
-            ArtworkView(
-                song: player.currentSong,
-                cornerRadius: Rd.artworkLarge,
-                symbolScale: 0.20,
-                maxSide: 900
-            )
-
-            if let motionCoverURL {
-                MotionCoverPlayerView(url: motionCoverURL)
-                    .id(motionCoverURL)
-                    .allowsHitTesting(false)
-            }
-        }
+        // 播放页刻意只显示静态封面。动态封面曾在这里用 AVPlayerLayer 叠加，
+        // 但下拉锁屏再上滑时 iOS 会剥离该 layer 的渲染、回前台重新解码首帧，
+        // 空窗期露出底下静态封面，视觉上就是"闪一下"。这是 UIKit/AVFoundation
+        // 的平台行为，播放层无法可靠消除。动态封面因此收缩到锁屏：锁屏走系统
+        // 的 MPMediaItemAnimatedArtwork，由系统进程渲染，往返不闪。这里仍会
+        // 预取动态封面文件（loadMotionCover），供锁屏共享同一素材。
+        ArtworkView(
+            song: player.currentSong,
+            cornerRadius: Rd.artworkLarge,
+            symbolScale: 0.20,
+            maxSide: 900
+        )
         // An explicit square: the artwork already keeps its own 1:1 ratio, and a
         // second ratio modifier on top of it left the height up to the layout
         // instead of the player.
@@ -659,8 +653,9 @@ struct NowPlayingView: View {
     }
 
     private func loadMotionCover() async {
-        // 命中本地缓存的封面立即展示；不要先退回静态封面再异步取一次。
-        motionCoverURL = MotionCoverStore.cachedFileURL(for: player.currentSong?.id)
+        // 播放页不显示动态封面，这里只为锁屏预取动态封面文件：拿到后刷新
+        // 锁屏 payload，让锁屏共用同一素材（播放层 prepareMotionCover 也会
+        // 预取，两条路径都命中同一份缓存，不会重复下载）。
         guard settings.motionArtworkEnabled,
               UIDevice.current.userInterfaceIdiom == .phone,
               let song = player.currentSong,
@@ -677,13 +672,8 @@ struct NowPlayingView: View {
         let externalID = song.externalID
         let providerID = song.onlineProviderID
         let isOnline = song.source == .online
-        // 网易云在线歌有一次 eapi 直连通道，先走它，跳过注定超时的 Apple Music
-        // 网页搜索；本地/资料库歌曲仍走 Apple Music 优先。
-        let preferNetease = isOnline && providerID == "netease" && externalID != nil
-        let url = await MotionCoverStore.shared.resolve(
-            for: query,
-            preferNetease: preferNetease
-        ) {
+        // Apple Music 优先（更精美），miss 才回退网易云直连。
+        let url = await MotionCoverStore.shared.resolve(for: query) {
             try await online.dynamicCoverURL(
                 externalID: externalID,
                 providerID: providerID,
@@ -694,8 +684,7 @@ struct NowPlayingView: View {
             )
         }
         guard !Task.isCancelled, player.currentSong?.id == song.id else { return }
-        motionCoverURL = url
-        // 播放页先拿到动态封面文件时，让锁屏 payload 重建一次：签名里带上了
+        // 动态封面文件就绪后让锁屏 payload 重建一次：签名里带上了
         // "动态封面是否可用"，NowPlayingService 会生成新的 animated artwork，
         // 锁屏才能共享这个文件（否则会一直沿用之前生成的静态循环视频）。
         if url != nil {

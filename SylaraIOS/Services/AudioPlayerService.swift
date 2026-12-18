@@ -1470,15 +1470,10 @@ final class AudioPlayerService {
         let title = song.title
         let artist = song.displayArtist
         let duration = song.duration
-        // 网易云在线歌有一次 eapi 直连通道，先走它，跳过注定超时的 Apple Music
-        // 网页搜索；本地/资料库歌曲仍走 Apple Music 优先。
-        let preferNetease = isOnline && providerID == "netease" && externalID != nil
 
         motionCoverTask = Task { @MainActor [weak self] in
-            let url = await MotionCoverStore.shared.resolve(
-                for: query,
-                preferNetease: preferNetease
-            ) {
+            // Apple Music 优先（更精美），miss 才回退网易云直连。
+            let url = await MotionCoverStore.shared.resolve(for: query) {
                 guard let self else { return nil }
                 return try await self.onlineService.dynamicCoverURL(
                     externalID: externalID,

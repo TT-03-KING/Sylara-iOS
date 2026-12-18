@@ -93,38 +93,23 @@ actor MotionCoverStore {
 
     /// 动态封面解析的统一入口，播放页与播放预热共用，保证策略只有一份。
     ///
-    /// `preferNetease` 为真时（网易云在线歌、带 externalID）先走网易云直连
-    /// ——一次 eapi 即可拿到视频 URL——跳过 Apple Music 网页搜索。后者对这类
-    /// 歌几乎必然 miss，却要串行下载并解析多个整页（每页 15s 超时），是
-    /// “动态封面半天不出来”的主因。直连失败仍回退 Apple Music 保底。
+    /// 优先级：**Apple Music 优先**（动态封面更精美，但资源少），拿不到才
+    /// 回退网易云（资源多，一次 eapi 直连）。加速不靠改优先级，而靠
+    /// `findVideo` 内两次搜索并行——既保住精美度，又不白等串行整页下载。
     ///
-    /// 其余歌曲（本地文件/资料库）保持 Apple Music 优先、网易云兜底的顺序。
+    /// 网易云在线歌带 externalID，直连只需一次请求；Apple 路径对任何歌都
+    /// 先查本地缓存，命中时连网络都不发，不会拖慢 repeat 播放。
     func resolve(
         for query: MotionCoverQuery,
-        preferNetease: Bool,
         neteaseLookup: @escaping @MainActor () async throws -> URL?
     ) async -> URL? {
-        var url: URL?
-        var triedNetease = false
-
-        if preferNetease {
-            // 查过就不再重复：lookup 返回 nil 表示这首歌网易云确实没有动态
-            // 封面，后面 Apple 搜索 miss 后没必要再问一次（白耗一轮网络）。
-            triedNetease = true
-            if let remote = try? await neteaseLookup(),
-               let cached = await cacheRemoteCover(for: query.songID, from: remote) {
-                return cached
-            }
-        }
-
         if let fromApple = await asset(for: query) {
             return fromApple
         }
-
-        if !triedNetease, let remote = try? await neteaseLookup() {
-            url = await cacheRemoteCover(for: query.songID, from: remote)
+        if let remote = try? await neteaseLookup() {
+            return await cacheRemoteCover(for: query.songID, from: remote)
         }
-        return url
+        return nil
     }
 
     func asset(for query: MotionCoverQuery) async -> URL? {
@@ -278,28 +263,13 @@ actor MotionCoverStore {
         }
     }
 
-    /// 与 `renderTallMotion` 首帧一致：封面帧 scale-to-fill 铺满 3:4 画布（A 布局）。
-    /// 系统按视频边缘色延伸 letterbox，铺满画布即整屏一张图，无任何合成痕迹。
+    /// 与 `renderTallMotion` 首帧一致（29 布局）：1:1 帧放大 1.10 裁左右各 5%，
+    /// 上下 150px 渐变磨砂补区。preview 必须等于视频第一帧，否则锁屏下拉/上拉
+    /// 会看到“静态→视频首帧”的跳变。
     private nonisolated static func tallPreviewImage(
         from frame: CGImage
     ) -> UIImage? {
-        let renderSize = tallRenderSize
-        let scale = max(
-            renderSize.width / CGFloat(frame.width),
-            renderSize.height / CGFloat(frame.height)
-        )
-        let drawRect = CGRect(
-            x: (renderSize.width - CGFloat(frame.width) * scale) / 2,
-            y: (renderSize.height - CGFloat(frame.height) * scale) / 2,
-            width: CGFloat(frame.width) * scale,
-            height: CGFloat(frame.height) * scale
-        )
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        format.opaque = true
-        return UIGraphicsImageRenderer(size: renderSize, format: format).image { _ in
-            UIImage(cgImage: frame).draw(in: drawRect)
-        }
+        AnimatedArtworkService.tallStaticFrame(from: frame).map { UIImage(cgImage: $0) }
     }
 
     // MARK: - 第三方封面：全关键帧转码
@@ -470,11 +440,9 @@ actor MotionCoverStore {
 
     // MARK: - 3:4 动态封面合成
 
-    /// 把 1:1 的动态封面逐帧 scale-to-fill 铺满 3:4 画布（A 布局）。
-    ///
-    /// 真机实验证实系统按 fit-to-width 显示 3:4 资源并用视频边缘色延伸
-    /// letterbox：封面铺满画布后，边缘即封面自然色，系统延伸接上去全屏
-    /// 就是一张完整的图。旧的“居中留白 + 主题色带 + 羽化”结构整体弃用。
+    /// 把 1:1 的动态封面合成为 3:4 锁屏视频（29 布局）：
+    /// 中间 1284×1412 = 视频放大 1.10 并水平裁掉左右各 64px（与静态封面同几何）；
+    /// 上下各 150px 用视频首帧生成的渐变磨砂补区（与静态 29 一致，不动）。
     nonisolated func composeTallMotion(
         foreground: URL,
         destination: URL
@@ -496,6 +464,13 @@ actor MotionCoverStore {
         destination: URL
     ) async -> Bool {
         let renderSize = tallRenderSize
+        let canvasRect = CGRect(origin: .zero, size: renderSize)
+        let midSide = (renderSize.width * AnimatedArtworkAspect.tallCoverScale).rounded()
+        let midSize = CGSize(width: midSide, height: midSide)
+        let midOrigin = CGPoint(
+            x: (renderSize.width - midSide) / 2,
+            y: (renderSize.height - midSide) / 2
+        )
         do {
             let fgAsset = AVURLAsset(url: foreground)
             guard let fgTrack = try await fgAsset.loadTracks(withMediaType: .video).first else {
@@ -506,14 +481,24 @@ actor MotionCoverStore {
             let fgDuration = try await fgAsset.load(.duration)
             guard fgDuration.seconds.isFinite, fgDuration.seconds > 0 else { return false }
 
-            // 每帧 scale-to-fill 铺满画布（中央裁切），composition 直接输出
-            // 全画布帧，reader 的输出即为最终画面，无需再合成。
+            // 补区来自视频首帧的 29 静态布局（与 tall 预览同源，首帧一致）。
+            guard let first = await Self.firstFrame(of: foreground),
+                  let backdrop = AnimatedArtworkService.tallStaticFrame(from: first) else {
+                return false
+            }
+            let backdropCI = CIImage(cgImage: backdrop)
+            let renderContext = CIContext(options: [.useSoftwareRenderer: false])
+            let renderColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+                ?? CGColorSpaceCreateDeviceRGB()
+
+            // 中间区：1:1 视频放大到 1412×1412（scale-to-fill），合成时按
+            // midOrigin（-64, 150）偏移，裁掉左右各 64px 得到 1284 宽。
             let fgComposition = Self.readerComposition(
                 track: fgTrack,
                 natural: fgNatural,
                 preferred: fgPreferred,
                 duration: fgDuration,
-                renderSize: renderSize,
+                renderSize: midSize,
                 frameDuration: await Self.readerFrameDuration(for: fgTrack),
                 fillsCanvas: true
             )
@@ -555,11 +540,19 @@ actor MotionCoverStore {
             writer.add(input)
             guard writer.startWriting() else { return false }
             writer.startSession(atSourceTime: .zero)
+            guard let pool = adaptor.pixelBufferPool else { return false }
 
             var firstPTS: CMTime?
             var lastPTS: CMTime?
             var wroteFrame = false
             var failed = false
+
+            // 中间区相对画布的平移（Core Image 原点左下；上下补区等宽 150，
+            // 与左上坐标系下的 y 一致）。
+            let placeTransform = CGAffineTransform(
+                translationX: midOrigin.x,
+                y: midOrigin.y
+            )
 
             while !failed, fgReader.status == .reading {
                 guard let sample = fgOutput.copyNextSampleBuffer() else { break }
@@ -585,9 +578,22 @@ actor MotionCoverStore {
                 }
                 if failed { break }
 
-                // composition 已经把每帧 fill 到全画布，reader 输出即最终画面，
-                // 直接写入即可，无需再次渲染。
-                guard adaptor.append(fgBuffer, withPresentationTime: outputPTS) else {
+                var outBuffer: CVPixelBuffer?
+                guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outBuffer) == kCVReturnSuccess,
+                      let outBuffer else {
+                    failed = true
+                    break
+                }
+                let frameCI = CIImage(cvPixelBuffer: fgBuffer)
+                    .transformed(by: placeTransform)
+                let composed = frameCI.composited(over: backdropCI).cropped(to: canvasRect)
+                renderContext.render(
+                    composed,
+                    to: outBuffer,
+                    bounds: canvasRect,
+                    colorSpace: renderColorSpace
+                )
+                guard adaptor.append(outBuffer, withPresentationTime: outputPTS) else {
                     failed = true
                     break
                 }
@@ -661,7 +667,7 @@ actor MotionCoverStore {
         let width = abs(oriented.width)
         let height = abs(oriented.height)
         if width > 0, height > 0 {
-            // fillsCanvas = A 布局：scale-to-fill 裁切铺满；否则 fit 等比居中。
+            // fillsCanvas = scale-to-fill 铺满画布；否则 fit 居中。
             let scale = fillsCanvas
                 ? max(renderSize.width / width, renderSize.height / height)
                 : min(renderSize.width / width, renderSize.height / height)

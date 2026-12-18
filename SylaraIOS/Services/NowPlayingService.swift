@@ -580,11 +580,11 @@ final class NowPlayingService {
     /// 3:4 锁屏动态封面所需的视频 URL。
     ///
     /// `MPMediaItemAnimatedArtwork` 要求视频宽高比与所挂的 key 一致
-    /// （本机只支持 `MPNowPlayingInfoProperty3x4AnimatedArtwork`）。Apple Music
-    /// 的 tall 素材本身就是 3:4，直接用；网易云兜底返回的是 1:1 的正方形视频
-    /// （720x720 / 1280x1280），宽高比不匹配会被系统忽略并回退到静态预览，
-    /// 所以这里把它合成到 720x960 画布：原视频居中，上下留白铺从静态封面
-    /// 提炼的主题色，视频上下边缘羽化进主题色，避免硬截断。
+    /// （本机只支持 `MPNowPlayingInfoProperty3x4AnimatedArtwork`）。
+    /// - 视频本身是 3:4（Apple Music 的 tall 素材）：直接用，跳过静态的裁切/补区；
+    /// - 视频是 1:1（网易云 720×720 / 1280×1280）：把静态 29 布局的中间区换成
+    ///   视频内容（放大 1.10、左右各裁 5%），上下各 150px 的渐变磨砂补区与静态
+    ///   一致不动。
     private func tallMotionVideoURL(
         songID: UUID,
         artworkKey: String,
