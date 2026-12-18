@@ -137,7 +137,8 @@ final class NowPlayingService {
         subtitleLyric: String?,
         testVariant: String = AnimatedArtworkTestVariants.off
     ) {
-        testVariant = testVariant        // 完整 payload（含解码封面、MPMediaItemArtwork、animated artwork）只在
+        self.testVariant = testVariant
+        // 完整 payload（含解码封面、MPMediaItemArtwork、animated artwork）只在
         // 歌曲身份/封面/歌词文档/动态封面就绪状态变化时重建。逐句变化的字幕
         // 改走 applyNowPlayingText，只原地更新标题/歌手两栏——以前 subtitle
         // 在签名里，每换一句歌词都会重建整个字典并生成新的 MPMediaItemArtwork，
