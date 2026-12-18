@@ -524,8 +524,16 @@ final class LibraryStore {
     }
 
     /// Loads the cover of one song right away, used when it starts playing.
+    ///
+    /// 歌行带有 `onlineArtworkURL` 时**绝不回填**：那个地址是显式指定的封面源
+    /// （例如搜索点播命中本地拷贝时同步过来的歌曲封面），把资料库专辑图写回
+    /// `artworkData` 会让小尺寸请求（wantsHiRes=false 直接返回 data）与缓存
+    /// 身份（data 哈希）双双退回旧专辑图，播放页/锁屏 2048 路径却走新地址
+    /// ——同首歌两种封面就是这么错开的。
     func preloadArtwork(for song: Song) {
-        guard song.artworkData == nil, let mediaID = song.mediaLibraryID else { return }
+        guard song.artworkData == nil,
+              song.onlineArtworkURL == nil,
+              let mediaID = song.mediaLibraryID else { return }
         Task { @MainActor [weak self] in
             guard let data = MediaLibraryService.artworkData(forPersistentID: mediaID) else {
                 return
@@ -574,7 +582,9 @@ final class LibraryStore {
 
     private func fillMissingArtwork() async {
         guard let songs = try? fetchSongs() else { return }
-        let pending = songs.filter { $0.artworkData == nil && $0.mediaLibraryID != nil }
+        let pending = songs.filter {
+            $0.artworkData == nil && $0.mediaLibraryID != nil && $0.onlineArtworkURL == nil
+        }
         guard !pending.isEmpty else { return }
 
         var filled = 0
@@ -1592,7 +1602,9 @@ final class LibraryStore {
     }
 
     private func attachArtwork(to song: Song, mediaID: String) {
-        guard let data = MediaLibraryService.artworkData(forPersistentID: mediaID) else { return }
+        // 带在线封面地址的行不回填（见 preloadArtwork 的说明）。
+        guard song.onlineArtworkURL == nil,
+              let data = MediaLibraryService.artworkData(forPersistentID: mediaID) else { return }
         ArtworkImageCache.shared.remove(songID: song.id)
         song.artworkData = data
     }
