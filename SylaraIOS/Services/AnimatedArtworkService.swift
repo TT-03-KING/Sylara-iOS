@@ -8,24 +8,19 @@ enum AnimatedArtworkAspect: String {
     case square = "1x1"
     case tall = "3x4"
 
-    // v14: 上下主题色带改为由弱到强的渐变，消除与封面之间的色块割裂；
-    // 羽化曲线仍为 3.5% / 3.5%，封面主体完整。升版让旧海报 / 3:4 合成
-    // 视频 / 预览图全部重新生成，三者始终使用同一条曲线。
-    static let rendererVersion = "v14"
-
-    /// 3:4 锁屏封面的上下羽化高度（占封面高度比例）。
-    ///
-    /// 3.5% 只用于把封面边缘和主题色带之间的界线过渡柔和，不再大面积
-    /// 吃进封面画面；封面主体完整保留。
-    nonisolated static let tallTopMaskFraction: CGFloat = 0.035
-    nonisolated static let tallBottomMaskFraction: CGFloat = 0.035
+    // v15: A 布局正式化。真机实验（日志 requestedSize=1284×1712）证实系统
+    // 按 fit-to-width 显示 3:4 资源并用视频边缘色延伸 letterbox，封面
+    // scale-to-fill 铺满画布时全屏呈现为一张完整图；弃用居中留白 + 主题
+    // 色带 + 羽化的旧结构。资源分辨率同步提升到系统请求的 1284×1712。
+    static let rendererVersion = "v15"
 
     var videoSize: CGSize {
         switch self {
         case .square:
             return CGSize(width: 720, height: 720)
         case .tall:
-            return CGSize(width: 720, height: 960)
+            // 系统在 iPhone 14 Pro 锁屏上请求的精确尺寸（[AA-Test] 日志）。
+            return CGSize(width: 1284, height: 1712)
         }
     }
 }
@@ -241,417 +236,31 @@ actor AnimatedArtworkService {
         )
     }
 
+    /// 锁屏封面帧：封面 scale-to-fill **整个画布**，中央裁切（A 布局）。
+    ///
+    /// 真机实验证实系统按 fit-to-width 显示 3:4 资源，屏幕 letterbox 区由
+    /// 系统取视频边缘色自动延伸。封面铺满画布后，视频边缘就是封面的自然
+    /// 色彩，系统延伸接上去呈现为一张完整的图——任何配色方案都不需要，
+    /// 也不再出现"上下贴了东西"的拼接感。
     private nonisolated static func makeStaticFrame(
         from image: CGImage,
         size: CGSize
     ) -> CGImage? {
-        let imageAspect = CGFloat(image.width) / max(CGFloat(image.height), 1)
-        let coverHeight = max(
-            1,
-            (size.width / max(imageAspect, 0.01)).rounded(.down)
+        let scale = max(
+            CGFloat(size.width) / CGFloat(image.width),
+            CGFloat(size.height) / CGFloat(image.height)
         )
-        let coverY = ((size.height - coverHeight) / 2).rounded(.down)
-        let coverRect = CGRect(
-            x: 0,
-            y: coverY,
-            width: size.width,
-            height: coverHeight
+        let drawRect = CGRect(
+            x: (CGFloat(size.width) - CGFloat(image.width) * scale) / 2,
+            y: (CGFloat(size.height) - CGFloat(image.height) * scale) / 2,
+            width: CGFloat(image.width) * scale,
+            height: CGFloat(image.height) * scale
         )
-        let topHeight = max(0, coverRect.minY)
-        let bottomHeight = max(0, size.height - coverRect.maxY)
-        let topMaskHeight = topHeight > 0
-            ? coverRect.height * AnimatedArtworkAspect.tallTopMaskFraction
-            : 0
-        let bottomMaskHeight = bottomHeight > 0
-            ? coverRect.height * AnimatedArtworkAspect.tallBottomMaskFraction
-            : 0
-        let theme = lockScreenTheme(from: image)
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
         format.opaque = true
-        let background: UIImage? = (topHeight > 0 || bottomHeight > 0)
-            ? themeCanvas(
-                size: size,
-                coverRect: coverRect,
-                topMaskHeight: topMaskHeight,
-                bottomMaskHeight: bottomMaskHeight,
-                topColor: theme.top,
-                bottomColor: theme.bottom
-            )
-            : nil
-        let coverLayer = makeCoverLayer(
-            from: image,
-            size: size,
-            coverRect: coverRect,
-            topMaskHeight: topMaskHeight,
-            bottomMaskHeight: bottomMaskHeight
-        )
-        return makeFinalFrame(
-            background: background,
-            coverLayer: coverLayer,
-            size: size,
-            format: format
-        )
-    }
-
-    /// 从封面提取锁屏用的上下主题色。
-    ///
-    /// 不再用"边缘色 × 0.26~0.34 压暗"——那会把任何封面都压成近黑色，锁屏
-    /// 上下看起来像盖了一层黑罩。现在的规则：
-    /// - 顶部：整张封面里最有存在感的高饱和色（色相直方图按 饱和度×亮度
-    ///   加权；中性/黑白占绝大多数时退回中性色）。保留/略提饱和度，亮度
-    ///   落在明亮区间——绿色封面取绿、黄色封面取黄。
-    /// - 底部：若底部 45% 区域大部分是中性色（白边/文字区），就取该区域
-    ///   的平均色（白就是白）；否则取底部主色；若与顶部同色系，改用整张
-    ///   封面的第二主色，得到上下两个主题色（例如黄蓝封面上黄下蓝）。
-    nonisolated static func lockScreenTheme(from image: CGImage) -> (top: UIColor, bottom: UIColor) {
-        let side = 64
-        guard let wholePixels = sampledPixels(from: image, side: side) else {
-            return (
-                UIColor(red: 0.30, green: 0.32, blue: 0.34, alpha: 1),
-                UIColor(red: 0.42, green: 0.40, blue: 0.38, alpha: 1)
-            )
-        }
-        let whole = themeStats(pixels: wholePixels, side: side)
-
-        // 底部 45% 区域：用 CGImage 裁切（图像坐标，原点在左上角）后单独
-        // 采样，不依赖位图内存的行方向。
-        let bottomStats: ThemeStats
-        let cropY = CGFloat(image.height) * 0.55
-        let cropHeight = CGFloat(image.height) * 0.45
-        if cropHeight > 0,
-           let bottomCrop = image.cropping(
-               to: CGRect(x: 0, y: cropY, width: CGFloat(image.width), height: cropHeight)
-           ),
-           let bottomPixels = sampledPixels(from: bottomCrop, side: 48) {
-            bottomStats = themeStats(pixels: bottomPixels, side: 48)
-        } else {
-            bottomStats = whole
-        }
-
-        let topBucket = whole.strongestBucket()
-        let top: UIColor
-        if let topBucket {
-            top = vividThemeColor(from: whole.bucketColor(topBucket))
-        } else {
-            top = neutralThemeColor(from: whole.neutralColor)
-        }
-
-        let bottom: UIColor
-        if bottomStats.neutralShare >= 0.55 {
-            bottom = neutralThemeColor(from: bottomStats.neutralColor)
-        } else if let bottomBucket = bottomStats.strongestBucket() {
-            if let topBucket, bottomBucket == topBucket,
-               let secondary = whole.strongestBucket(excluding: topBucket) {
-                bottom = vividThemeColor(from: whole.bucketColor(secondary))
-            } else {
-                bottom = vividThemeColor(from: bottomStats.bucketColor(bottomBucket))
-            }
-        } else if let topBucket,
-                  let secondary = whole.strongestBucket(excluding: topBucket) {
-            bottom = vividThemeColor(from: whole.bucketColor(secondary))
-        } else {
-            bottom = neutralThemeColor(from: bottomStats.neutralColor)
-        }
-        return (top, bottom)
-    }
-
-    // MARK: - 主题色采样
-
-    private struct ThemeStats {
-        var pixelCount = 0
-        var neutralCount = 0
-        var neutralR: CGFloat = 0
-        var neutralG: CGFloat = 0
-        var neutralB: CGFloat = 0
-        /// 12 个 30° 色相桶：饱和度×亮度加权
-        var weights = [CGFloat](repeating: 0, count: 12)
-        var sumR = [CGFloat](repeating: 0, count: 12)
-        var sumG = [CGFloat](repeating: 0, count: 12)
-        var sumB = [CGFloat](repeating: 0, count: 12)
-
-        var neutralShare: CGFloat {
-            pixelCount > 0 ? CGFloat(neutralCount) / CGFloat(pixelCount) : 1
-        }
-
-        var neutralColor: (r: CGFloat, g: CGFloat, b: CGFloat) {
-            guard neutralCount > 0 else { return (0.5, 0.5, 0.5) }
-            let count = CGFloat(neutralCount)
-            return (neutralR / count, neutralG / count, neutralB / count)
-        }
-
-        func strongestBucket(excluding: Int? = nil) -> Int? {
-            var best: Int?
-            var bestWeight: CGFloat = 0
-            for index in weights.indices where index != excluding {
-                if weights[index] > bestWeight {
-                    bestWeight = weights[index]
-                    best = index
-                }
-            }
-            // 至少占采样总权重的一小部分，避免把零星高饱和像素（小字、logo）
-            // 当主题色。
-            guard let best, bestWeight >= CGFloat(pixelCount) * 0.04 else { return nil }
-            return best
-        }
-
-        func bucketColor(_ index: Int) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
-            let weight = max(weights[index], 0.0001)
-            return (sumR[index] / weight, sumG[index] / weight, sumB[index] / weight)
-        }
-    }
-
-    private nonisolated static func sampledPixels(from image: CGImage, side: Int) -> [UInt8]? {
-        var pixels = [UInt8](repeating: 0, count: side * side * 4)
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(
-                  data: &pixels,
-                  width: side,
-                  height: side,
-                  bitsPerComponent: 8,
-                  bytesPerRow: side * 4,
-                  space: colorSpace,
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ) else { return nil }
-        context.interpolationQuality = .medium
-        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
-        return pixels
-    }
-
-    private nonisolated static func themeStats(pixels: [UInt8], side: Int) -> ThemeStats {
-        var stats = ThemeStats()
-        let pixelCount = side * side
-        for index in 0..<pixelCount {
-            let offset = index * 4
-            let r = CGFloat(pixels[offset]) / 255
-            let g = CGFloat(pixels[offset + 1]) / 255
-            let b = CGFloat(pixels[offset + 2]) / 255
-            let maxC = max(r, max(g, b))
-            let minC = min(r, min(g, b))
-            let delta = maxC - minC
-            let saturation = maxC > 0 ? delta / maxC : 0
-            let brightness = maxC
-            stats.pixelCount += 1
-            if saturation < 0.22 || brightness < 0.18 {
-                stats.neutralCount += 1
-                stats.neutralR += r
-                stats.neutralG += g
-                stats.neutralB += b
-                continue
-            }
-            var hue: CGFloat = 0
-            if delta > 0 {
-                if maxC == r {
-                    hue = ((g - b) / delta).truncatingRemainder(dividingBy: 6)
-                } else if maxC == g {
-                    hue = (b - r) / delta + 2
-                } else {
-                    hue = (r - g) / delta + 4
-                }
-                hue *= 60
-                if hue < 0 { hue += 360 }
-            }
-            let bucket = min(11, max(0, Int(hue / 30)))
-            let weight = saturation * brightness + 0.05
-            stats.weights[bucket] += weight
-            stats.sumR[bucket] += r * weight
-            stats.sumG[bucket] += g * weight
-            stats.sumB[bucket] += b * weight
-        }
-        return stats
-    }
-
-    private nonisolated static func vividThemeColor(
-        from rgb: (r: CGFloat, g: CGFloat, b: CGFloat)
-    ) -> UIColor {
-        let base = UIColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1)
-        var hue: CGFloat = 0
-        var saturation: CGFloat = 0
-        var brightness: CGFloat = 0
-        guard base.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil) else {
-            return base
-        }
-        return UIColor(
-            hue: hue,
-            saturation: min(0.95, max(0.32, saturation * 1.08)),
-            brightness: min(0.90, max(0.52, brightness)),
-            alpha: 1
-        )
-    }
-
-    private nonisolated static func neutralThemeColor(
-        from rgb: (r: CGFloat, g: CGFloat, b: CGFloat)
-    ) -> UIColor {
-        let base = UIColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1)
-        var hue: CGFloat = 0
-        var saturation: CGFloat = 0
-        var brightness: CGFloat = 0
-        guard base.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil) else {
-            return base
-        }
-        if saturation < 0.14 {
-            // 白边/浅灰保留本来亮度（白就是白），只把过暗的中性色抬起来，
-            // 避免又变成一层黑罩。
-            return UIColor(white: min(0.96, max(0.58, brightness)), alpha: 1)
-        }
-        return UIColor(
-            hue: hue,
-            saturation: min(0.8, saturation),
-            brightness: min(0.94, max(0.58, brightness)),
-            alpha: 1
-        )
-    }
-
-    /// 把主题色按亮度系数压暗，色相与饱和度比例不变。
-    ///
-    /// 上下留白的边缘用压暗主题色而不是黑色：黑色会让照片背景变成一条死黑带，
-    /// 和封面的暖色接不上；同色相压暗则保持整体色调统一，越靠近封面越亮。
-    private nonisolated static func dimmed(_ color: UIColor, brightness factor: CGFloat) -> UIColor {
-        var red: CGFloat = 0
-        var green: CGFloat = 0
-        var blue: CGFloat = 0
-        var alpha: CGFloat = 0
-        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return color }
-        let k = max(0, min(1, factor))
-        return UIColor(red: red * k, green: green * k, blue: blue * k, alpha: alpha)
-    }
-
-    /// 锁屏封面的主题色画布。
-    ///
-    /// v13 时上下留白是两条**纯色带**（0→topEnd 恒为 topColor、bottomStart→1
-    /// 恒为 bottomColor），和封面主体的亮度落差很大，看起来像两条色块硬贴在
-    /// 照片上下——这就是“割裂”。现在改为从屏幕边缘到封面由弱到强的渐变：
-    /// 两端只做轻微压暗（80%→90%→100%），全程保持封面同色相、强度贴近封面，
-    /// 既不发黑也不跳色，正好接住封面按羽化曲线淡出的边缘。
-    ///
-    /// 注意弱端不能压太狠：色相再对，一旦压到接近黑，强弱两端看起来就一样了，
-    /// 渐变等于白做——这是实际渲染图发现的坑。
-    ///
-    /// 这条曲线被静态海报、锁屏预览图、3:4 动态合成视频三处共用，改这里即可
-    /// 三处同步；配合 rendererVersion 升版让旧缓存全部失效。
-    nonisolated static func themeCanvas(
-        size: CGSize,
-        coverRect: CGRect,
-        topMaskHeight: CGFloat,
-        bottomMaskHeight: CGFloat,
-        topColor: UIColor,
-        bottomColor: UIColor
-    ) -> UIImage? {
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        format.opaque = true
-        let height = max(size.height, 1)
-        let topEnd = min(size.height, coverRect.minY + topMaskHeight)
-        let bottomStart = max(0, coverRect.maxY - bottomMaskHeight)
-        // 弱端只压到 80% 亮度：仍是可辨识的封面同色相，不会黑到看不见变化。
-        // 用户要的是“和封面主题色强度一致”的柔和起伏，不是压暗成黑带——
-        // 黑色端无论强弱都看不出区别，反而又变回一条色块。
-        let edgeBrightness: CGFloat = 0.80
-        var stops: [(CGFloat, UIColor)] = []
-        func add(_ location: CGFloat, _ color: UIColor) {
-            let clamped = max(0, min(1, location))
-            if let last = stops.last, clamped <= last.0 + 0.0001 {
-                stops[stops.count - 1] = (last.0, color)
-                return
-            }
-            stops.append((clamped, color))
-        }
-        add(0, dimmed(topColor, brightness: edgeBrightness))
-        add(min(topEnd, height) / height * 0.55, dimmed(topColor, brightness: 0.90))
-        add(topEnd / height, topColor)
-        add(bottomStart / height, bottomColor)
-        add(bottomStart / height + (1 - bottomStart / height) * 0.45, dimmed(bottomColor, brightness: 0.90))
-        add(1, dimmed(bottomColor, brightness: edgeBrightness))
-        let locations = stops.map { $0.0 }
-        let colors = stops.map { $0.1.cgColor } as CFArray
-        return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            guard let gradient = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: colors,
-                locations: locations
-            ) else { return }
-            context.cgContext.drawLinearGradient(
-                gradient,
-                start: CGPoint(x: 0, y: 0),
-                end: CGPoint(x: 0, y: size.height),
-                options: []
-            )
-        }
-    }
-
-    private nonisolated static func makeCoverLayer(
-        from image: CGImage,
-        size: CGSize,
-        coverRect: CGRect,
-        topMaskHeight: CGFloat,
-        bottomMaskHeight: CGFloat
-    ) -> UIImage? {
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        format.opaque = false
-        return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            UIImage(cgImage: image).draw(in: coverRect)
-            guard topMaskHeight > 0, bottomMaskHeight > 0 else { return }
-
-            context.cgContext.setBlendMode(.destinationIn)
-            let coverTop = min(max(0, coverRect.minY), size.height)
-            let coverBottom = min(size.height, max(coverTop, coverRect.maxY))
-            let topEnd = min(size.height, coverTop + topMaskHeight)
-            let bottomStart = max(topEnd, coverBottom - bottomMaskHeight)
-            // Long, evenly stepped ramps so the cover dissolves into the blur
-            // instead of ending at a visible edge.
-            let locations = [
-                coverTop / size.height,
-                (coverTop + topMaskHeight * 0.18) / size.height,
-                (coverTop + topMaskHeight * 0.40) / size.height,
-                (coverTop + topMaskHeight * 0.66) / size.height,
-                (coverTop + topMaskHeight * 0.88) / size.height,
-                topEnd / size.height,
-                bottomStart / size.height,
-                (bottomStart + bottomMaskHeight * 0.12) / size.height,
-                (bottomStart + bottomMaskHeight * 0.34) / size.height,
-                (bottomStart + bottomMaskHeight * 0.60) / size.height,
-                (bottomStart + bottomMaskHeight * 0.82) / size.height,
-                coverBottom / size.height
-            ]
-            let colors = [
-                UIColor.white.withAlphaComponent(0).cgColor,
-                UIColor.white.withAlphaComponent(0.08).cgColor,
-                UIColor.white.withAlphaComponent(0.26).cgColor,
-                UIColor.white.withAlphaComponent(0.54).cgColor,
-                UIColor.white.withAlphaComponent(0.80).cgColor,
-                UIColor.white.cgColor,
-                UIColor.white.cgColor,
-                UIColor.white.withAlphaComponent(0.80).cgColor,
-                UIColor.white.withAlphaComponent(0.54).cgColor,
-                UIColor.white.withAlphaComponent(0.26).cgColor,
-                UIColor.white.withAlphaComponent(0.08).cgColor,
-                UIColor.white.withAlphaComponent(0).cgColor
-            ]
-            if let gradient = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: colors as CFArray,
-                locations: locations
-            ) {
-                context.cgContext.drawLinearGradient(
-                    gradient,
-                    start: CGPoint(x: 0, y: 0),
-                    end: CGPoint(x: 0, y: size.height),
-                    options: []
-                )
-            }
-        }
-    }
-
-    private nonisolated static func makeFinalFrame(
-        background: UIImage?,
-        coverLayer: UIImage?,
-        size: CGSize,
-        format: UIGraphicsImageRendererFormat
-    ) -> CGImage? {
-        UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            background?.draw(in: CGRect(origin: .zero, size: size))
-            coverLayer?.draw(in: CGRect(origin: .zero, size: size))
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            UIImage(cgImage: image).draw(in: drawRect)
         }.cgImage
     }
 

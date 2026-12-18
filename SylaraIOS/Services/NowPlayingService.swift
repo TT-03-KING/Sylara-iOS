@@ -669,7 +669,6 @@ final class NowPlayingService {
         }
         let ok = await MotionCoverStore.shared.composeTallMotion(
             foreground: source,
-            cover: cgImage,
             destination: destination
         )
         return ok ? destination : nil

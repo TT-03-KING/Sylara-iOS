@@ -203,8 +203,6 @@ actor MotionCoverStore {
         let needsTall = !FileManager.default.fileExists(atPath: tallPreview.path)
         guard (needsSquare || needsTall),
               let frame = await firstFrame(of: source) else { return }
-        let context = CIContext(options: [.useSoftwareRenderer: false])
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         if needsSquare {
             let size = AnimatedArtworkAspect.square.videoSize
             if let image = squarePreviewImage(from: frame, size: size),
@@ -213,7 +211,7 @@ actor MotionCoverStore {
             }
         }
         if needsTall {
-            if let image = tallPreviewImage(from: frame, cover: cover, context: context, colorSpace: colorSpace),
+            if let image = tallPreviewImage(from: frame),
                let data = image.pngData() {
                 try? data.write(to: tallPreview, options: .atomic)
             }
@@ -244,59 +242,28 @@ actor MotionCoverStore {
         }
     }
 
-    /// 与 `renderTallMotion` 的首帧合成路径保持一致：同样的主题色画布、
-    /// 同样的 3.5%/3.5% 羽化蒙版（`tallTopMaskFraction` / `tallBottomMaskFraction`）、同样的居中几何。
+    /// 与 `renderTallMotion` 首帧一致：封面帧 scale-to-fill 铺满 3:4 画布（A 布局）。
+    /// 系统按视频边缘色延伸 letterbox，铺满画布即整屏一张图，无任何合成痕迹。
     private nonisolated static func tallPreviewImage(
-        from frame: CGImage,
-        cover: CGImage,
-        context: CIContext,
-        colorSpace: CGColorSpace
+        from frame: CGImage
     ) -> UIImage? {
         let renderSize = tallRenderSize
-        let imageSize = CGSize(width: frame.width, height: frame.height)
-        guard imageSize.width > 0, imageSize.height > 0 else { return nil }
-        let fit = min(renderSize.width / imageSize.width, renderSize.height / imageSize.height)
-        let fgSize = CGSize(
-            width: max(2, (imageSize.width * fit).rounded(.down)),
-            height: max(2, (imageSize.height * fit).rounded(.down))
+        let scale = max(
+            renderSize.width / CGFloat(frame.width),
+            renderSize.height / CGFloat(frame.height)
         )
-        let fgRect = CGRect(
-            x: ((renderSize.width - fgSize.width) / 2).rounded(.down),
-            y: ((renderSize.height - fgSize.height) / 2).rounded(.down),
-            width: fgSize.width,
-            height: fgSize.height
+        let drawRect = CGRect(
+            x: (renderSize.width - CGFloat(frame.width) * scale) / 2,
+            y: (renderSize.height - CGFloat(frame.height) * scale) / 2,
+            width: CGFloat(frame.width) * scale,
+            height: CGFloat(frame.height) * scale
         )
-        let theme = AnimatedArtworkService.lockScreenTheme(from: cover)
-        guard let themeImage = AnimatedArtworkService.themeCanvas(
-            size: renderSize,
-            coverRect: fgRect,
-            topMaskHeight: fgRect.height * AnimatedArtworkAspect.tallTopMaskFraction,
-            bottomMaskHeight: fgRect.height * AnimatedArtworkAspect.tallBottomMaskFraction,
-            topColor: theme.top,
-            bottomColor: theme.bottom
-        ), let themeCG = themeImage.cgImage,
-           let maskImage = tallFeatherMask(renderSize: renderSize, coverRect: fgRect) else {
-            return nil
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: renderSize, format: format).image { _ in
+            UIImage(cgImage: frame).draw(in: drawRect)
         }
-        let canvas = CGRect(origin: .zero, size: renderSize)
-        let translation = CGAffineTransform(
-            translationX: fgRect.minX,
-            y: renderSize.height - fgRect.minY - fgRect.height
-        )
-        let composed = CIImage(cgImage: frame)
-            .transformed(by: translation)
-            .applyingFilter("CIBlendWithMask", parameters: [
-                kCIInputBackgroundImageKey: CIImage(cgImage: themeCG).cropped(to: canvas),
-                kCIInputMaskImageKey: maskImage
-            ])
-            .cropped(to: canvas)
-        guard let cg = context.createCGImage(
-            composed,
-            from: canvas,
-            format: .RGBA8,
-            colorSpace: colorSpace
-        ) else { return nil }
-        return UIImage(cgImage: cg)
     }
 
     // MARK: - 第三方封面：全关键帧转码
@@ -320,7 +287,7 @@ actor MotionCoverStore {
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
             ],
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 3_200_000,
+                AVVideoAverageBitRateKey: 6_000_000,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
                 AVVideoMaxKeyFrameIntervalKey: 1
             ]
@@ -467,32 +434,29 @@ actor MotionCoverStore {
 
     // MARK: - 3:4 动态封面合成
 
-    /// 把 1:1 的动态封面合成到 3:4 画布（720×960）。
+    /// 把 1:1 的动态封面逐帧 scale-to-fill 铺满 3:4 画布（A 布局）。
     ///
-    /// 3x4 动态封面 key 要求视频宽高比匹配；网易云兜底的 mp4 是正方形，直接
-    /// 交给系统会被忽略而退回静态预览。原做法是把正方形硬贴在 3:4 模糊底上，
-    /// 上下边缘是一条笔直横线，和网易云锁屏那种柔和渐隐差别很大。
-    ///
-    /// 现在改为逐帧合成：上下留白铺从静态封面提炼的主题色纯色带，前景动态
-    /// 视频按静态海报 `makeCoverLayer` 的同一组渐隐曲线（顶部/底部各 3.5% 的
-    /// cover 高度）羽化进主题色里，边缘不会硬截断，也不会压成黑色。
+    /// 真机实验证实系统按 fit-to-width 显示 3:4 资源并用视频边缘色延伸
+    /// letterbox：封面铺满画布后，边缘即封面自然色，系统延伸接上去全屏
+    /// 就是一张完整的图。旧的“居中留白 + 主题色带 + 羽化”结构整体弃用。
     nonisolated func composeTallMotion(
         foreground: URL,
-        cover: CGImage,
         destination: URL
     ) async -> Bool {
         await Self.renderTallMotion(
             foreground: foreground,
-            cover: cover,
             destination: destination
         )
     }
 
-    private nonisolated static let tallRenderSize = CGSize(width: 720, height: 960)
+    /// 跟随 `AnimatedArtworkAspect.tall.videoSize`：系统在真机上请求的
+    /// 精确尺寸（1284×1712），合成低于该分辨率会在锁屏放大后发糊。
+    private nonisolated static var tallRenderSize: CGSize {
+        AnimatedArtworkAspect.tall.videoSize
+    }
 
     private static func renderTallMotion(
         foreground: URL,
-        cover: CGImage,
         destination: URL
     ) async -> Bool {
         let renderSize = tallRenderSize
@@ -506,50 +470,17 @@ actor MotionCoverStore {
             let fgDuration = try await fgAsset.load(.duration)
             guard fgDuration.seconds.isFinite, fgDuration.seconds > 0 else { return false }
 
-            // 前景按比例缩放居中（正方形 → 720×720，上下各留 120pt 主题色边距）。
-            let fgOriented = CGRect(origin: .zero, size: fgNatural).applying(fgPreferred)
-            let fgWidth = abs(fgOriented.width)
-            let fgHeight = abs(fgOriented.height)
-            guard fgWidth > 0, fgHeight > 0 else { return false }
-            let fgFit = min(renderSize.width / fgWidth, renderSize.height / fgHeight)
-            let fgSize = CGSize(
-                width: max(2, (fgWidth * fgFit).rounded(.down)),
-                height: max(2, (fgHeight * fgFit).rounded(.down))
-            )
-            let fgRect = CGRect(
-                x: ((renderSize.width - fgSize.width) / 2).rounded(.down),
-                y: ((renderSize.height - fgSize.height) / 2).rounded(.down),
-                width: fgSize.width,
-                height: fgSize.height
-            )
-
+            // 每帧 scale-to-fill 铺满画布（中央裁切），composition 直接输出
+            // 全画布帧，reader 的输出即为最终画面，无需再合成。
             let fgComposition = Self.readerComposition(
                 track: fgTrack,
                 natural: fgNatural,
                 preferred: fgPreferred,
                 duration: fgDuration,
-                renderSize: fgSize,
-                frameDuration: await Self.readerFrameDuration(for: fgTrack)
+                renderSize: renderSize,
+                frameDuration: await Self.readerFrameDuration(for: fgTrack),
+                fillsCanvas: true
             )
-
-            // 上下留白用静态封面提炼的主题色画布（与静态海报同一套配色与曲线）。
-            let canvas = CGRect(origin: .zero, size: renderSize)
-            let theme = AnimatedArtworkService.lockScreenTheme(from: cover)
-            guard let themeImage = AnimatedArtworkService.themeCanvas(
-                size: renderSize,
-                coverRect: fgRect,
-                topMaskHeight: fgRect.height * AnimatedArtworkAspect.tallTopMaskFraction,
-                bottomMaskHeight: fgRect.height * AnimatedArtworkAspect.tallBottomMaskFraction,
-                topColor: theme.top,
-                bottomColor: theme.bottom
-            ), let themeCGImage = themeImage.cgImage else {
-                return false
-            }
-            let bgImage = CIImage(cgImage: themeCGImage).cropped(to: canvas)
-
-            guard let maskImage = Self.tallFeatherMask(renderSize: renderSize, coverRect: fgRect) else {
-                return false
-            }
 
             // 前景逐帧经 reader 的 video composition 读出（已按 preferredTransform 摆正并缩放）。
             let fgReader = try AVAssetReader(asset: fgAsset)
@@ -589,13 +520,6 @@ actor MotionCoverStore {
             guard writer.startWriting() else { return false }
             writer.startSession(atSourceTime: .zero)
 
-            let context = CIContext(options: [.useSoftwareRenderer: false])
-            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-            let fgTranslation = CGAffineTransform(
-                translationX: fgRect.minX,
-                y: renderSize.height - fgRect.minY - fgRect.height
-            )
-
             var firstPTS: CMTime?
             var lastPTS: CMTime?
             var wroteFrame = false
@@ -625,27 +549,9 @@ actor MotionCoverStore {
                 }
                 if failed { break }
 
-                guard let pool = adaptor.pixelBufferPool else {
-                    failed = true
-                    break
-                }
-                var freeBuffer: CVPixelBuffer?
-                guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &freeBuffer) == kCVReturnSuccess,
-                      let outBuffer = freeBuffer else {
-                    failed = true
-                    break
-                }
-
-                let foregroundImage = CIImage(cvPixelBuffer: fgBuffer)
-                    .transformed(by: fgTranslation)
-                let composed = foregroundImage
-                    .applyingFilter("CIBlendWithMask", parameters: [
-                        kCIInputBackgroundImageKey: bgImage,
-                        kCIInputMaskImageKey: maskImage
-                    ])
-                    .cropped(to: canvas)
-                context.render(composed, to: outBuffer, bounds: canvas, colorSpace: colorSpace)
-                guard adaptor.append(outBuffer, withPresentationTime: outputPTS) else {
+                // composition 已经把每帧 fill 到全画布，reader 输出即最终画面，
+                // 直接写入即可，无需再次渲染。
+                guard adaptor.append(fgBuffer, withPresentationTime: outputPTS) else {
                     failed = true
                     break
                 }
@@ -706,7 +612,8 @@ actor MotionCoverStore {
         preferred: CGAffineTransform,
         duration: CMTime,
         renderSize: CGSize,
-        frameDuration: CMTime
+        frameDuration: CMTime,
+        fillsCanvas: Bool = false
     ) -> AVMutableVideoComposition {
         let composition = AVMutableVideoComposition()
         composition.renderSize = renderSize
@@ -718,7 +625,10 @@ actor MotionCoverStore {
         let width = abs(oriented.width)
         let height = abs(oriented.height)
         if width > 0, height > 0 {
-            let scale = min(renderSize.width / width, renderSize.height / height)
+            // fillsCanvas = A 布局：scale-to-fill 裁切铺满；否则 fit 等比居中。
+            let scale = fillsCanvas
+                ? max(renderSize.width / width, renderSize.height / height)
+                : min(renderSize.width / width, renderSize.height / height)
             let transform = preferred
                 .concatenating(CGAffineTransform(translationX: -oriented.minX, y: -oriented.minY))
                 .concatenating(CGAffineTransform(scaleX: scale, y: scale))
@@ -731,71 +641,6 @@ actor MotionCoverStore {
         instruction.layerInstructions = [layer]
         composition.instructions = [instruction]
         return composition
-    }
-
-    /// 生成 3:4 画布的羽化蒙版：白色 = 前景视频，黑色 = 背景。
-    ///
-    /// 渐隐区间与静态海报 `AnimatedArtworkService.makeStaticFrame` 里的
-    /// `makeCoverLayer` 完全一致（顶部/底部各 3.5% 的 cover 高度，同一组
-    /// 曲线停靠点），保证静态 preview 和动态视频的边缘画面一致。
-    private nonisolated static func tallFeatherMask(renderSize: CGSize, coverRect: CGRect) -> CIImage? {
-        let width = Int(renderSize.width)
-        let height = Int(renderSize.height)
-        guard width > 0, height > 0,
-              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(
-                  data: nil,
-                  width: width,
-                  height: height,
-                  bitsPerComponent: 8,
-                  bytesPerRow: 0,
-                  space: colorSpace,
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ) else { return nil }
-
-        context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        // 翻成左上角为原点，和静态海报的 UIKit 坐标一致。
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: 1, y: -1)
-
-        let topMask = coverRect.height * AnimatedArtworkAspect.tallTopMaskFraction
-        let bottomMask = coverRect.height * AnimatedArtworkAspect.tallBottomMaskFraction
-        let top = coverRect.minY
-        let bottom = coverRect.maxY
-        let bottomStart = max(top + topMask, bottom - bottomMask)
-
-        let ramp: [(CGFloat, CGFloat)] = [
-            (top, 0),
-            (top + topMask * 0.18, 0.08),
-            (top + topMask * 0.40, 0.26),
-            (top + topMask * 0.66, 0.54),
-            (top + topMask * 0.88, 0.80),
-            (top + topMask, 1),
-            (bottomStart, 1),
-            (bottomStart + bottomMask * 0.12, 0.80),
-            (bottomStart + bottomMask * 0.34, 0.54),
-            (bottomStart + bottomMask * 0.60, 0.26),
-            (bottomStart + bottomMask * 0.82, 0.08),
-            (bottom, 0)
-        ]
-        let locations = ramp.map { max(0, min(1, $0.0 / CGFloat(height))) }
-        let colors = ramp.map {
-            CGColor(red: 1, green: 1, blue: 1, alpha: $0.1)
-        } as CFArray
-        guard let gradient = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
-            colors: colors,
-            locations: locations
-        ) else { return nil }
-        context.drawLinearGradient(
-            gradient,
-            start: CGPoint(x: 0, y: 0),
-            end: CGPoint(x: 0, y: CGFloat(height)),
-            options: []
-        )
-        guard let mask = context.makeImage() else { return nil }
-        return CIImage(cgImage: mask)
     }
 
     // MARK: - 匹配

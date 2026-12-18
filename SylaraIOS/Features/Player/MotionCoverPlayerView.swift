@@ -63,7 +63,8 @@ final class MotionCoverPlayerCache {
     static let shared = MotionCoverPlayerCache()
 
     private var players: [URL: AVPlayer] = [:]
-    private var observers: [URL: NSObjectProtocol] = [:]
+    /// 每个 URL 的 looper（保活引用，释放会让循环停止）。
+    private var loopers: [URL: AVPlayerLooper] = [:]
     /// 当前真正挂在某个 AVPlayerLayer 上的 URL。回前台只恢复这些；离开页面
     /// 的播放器保持暂停，不再让历史封面持续解码、抢会话。
     private var attachedURLs: Set<URL> = []
@@ -87,22 +88,13 @@ final class MotionCoverPlayerCache {
     }
 
     /// 挂上图层时调用：返回该 URL 的播放器并确保它在播。
+    ///
+    /// AVPlayerLooper 无缝循环，播放器永远不会停在末尾，activate 只需要补
+    /// play()（离屏时被 pause 过的场景）。
     func activate(url: URL) -> AVPlayer {
         attachedURLs.insert(url)
         let player = player(for: url)
         if player.timeControlStatus != .playing {
-            if let item = player.currentItem {
-                let durationSeconds = item.duration.seconds
-                // 停在最后一帧时 play() 在 actionAtItemEnd = .none 下无效：
-                // 先 seek 回开头（等 seek 完成）再播。
-                if durationSeconds.isFinite, durationSeconds > 0,
-                   player.currentTime().seconds >= durationSeconds - 0.05 {
-                    player.seek(to: .zero) { _ in
-                        player.play()
-                    }
-                    return player
-                }
-            }
             player.play()
         }
         return player
@@ -115,65 +107,36 @@ final class MotionCoverPlayerCache {
         players[url]?.pause()
     }
 
-    private func player(for url: URL) -> AVPlayer {
-        if let player = players[url] {
+    private func player(for url: URL) -> AVQueuePlayer {
+        if let player = players[url] as? AVQueuePlayer {
             return player
         }
-        let item = AVPlayerItem(url: url)
-        let player = AVPlayer(playerItem: item)
+        // 无缝循环：AVPlayerLooper 在 player 内部循环（template item 复制入队），
+        // 不经过“播完 → DidPlayToEndTime → seek(0) → play()”这条路径。旧方案在
+        // 视频停到末尾附近时（3~4 秒循环 + 锁屏待机，命中率很高），回前台会触发
+        // seek(0)+play() 的空窗，露出一帧静态封面——实测正是闪帧回归的根源。
+        let template = AVPlayerItem(url: url)
+        let player = AVQueuePlayer()
         player.isMuted = true
         player.preventsDisplaySleepDuringVideoPlayback = false
         player.allowsExternalPlayback = false
-        // 动态封面要“一直在播”：下拉锁屏/切后台时若让系统暂停（.pauses），
-        // 回前台 AVPlayerLayer 需要重新起播到第 1 帧，那一瞬会露出底下的静态
-        // 封面，就是用户看到的“闪一下”。改为 .continuesIfPossible 让时钟在
-        // 后台继续走，回前台图层手上已有当前帧，无需重新起播。
-        //
-        // 代价只是这一个静音、720p、几秒循环的解码，且：
-        // - isMuted = true + 素材无音轨，不占也不争抢主播放器的音频会话；
-        // - preventsDisplaySleepDuringVideoPlayback = false，不阻止系统锁屏休眠；
-        // - 只有 attachedURLs 里的播放器会被保留播放，离屏的一律 pause 释放资源。
+        // 封面只是画面装饰：进后台允许系统暂停视频渲染，绝不让它为了“保活”
+        // 去占用/争抢主播放器的音频会话。
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         player.actionAtItemEnd = .none
+        loopers[url] = AVPlayerLooper(player: player, templateItem: template)
         players[url] = player
-        observers[url] = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak player] _ in
-            // seek 是异步的：紧接着的 play() 可能在 seek 完成前生效，
-            // 让播放器停在中间帧。等 seek 真正落地再续播，循环才稳定。
-            player?.seek(to: .zero) { _ in
-                player?.play()
-            }
-        }
         return player
     }
 
     /// 从后台/锁屏回来时，只恢复仍挂在图层上的播放器。
     ///
-    /// player(for:) 已把后台策略设为 .continuesIfPossible：下拉锁屏期间播放器
-    /// 时钟继续走，回前台时 AVPlayerLayer 手上就有当前帧，不必重新起播。此时
-    /// 这里通常空转（timeControlStatus 仍是 .playing），正是“不闪一帧”的关键。
-    /// 只有系统因资源紧张仍暂停了播放器时才补一次 play()。
-    ///
-    /// 视频源已是全关键帧，续播不需要从第 0 帧重解码；停在末尾时先 seek 回
-    /// 开头再播，等待 seek 完成，避免 play() 抢在 seek 前把画面卡在中间帧。
+    /// AVPlayerLooper 无缝循环保证播放器永远不在末尾空转：回前台只需要补
+    /// play()（且通常连这一步都不需要——.continuesIfPossible 让时钟在后台
+    /// 继续走，图层手上已有当前帧，这正是“不闪一帧”的关键）。
     private func resumeAttachedPlayersIfNeeded() {
         for url in attachedURLs {
             guard let player = players[url] else { continue }
-            if let item = player.currentItem {
-                let durationSeconds = item.duration.seconds
-                if durationSeconds.isFinite, durationSeconds > 0,
-                   player.currentTime().seconds >= durationSeconds - 0.05 {
-                    player.seek(to: .zero) { _ in
-                        if player.timeControlStatus != .playing {
-                            player.play()
-                        }
-                    }
-                    continue
-                }
-            }
             if player.timeControlStatus != .playing {
                 player.play()
             }

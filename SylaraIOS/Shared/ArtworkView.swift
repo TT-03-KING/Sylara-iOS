@@ -205,8 +205,15 @@ final class ArtworkImageCache {
         // this is the path the mini player, the queue and the now-playing screen
         // all take. `dataOrFetch` hits the file first, which is why switching
         // songs draws a cover immediately instead of waiting on the CDN again.
+        //
+        // 锁屏 payload（maxSide >= 900）会把网易云封面的 ?param= 升级到
+        // 2048：系统请求 1284×1712 的 3:4 资源，scale-to-fill 后原图至少要
+        // 1712 高才不糊。列表等小尺寸请求仍走原 URL，避免缓存翻倍。
         if let url = request.onlineArtworkURL {
-            guard let data = await CoverDiskCache.dataOrFetch(for: url) else { return nil }
+            let fetchURL = request.maxSide >= 900
+                ? Self.upgradedNeteaseCover(url, side: 2048)
+                : url
+            guard let data = await CoverDiskCache.dataOrFetch(for: fetchURL) else { return nil }
             return autoreleasepool { () -> UIImage? in
                 guard let image = UIImage(data: data) else { return nil }
                 return downscaled(image, maxSide: request.maxSide)
@@ -226,6 +233,21 @@ final class ArtworkImageCache {
         }
         guard let image = boxed?.image else { return nil }
         return downscaled(image, maxSide: request.maxSide)
+    }
+
+    /// 把网易云封面 URL 的 `?param=` 升级到指定边长（无 param 则追加）。
+    /// 非网易云域名原样返回——该 CDN 参数是网易云专属能力。
+    private nonisolated static func upgradedNeteaseCover(_ url: URL, side: Int) -> URL {
+        guard url.host?.hasSuffix("music.126.net") == true else { return url }
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        let items = comps.queryItems ?? []
+        let replacement = URLQueryItem(name: "param", value: "\(side)y\(side)")
+        if items.contains(where: { $0.name == "param" }) {
+            comps.queryItems = items.map { $0.name == "param" ? replacement : $0 }
+        } else {
+            comps.queryItems = items + [replacement]
+        }
+        return comps.url ?? url
     }
 
     private nonisolated static func downscaled(_ image: UIImage, maxSide: CGFloat) -> UIImage {
