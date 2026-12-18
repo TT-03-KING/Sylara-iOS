@@ -1606,10 +1606,27 @@ final class AudioPlayerService {
             album: song.album,
             duration: song.duration
         )
+        let externalID = song.externalID
+        let providerID = song.onlineProviderID
+        let isOnline = song.source == .online
+        let title = song.title
+        let artist = song.displayArtist
+        let duration = song.duration
+
         motionCoverTask = Task { @MainActor [weak self] in
-            // 动态封面只收 Apple Music 的 3:4 素材；1:1 视频（网易云兜底）已
-            // 弃用，命中不了就让锁屏用 2048 静态全屏。
-            let url = await MotionCoverStore.shared.resolve(for: query)
+            // 3:4 来源两个都试：Apple 优先，miss 才网易云直连；网易云素材也要
+            // 过 3:4 校验。都拿不到就静态全屏（1:1 视频一律弃用）。
+            let url = await MotionCoverStore.shared.resolve(for: query) {
+                guard let self else { return nil }
+                return try await self.onlineService.dynamicCoverURL(
+                    externalID: externalID,
+                    providerID: providerID,
+                    isOnline: isOnline,
+                    title: title,
+                    artist: artist,
+                    duration: duration
+                )
+            }
 
             guard let self, !Task.isCancelled, self.currentSong?.id == songID else { return }
             self.updateNowPlaying()

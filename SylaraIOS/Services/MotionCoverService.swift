@@ -113,11 +113,21 @@ actor MotionCoverStore {
 
     /// 动态封面解析的统一入口，播放页与播放预热共用，保证策略只有一份。
     ///
-    /// 只走 Apple Music 的 3:4 素材。网易云兜底（1:1 视频）已整体弃用：
-    /// 1:1 视频做得很水，观感不如 2048 静态全屏；策略是「3:4 视频 /
-    /// 静态全屏」两种模式，所以这里不再发起网易云动态封面请求。
-    func resolve(for query: MotionCoverQuery) async -> URL? {
-        await asset(for: query)
+    /// 动态封面只有两种模式：**3:4 视频** 与 **静态全屏（2048 封面）**。
+    /// 3:4 来源两个都试：**Apple Music 优先**，miss 才网易云直连；
+    /// 网易云返回的素材也要过 3:4 校验（`cacheRemoteCover`），1:1 一律
+    /// 弃用——两边都拿不到就返回 nil，调用方落到静态全屏。
+    func resolve(
+        for query: MotionCoverQuery,
+        neteaseLookup: @escaping @MainActor () async throws -> URL?
+    ) async -> URL? {
+        if let fromApple = await asset(for: query) {
+            return fromApple
+        }
+        if let remote = try? await neteaseLookup() {
+            return await cacheRemoteCover(for: query.songID, from: remote)
+        }
+        return nil
     }
 
     func asset(for query: MotionCoverQuery) async -> URL? {
@@ -136,6 +146,12 @@ actor MotionCoverStore {
                 let data = try await MotionCoverStore.download(video, session: session)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try data.write(to: destination, options: .atomic)
+                // Apple 匹配结果同样过 3:4 校验（squareVideo 已不取，双保险）。
+                guard await Self.isTallVideo(destination) else {
+                    try? FileManager.default.removeItem(at: destination)
+                    AppLog.log("Motion cover apple rejected (not 3:4): \(query.title)")
+                    return nil
+                }
                 return destination
             } catch {
                 return nil
@@ -153,9 +169,10 @@ actor MotionCoverStore {
         return result
     }
 
-    /// 把第三方动态封面 mp4 下载到与 Apple Music 相同的缓存槽。
+    /// 把网易云动态封面 mp4 下载到与 Apple Music 相同的缓存槽。
     ///
-    /// 只在播放页已经拿不到 Apple motion video 时调用；下次同一首歌直接命中本地文件。
+    /// 只在 Apple Music 没有 3:4 motion video 时调用；素材过 3:4 校验后才
+    /// 保留（1:1 直接放弃，调用方落到静态全屏）。下次同一首歌直接命中本地文件。
     func cacheRemoteCover(for songID: UUID, from rawURL: URL) async -> URL? {
         let destination = directory.appendingPathComponent("\(songID.uuidString).mp4")
         if FileManager.default.fileExists(atPath: destination.path) {
@@ -183,21 +200,17 @@ actor MotionCoverStore {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let raw = directory.appendingPathComponent("\(songID.uuidString).download.mp4")
                 try data.write(to: raw, options: .atomic)
-                let normalized = await MotionCoverStore.transcodeForPresentation(
-                    source: raw,
-                    destination: destination,
-                    songID: songID
-                )
-                if normalized {
-                    let marker = directory.appendingPathComponent("\(songID.uuidString).intra")
-                    try? Data().write(to: marker, options: .atomic)
-                    AppLog.log("Motion cover remote normalized: \(destination.lastPathComponent) bytes=\(data.count)")
-                } else {
-                    // 转码失败也保留原始文件，只是没有 all-intra 优化。
-                    try? data.write(to: destination, options: .atomic)
-                    AppLog.log("Motion cover remote cached raw: \(destination.lastPathComponent) bytes=\(data.count)")
+                // 动态封面只收 3:4：网易云返回 1:1（多数如此）时直接放弃，
+                // 落到静态全屏；3:4 才保留，且不做 720 转码（与 Apple 素材
+                // 同待遇，保持原分辨率与比例）。
+                guard await Self.isTallVideo(raw) else {
+                    try? FileManager.default.removeItem(at: raw)
+                    AppLog.log("Motion cover remote rejected (not 3:4): \(songID.uuidString.prefix(8))")
+                    return nil
                 }
-                try? FileManager.default.removeItem(at: raw)
+                try? FileManager.default.removeItem(at: destination)
+                try FileManager.default.moveItem(at: raw, to: destination)
+                AppLog.log("Motion cover remote cached tall: \(destination.lastPathComponent) bytes=\(data.count)")
                 return destination
             } catch {
                 AppLog.log("Motion cover remote download failed: \(error.localizedDescription)")
@@ -209,6 +222,17 @@ actor MotionCoverStore {
         remoteInFlight[songID] = nil
         if result == nil { misses.insert(songID) }
         return result
+    }
+
+    /// 远程视频是否为 3:4（锁屏动态封面唯一接受的比例）。
+    nonisolated static func isTallVideo(_ url: URL) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let size = try? await track.load(.naturalSize),
+              size.width > 0, size.height > 0 else {
+            return false
+        }
+        return abs(size.width / size.height - 0.75) < 0.04
     }
 
     /// 同步查本地动态封面缓存。播放页切歌/切回封面时先用它，避免先显示静态帧。

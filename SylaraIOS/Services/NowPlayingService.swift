@@ -521,25 +521,16 @@ final class NowPlayingService {
     ///
     /// `MPMediaItemAnimatedArtwork` 要求视频宽高比与所挂的 key 一致
     /// （本机只支持 `MPNowPlayingInfoProperty3x4AnimatedArtwork`）。
-    /// 动态封面只有两种模式：**3:4 视频**（Apple Music tall，直接用）与
-    /// **静态全屏**（2048 封面）。1:1 视频（网易云兜底）已整体弃用——
-    /// 命中非 3:4 素材时返回 nil，调用方落到静态循环视频。
+    /// 动态封面只有两种模式：**3:4 视频**（Apple 或网易云的 3:4 素材，
+    /// 直接用）与**静态全屏**（2048 封面）。1:1 视频一律弃用——
+    /// 非 3:4 素材返回 nil，调用方落到静态循环视频。
     private func tallMotionVideoURL(
         songID: UUID,
         artworkKey: String,
         source: URL
     ) async -> URL? {
-        let asset = AVURLAsset(url: source)
-        if let track = try? await asset.loadTracks(withMediaType: .video).first,
-           let size = try? await track.load(.naturalSize),
-           size.width > 0, size.height > 0 {
-            let ratio = size.width / size.height
-            if abs(ratio - 0.75) < 0.04 {
-                return source
-            }
-        }
-        // 非 3:4（1:1）素材不做动态：返回 nil 让调用方落到静态全屏。
-        return nil
+        guard await MotionCoverStore.isTallVideo(source) else { return nil }
+        return source
     }
 
     /// Keeps the animated-artwork map from growing without bound. Each entry
