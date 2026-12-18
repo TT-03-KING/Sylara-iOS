@@ -250,17 +250,22 @@ enum OnlinePlayback {
             }
         }
 
-        // Rows created before the cover address was stored have no way to fetch
-        // their picture later, so the address is filled in whenever a track
-        // happens to pass by. Cheap: a nil check per row.
+        // 封面地址以当前列表/搜索结果为准：旧行里存的可能是第一次从歌单/收藏
+        // 加入时写入的另一张图（专辑封面 vs 搜索结果展示的歌曲封面），只在
+        // nil 时回填会让播放页与列表显示两张不同的封面。地址变了就更新，并
+        // 清掉旧 `artworkData`（renderImage 优先读它），让锁屏/播放页按新
+        // 地址重取全分辨率封面。
         var pendingArtworkWrites = false
         for track in tracks {
             guard let url = track.artworkURL?.absoluteString,
                   let song = byExternalID[track.externalID] else { continue }
-            if song.onlineArtworkURL == nil {
-                song.onlineArtworkURL = url
-                pendingArtworkWrites = true
-            }
+            guard song.onlineArtworkURL != url else { continue }
+            song.onlineArtworkURL = url
+            song.artworkData = nil
+            pendingArtworkWrites = true
+            // 版本号递增并清掉旧缓存条目：否则 2048 的旧封面还挂在同一个
+            // artworkKey 下，锁屏/播放页继续显示换地址前的图。
+            ArtworkImageCache.shared.remove(songID: song.id)
         }
         if fetchArtwork {
             // Written without saving, then committed once: a row-per-save loop

@@ -931,17 +931,17 @@ final class AudioPlayerService {
         }
     }
 
-    /// seek 完成后，后台用 precise asset 静默重建一个新 item，就绪并精确定位
-    /// 到目标后 `replaceCurrentItem` 无缝接管。
+    /// 后台用 precise asset 静默重建一个新 item，就绪并精确定位到**接管那一刻
+    /// 的播放头**后，`replaceCurrentItem` 无缝接管当前播放。
     ///
     /// 在线 FLAC 的普通 asset 只有近似随机访问：seek 秒回，但解码器可能落在
     /// 按平均码率估算的字节偏移上，歌词与声音长期错位；precise asset 能把
-    /// 解码器钉在拖动位置，但要在弱网下解析整个远程文件（8s+ 甚至失败），
-    /// 直接重建会卡住播放。两段式：拖动瞬间先原地 seek（上一行已做，UI 立即
-    /// 响应、声音马上从附近继续），本任务在后台慢慢解析，完成前一直是近似
-    /// 播放。切歌（`resetSeekState`/`teardownCurrentBackend`）与再次拖动
-    /// （token 失效）都会取消它。
-    private func schedulePreciseSwap(to target: TimeInterval) {
+    /// 解码器钉在拖动位置，但要在弱网下解析整个远程文件（十几秒甚至更久），
+    /// 直接重建会卡住播放。所以解析与播放并行：起播（`prepareOnlineSong`）
+    /// 与每次 seek 完成后都调度本任务，解析一就绪就接管——接管那一刻读当前
+    /// 播放头再定位，不会跳回旧目标。切歌（`resetSeekState`/
+    /// `teardownCurrentBackend`）与再次拖动（token 失效）都会取消它。
+    private func schedulePreciseSwap() {
         guard currentSong?.source == .online,
               !currentAssetUsesPreciseTiming,
               let url = currentStreamURL,
@@ -951,9 +951,7 @@ final class AudioPlayerService {
         let songID = song.id
         preciseSwapTask?.cancel()
         preciseSwapTask = Task { @MainActor [weak self] in
-            AppLog.log(
-                "Precise swap started for \(String(format: "%.2f", target))s"
-            )
+            AppLog.log("Precise swap started (parsing precise asset)")
             let asset = AVURLAsset(
                 url: url,
                 options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
@@ -972,6 +970,9 @@ final class AudioPlayerService {
                 )
                 return
             }
+            // 定位到接管那一刻的播放头：期间发生过的 seek 已反映在
+            // `currentTime` 里，不会把播放拽回调度时的旧位置。
+            let target = self.currentTime
             await item.seek(
                 to: CMTime(seconds: target, preferredTimescale: 600),
                 toleranceBefore: .zero,
@@ -1143,7 +1144,7 @@ final class AudioPlayerService {
         updateLyricIndex()
         resumeIfNeeded(resumePlayback)
         updateNowPlayingElapsed()
-        schedulePreciseSwap(to: requested)
+        schedulePreciseSwap()
     }
 
     /// Restarts audio that was paused by `seek(to:)`.
@@ -1839,6 +1840,9 @@ final class AudioPlayerService {
                     autoplay: autoplay,
                     preciseTiming: false
                 )
+                // 解析与播放并行：precise asset 的全文件解析要十几秒，
+                // 从起播就开始准备，用户拖动时大概率已就绪可无缝接管。
+                self.schedulePreciseSwap()
                 // Said once per song start, not as a dialog: the song is
                 // playing, the user just needs to know it will stop early and
                 // why. When the entitlement account had to be bypassed, that
