@@ -256,6 +256,10 @@ final class AudioPlayerService {
     /// 跑不完，接管从未发生）。
     @ObservationIgnored private var preciseSwapAsset: AVURLAsset?
     @ObservationIgnored private var preciseSwapURL: URL?
+    /// 第二条接管通道：后台整曲下载到本地缓存，完成后用本地 asset（建索引
+    /// 瞬时）接管——不依赖 CDN 支持精确解析。谁先就绪谁接管。
+    @ObservationIgnored private var streamCacheTask: Task<Void, Never>?
+    @ObservationIgnored private var streamCacheURL: URL?
     /// Whether the song was playing when the in-flight seek paused it.
     ///
     /// `seek(to:)` pauses before moving so the decoder flushes; this is what the
@@ -942,15 +946,22 @@ final class AudioPlayerService {
     /// 在线 FLAC 的普通 asset 只有近似随机访问：seek 秒回，但解码器可能落在
     /// 按平均码率估算的字节偏移上，歌词与声音长期错位；precise asset 能把
     /// 解码器钉在拖动位置，但要在弱网下解析整个远程文件（十几秒甚至更久），
-    /// 直接重建会卡住播放。所以解析与播放并行：起播（`prepareOnlineSong`）
-    /// 与每次 seek 完成后都调度本任务，解析一就绪就接管——接管那一刻读当前
-    /// 播放头再定位，不会跳回旧目标。切歌（`resetSeekState`/
-    /// `teardownCurrentBackend`）与再次拖动（token 失效）都会取消它。
+    /// 直接重建会卡住播放。所以两条通道与播放并行：起播（`prepareOnlineSong`）
+    /// 与每次 seek 完成后都调度（幂等，进行中的任务不会被重启），一就绪就
+    /// 接管——接管那一刻读当前播放头再定位，不会跳回旧目标。切歌与
+    /// teardown（`resetSeekState`/`teardownCurrentBackend`）会取消两条通道。
     private func schedulePreciseSwap() {
         guard currentSong?.source == .online,
               !currentAssetUsesPreciseTiming,
               let url = currentStreamURL,
               let song = currentSong else { return }
+        scheduleRemotePreciseSwap(url: url, songID: song.id)
+        scheduleCachedStreamSwap(url: url, songID: song.id)
+    }
+
+    /// 通道一：远程 asset 开 precise 标志解析建索引。CDN 若带 seektable 或
+    /// 带宽充裕，这条路最快；解析慢/失败则由通道二兜底。
+    private func scheduleRemotePreciseSwap(url: URL, songID: UUID) {
         // 幂等：同一首歌、同一流地址，且解析仍在进行中 → 什么都不做。
         // 解析（远程 FLAC 精确建索引）是最贵的一步，起播后只需跑一次；
         // 之后每次 seek 再调度都直接复用——接管那一刻读实时播放头，
@@ -1006,7 +1017,125 @@ final class AudioPlayerService {
             AppLog.log(
                 "Precise swap parse took \(String(format: "%.1f", Date().timeIntervalSince(startedAt)))s"
             )
-            self.swapInPreciseItem(item, at: target)
+            self.swapInPreciseItem(item, at: target, source: "remote")
+        }
+    }
+
+    /// 通道二：后台把整首歌下载到本地缓存，完成后用**本地** asset（建索引
+    /// 瞬时）接管。远程 FLAC 头部嵌着封面图/元数据块，普通 asset 的 seek 按
+    /// 平均码率估算字节偏移会整体偏移一个常数——解码器落在错误位置而时钟
+    /// 报告目标值，歌词与声音错位。本地文件没有这个问题。
+    ///
+    /// - 起播 3 秒后才开始，让播放流先占住带宽；
+    /// - 下载与远程解析并行，谁先就绪谁接管（先接管的把 `currentAssetUses
+    ///   PreciseTiming` 置真，另一条通道自动放弃 swap 但下载照常完成入库）；
+    /// - 缓存按 URL 哈希命名、总量 1GB 预算 LRU 淘汰，同一首歌下次播放
+    ///   秒接管；
+    /// - 切歌/teardown 取消下载。
+    private func scheduleCachedStreamSwap(url: URL, songID: UUID) {
+        if streamCacheTask != nil, streamCacheURL == url { return }
+        streamCacheURL = url
+        streamCacheTask?.cancel()
+        let startedToken = preciseSwapToken
+        streamCacheTask = Task { @MainActor [weak self] in
+            defer { if startedToken == self?.preciseSwapToken { self?.streamCacheTask = nil } }
+            // 起播流量先行。
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            do {
+                let destination = Self.streamCacheFileURL(for: url)
+                if !FileManager.default.fileExists(atPath: destination.path) {
+                    let (temporary, response) = try await URLSession.shared.download(from: url)
+                    guard let http = response as? HTTPURLResponse,
+                          (200..<300).contains(http.statusCode) else {
+                        AppLog.log(
+                            "Stream cache download rejected: status=\((response as? HTTPURLResponse)?.statusCode ?? -1)"
+                        )
+                        return
+                    }
+                    try FileManager.default.createDirectory(
+                        at: destination.deletingLastPathComponent(),
+                        withIntermediateDirectories: true
+                    )
+                    try? FileManager.default.removeItem(at: destination)
+                    try FileManager.default.moveItem(at: temporary, to: destination)
+                    await Self.trimStreamCacheBudget()
+                }
+                let sizeMB = Int(
+                    ((try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0) / 1_000_000
+                )
+                AppLog.log("Stream cache ready: \(sizeMB)MB \(destination.lastPathComponent)")
+
+                let asset = AVURLAsset(
+                    url: destination,
+                    options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+                )
+                let item = AVPlayerItem(asset: asset)
+                // 本地文件建索引是瞬时的；10s 只是防御性余量。
+                guard await Self.waitForReady(item, timeout: 10) else {
+                    AppLog.log("Stream cache swap aborted: local item not ready")
+                    return
+                }
+                guard let self, !Task.isCancelled else { return }
+                guard self.backend == .avPlayer,
+                      self.currentSong?.id == songID,
+                      !self.currentAssetUsesPreciseTiming,
+                      self.avPlayer?.currentItem != nil else {
+                    return
+                }
+                // 定位到接管那一刻的播放头（期间发生过的 seek 已在 currentTime 里）。
+                let target = self.currentTime
+                await item.seek(
+                    to: CMTime(seconds: target, preferredTimescale: 600),
+                    toleranceBefore: .zero,
+                    toleranceAfter: .zero
+                )
+                guard !Task.isCancelled,
+                      self.backend == .avPlayer,
+                      self.currentSong?.id == songID,
+                      !self.currentAssetUsesPreciseTiming else { return }
+                AppLog.log("Stream cache swap targeting \(String(format: "%.2f", target))s")
+                self.swapInPreciseItem(item, at: target, source: "cached download")
+            } catch is CancellationError {
+                // 正常：切歌/teardown 取消。
+            } catch {
+                AppLog.log("Stream cache download failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// 流缓存文件名：URL 的稳定哈希 + 原扩展名。
+    private nonisolated static func streamCacheFileURL(for url: URL) -> URL {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in url.absoluteString.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        let ext = url.pathExtension.isEmpty ? "audio" : url.pathExtension
+        return AppDirectories.streamCacheDirectory
+            .appendingPathComponent("\(String(hash, radix: 36)).\(ext)")
+    }
+
+    /// 缓存总量预算：超过 1GB 时按修改时间从旧到新删，直到回到预算内。
+    private nonisolated static func trimStreamCacheBudget() {
+        let directory = AppDirectories.streamCacheDirectory
+        let contents = (try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]
+        )) ?? []
+        let files = contents.compactMap { url -> (URL, Date, Int64)? in
+            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) else {
+                return nil
+            }
+            return (url, values.contentModificationDate ?? .distantPast, Int64(values.fileSize ?? 0))
+        }
+        var total = files.reduce(Int64(0)) { $0 + $1.2 }
+        let budget: Int64 = 1_000_000_000
+        guard total > budget else { return }
+        for (url, _, size) in files.sorted(by: { $0.1 < $1.1 }) {
+            guard total > budget else { break }
+            try? FileManager.default.removeItem(at: url)
+            total -= size
         }
     }
 
@@ -1035,7 +1164,7 @@ final class AudioPlayerService {
     /// 无缝换上 precise item：解绑旧观察 → `replaceCurrentItem` → 重挂周期
     /// 时钟观察 → 按当前播放状态恢复。新 item 已就绪并定位到目标，所以切换
     /// 后立即从精确位置发声（与近似位置的差距就是这次的小跳变）。
-    private func swapInPreciseItem(_ item: AVPlayerItem, at target: TimeInterval) {
+    private func swapInPreciseItem(_ item: AVPlayerItem, at target: TimeInterval, source: String) {
         guard let avPlayer, backend == .avPlayer else { return }
         let wasPlaying = isPlaying
         itemStatusObservation?.invalidate()
@@ -1068,7 +1197,7 @@ final class AudioPlayerService {
         currentAssetUsesPreciseTiming = true
         updateLyricIndex()
         AppLog.log(
-            "Precise swap done at \(String(format: "%.2f", target))s (wasPlaying=\(wasPlaying))"
+            "Precise swap done via \(source) at \(String(format: "%.2f", target))s (wasPlaying=\(wasPlaying))"
         )
         if wasPlaying {
             startPlaybackWithFade(crossfadeFadeIn: false)
@@ -1076,14 +1205,30 @@ final class AudioPlayerService {
             avPlayer.pause()
         }
         updateNowPlayingElapsed()
+        // 精确接管完成：远程解析任务不再需要（下载通道由它自己的
+        // currentAssetUsesPreciseTiming 守卫放弃 swap，但会继续把文件缓存完）。
+        cancelRemotePreciseSwap()
     }
 
+    /// 只取消远程解析通道（接管成功后调用；下载通道继续完成缓存）。
+    private func cancelRemotePreciseSwap() {
+        preciseSwapToken += 1
+        preciseSwapTask?.cancel()
+        preciseSwapTask = nil
+        preciseSwapAsset = nil
+        preciseSwapURL = nil
+    }
+
+    /// 取消两条通道（切歌 / teardown）。
     private func cancelPreciseSwap() {
         preciseSwapToken += 1
         preciseSwapTask?.cancel()
         preciseSwapTask = nil
         preciseSwapAsset = nil
         preciseSwapURL = nil
+        streamCacheTask?.cancel()
+        streamCacheTask = nil
+        streamCacheURL = nil
     }
 
     /// Takes the position the player actually landed on once a seek is done, so

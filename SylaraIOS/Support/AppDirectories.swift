@@ -39,6 +39,15 @@ enum AppDirectories {
         applicationSupport.appendingPathComponent("Covers", isDirectory: true)
     }
 
+    /// 在线歌曲的后台整曲下载缓存（精确 seek 用）。
+    ///
+    /// 放 Caches 而不是 ApplicationSupport：这不是用户数据，系统在磁盘紧张时
+    /// 可以自行回收；App 自己也按预算淘汰（见 `AudioPlayerService`）。
+    static var streamCacheDirectory: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("SylaraStreamCache", isDirectory: true)
+    }
+
     static var logFileURL: URL {
         logsDirectory.appendingPathComponent("Sylara.log")
     }
