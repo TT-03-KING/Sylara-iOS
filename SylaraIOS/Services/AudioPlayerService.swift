@@ -248,9 +248,14 @@ final class AudioPlayerService {
     /// 当前流的 URL 与 asset 是否带 precise timing（见 `prepareAVPlayer`）。
     @ObservationIgnored private var currentStreamURL: URL?
     @ObservationIgnored private var currentAssetUsesPreciseTiming = false
-    /// 后台 precise 重建任务：seek 后静默解析远程 FLAC，就绪后无缝接管。
+    /// 后台 precise 重建任务：起播后静默解析远程 FLAC，就绪后无缝接管。
     @ObservationIgnored private var preciseSwapTask: Task<Void, Never>?
     @ObservationIgnored private var preciseSwapToken = 0
+    /// 当前解析中的 precise asset 及其 URL（同一首歌只解析一次；重复调度
+    /// 复用进行中的任务，绝不从头重启——日志证明重启互相踢掉，解析永远
+    /// 跑不完，接管从未发生）。
+    @ObservationIgnored private var preciseSwapAsset: AVURLAsset?
+    @ObservationIgnored private var preciseSwapURL: URL?
     /// Whether the song was playing when the in-flight seek paused it.
     ///
     /// `seek(to:)` pauses before moving so the decoder flushes; this is what the
@@ -946,27 +951,44 @@ final class AudioPlayerService {
               !currentAssetUsesPreciseTiming,
               let url = currentStreamURL,
               let song = currentSong else { return }
+        // 幂等：同一首歌、同一流地址，且解析仍在进行中 → 什么都不做。
+        // 解析（远程 FLAC 精确建索引）是最贵的一步，起播后只需跑一次；
+        // 之后每次 seek 再调度都直接复用——接管那一刻读实时播放头，
+        // 期间的 seek 已经反映在 currentTime 里，目标自然是最新的。
+        // 旧实现每次调度都 cancel + 新建 asset，解析互相踢掉永远跑不完。
+        if preciseSwapTask != nil, preciseSwapURL == url {
+            return
+        }
         preciseSwapToken += 1
         let token = preciseSwapToken
         let songID = song.id
+        let asset = preciseSwapAsset ?? AVURLAsset(
+            url: url,
+            options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        )
+        preciseSwapAsset = asset
+        preciseSwapURL = url
         preciseSwapTask?.cancel()
         preciseSwapTask = Task { @MainActor [weak self] in
+            let startedAt = Date()
             AppLog.log("Precise swap started (parsing precise asset)")
-            let asset = AVURLAsset(
-                url: url,
-                options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
-            )
             let item = AVPlayerItem(asset: asset)
-            // 弱网给足 25s；超时放弃，保持当前的近似播放（不出错、不断声）。
-            let ready = await Self.waitForReady(item, timeout: 25)
+            // 远程 FLAC 的精确解析要走完整索引，弱网下 25s 常常不够；放宽到
+            // 60s。超时放弃，保持当前的近似播放（不出错、不断声），下次
+            // seek 会再试。
+            let ready = await Self.waitForReady(item, timeout: 60)
             guard let self else { return }
+            defer { if token == self.preciseSwapToken { self.preciseSwapTask = nil } }
             guard !Task.isCancelled, token == self.preciseSwapToken else { return }
+            let elapsed = Int(Date().timeIntervalSince(startedAt))
             guard ready,
                   self.backend == .avPlayer,
                   self.currentSong?.id == songID,
                   self.avPlayer?.currentItem != nil else {
                 AppLog.log(
-                    ready ? "Precise swap superseded" : "Precise swap timed out; keeping approximate playback"
+                    ready
+                        ? "Precise swap superseded after \(elapsed)s"
+                        : "Precise swap timed out after \(elapsed)s; keeping approximate playback"
                 )
                 return
             }
@@ -981,6 +1003,9 @@ final class AudioPlayerService {
             guard !Task.isCancelled, token == self.preciseSwapToken,
                   self.backend == .avPlayer,
                   self.currentSong?.id == songID else { return }
+            AppLog.log(
+                "Precise swap parse took \(String(format: "%.1f", Date().timeIntervalSince(startedAt)))s"
+            )
             self.swapInPreciseItem(item, at: target)
         }
     }
@@ -1057,6 +1082,8 @@ final class AudioPlayerService {
         preciseSwapToken += 1
         preciseSwapTask?.cancel()
         preciseSwapTask = nil
+        preciseSwapAsset = nil
+        preciseSwapURL = nil
     }
 
     /// Takes the position the player actually landed on once a seek is done, so
