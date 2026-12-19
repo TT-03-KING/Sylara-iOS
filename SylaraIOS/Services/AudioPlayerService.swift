@@ -972,7 +972,6 @@ final class AudioPlayerService {
         }
         preciseSwapToken += 1
         let token = preciseSwapToken
-        let songID = song.id
         let asset = preciseSwapAsset ?? AVURLAsset(
             url: url,
             options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
@@ -1059,11 +1058,13 @@ final class AudioPlayerService {
                     )
                     try? FileManager.default.removeItem(at: destination)
                     try FileManager.default.moveItem(at: temporary, to: destination)
-                    await Self.trimStreamCacheBudget()
+                    Self.trimStreamCacheBudget()
                 }
-                let sizeMB = Int(
-                    ((try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0) / 1_000_000
-                )
+                var sizeMB = 0
+                if let values = try? destination.resourceValues(forKeys: [.fileSizeKey]),
+                   let bytes = values.fileSize {
+                    sizeMB = Int(bytes / 1_000_000)
+                }
                 AppLog.log("Stream cache ready: \(sizeMB)MB \(destination.lastPathComponent)")
 
                 let asset = AVURLAsset(
