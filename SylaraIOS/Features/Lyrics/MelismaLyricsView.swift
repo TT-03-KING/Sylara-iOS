@@ -30,7 +30,9 @@ enum MelismaLyricsSurface {
                 : nil
             let range = MelismaKit.LyricRange(start, end)
 
-            let main: MelismaKit.LyricLine
+            // 必须是 var：翻译层在下面 append 进 main.translations，
+            // let 结构体不允许修改属性。
+            var main: MelismaKit.LyricLine
             var background: MelismaKit.LyricLine?
 
             if line.isWordTimed {
