@@ -1002,7 +1002,7 @@ final class AudioPlayerService {
                 AppLog.log(
                     ready
                         ? "Precise swap superseded after \(elapsed)s"
-                        : "Precise swap timed out after \(elapsed)s (asset parse \\(String(format: "%.1f", parseSeconds))s); keeping approximate playback"
+                        : "Precise swap timed out after \(elapsed)s (asset parse \(String(format: "%.1f", parseSeconds))s); keeping approximate playback"
                 )
                 return
             }
