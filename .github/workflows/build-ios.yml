@@ -25,10 +25,12 @@ concurrency:
 
 jobs:
   build:
-    # Intel image: 4 CPU / 14 GB, much larger pool than the arm64 `macos-15`
-    # (3 CPU / 7 GB) that GitHub warns has capacity constraints and long queues.
-    # This project has no arm64-only dependency, so Intel builds identically.
-    runs-on: macos-15-intel
+    # Apple Silicon image. The Intel `macos-15-intel` pool has been shrinking
+    # and started queueing for many minutes at a stretch (one run even lost its
+    # runner mid-build), while the arm64 pool currently assigns runners in
+    # seconds. This project has no arm64-incompatible dependency — XcodeGen,
+    # xcodebuild, ldid and the MelismaKit SPM package are all universal.
+    runs-on: macos-15
     # GitHub's hard limit is 6 hours. A hung `brew install` or an unresponsive
     # xcodebuild would occupy a macOS runner for that whole time; 30 minutes is
     # far more than this build needs.
