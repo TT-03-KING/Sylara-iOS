@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import MelismaKit
 
 struct LyricsView: View {
     @Environment(AppSettings.self) private var settings
