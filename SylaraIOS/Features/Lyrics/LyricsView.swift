@@ -15,6 +15,10 @@ struct LyricsView: View {
     /// for any caller that has no cover to return to.
     var onReturnToCover: (() -> Void)? = nil
 
+    /// MelismaKit 逐字歌词渲染面（Apple Music 风格，居中排版）。Metal 不可用
+    /// 或转换失败（无可渲染行）时回退到旧的滚动列表。
+    @State private var melismaDocument: MelismaKit.LyricsDocument?
+
     var body: some View {
         Group {
             if player.lyricsDocument.lines.isEmpty {
@@ -26,6 +30,11 @@ struct LyricsView: View {
             } else {
                 lyricList
             }
+        }
+        .task(id: player.lyricsDocument) {
+            // 转换是纯 CPU 的轻量活（几十到几百行）；歌词偏移已烤进文档
+            // 时间戳，setLyricsOffset 换出新文档时这里会自动重转。
+            melismaDocument = MelismaLyricsSurface.convert(player.lyricsDocument)
         }
         .contentShape(Rectangle())
         .onTapGesture { onReturnToCover?() }
@@ -81,9 +90,14 @@ struct LyricsView: View {
     /// Kept out of `body` as its own `some View` property: the whole list, its
     /// four `onChange` handlers and the fade mask inlined into `body` was more
     /// than the type checker could infer in one expression.
-    private var lyricList: some View {
-        GeometryReader { geometry in
-            lyricRows(in: geometry.size)
+    @ViewBuilder private var lyricList: some View {
+        if MelismaLyricsSurface.isSupported, let melismaDocument {
+            // 不传行点击 seek：保持「点歌词回封面」手势（见 MelismaLyricsPlayer 注释）。
+            MelismaLyricsPlayer(document: melismaDocument)
+        } else {
+            GeometryReader { geometry in
+                lyricRows(in: geometry.size)
+            }
         }
     }
 

@@ -56,6 +56,9 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<!-- 解锁 iPhone 上的 120Hz ProMotion 渲染（MelismaKit 逐字歌词跟随刷新率） -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
