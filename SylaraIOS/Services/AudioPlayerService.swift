@@ -982,11 +982,15 @@ final class AudioPlayerService {
         preciseSwapTask = Task { @MainActor [weak self] in
             let startedAt = Date()
             AppLog.log("Precise swap started (parsing precise asset)")
+            // 关键：**没有挂到 AVPlayer 上的 item 不会自行加载**，status 永远
+            // 停在 .unknown——之前轮询 10 天 0 次成功的根因就在这。显式
+            // `load(.duration)` 才真正驱动 precise 标志的全文件解析；解析完
+            // 再建 item，status 立即为 readyToPlay。带 90s 上限防弱网挂死。
+            await Self.loadDurationWithTimeout(asset, seconds: 90)
+            let parseSeconds = Date().timeIntervalSince(startedAt)
             let item = AVPlayerItem(asset: asset)
-            // 远程 FLAC 的精确解析要走完整索引，弱网下 25s 常常不够；放宽到
-            // 60s。超时放弃，保持当前的近似播放（不出错、不断声），下次
-            // seek 会再试。
-            let ready = await Self.waitForReady(item, timeout: 60)
+            // waitForReady 只作兜底（asset 已加载，item 应立即就绪）。
+            let ready = await Self.waitForReady(item, timeout: 10)
             guard let self else { return }
             defer { if token == self.preciseSwapToken { self.preciseSwapTask = nil } }
             guard !Task.isCancelled, token == self.preciseSwapToken else { return }
@@ -998,7 +1002,7 @@ final class AudioPlayerService {
                 AppLog.log(
                     ready
                         ? "Precise swap superseded after \(elapsed)s"
-                        : "Precise swap timed out after \(elapsed)s; keeping approximate playback"
+                        : "Precise swap timed out after \(elapsed)s (asset parse \\(String(format: "%.1f", parseSeconds))s); keeping approximate playback"
                 )
                 return
             }
@@ -1071,8 +1075,10 @@ final class AudioPlayerService {
                     url: destination,
                     options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
                 )
+                // 同远程通道：未挂载的 item 不加载，先显式驱动本地解析
+                // （本地毫秒级），再建 item。
+                await Self.loadDurationWithTimeout(asset, seconds: 10)
                 let item = AVPlayerItem(asset: asset)
-                // 本地文件建索引是瞬时的；10s 只是防御性余量。
                 guard await Self.waitForReady(item, timeout: 10) else {
                     AppLog.log("Stream cache swap aborted: local item not ready")
                     return
@@ -1137,6 +1143,23 @@ final class AudioPlayerService {
             guard total > budget else { break }
             try? FileManager.default.removeItem(at: url)
             total -= size
+        }
+    }
+
+    /// 驱动 `AVURLAsset` 的（precise 标志）全文件解析，带超时：超时即取消
+    /// 加载任务（`asset.load` 响应取消抛出），避免弱网挂死。同一 asset 实例
+    /// 的部分加载状态保留，下次重试更快。
+    private nonisolated static func loadDurationWithTimeout(
+        _ asset: AVURLAsset,
+        seconds: TimeInterval
+    ) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { _ = try? await asset.load(.duration) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            }
+            await group.next()
+            group.cancelAll()
         }
     }
 
