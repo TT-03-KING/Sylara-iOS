@@ -304,18 +304,12 @@ final class AudioPlayerService {
         case none
         case avPlayer
         case systemPlayer
-        /// 自研 FLAC 精确引擎（libFLAC + AVAudioEngine）：seek 采样级精确。
-        case flacStream
     }
 
     /// Identifies the online stream resolution in flight, so a slow answer for a
     /// song the user has already skipped past cannot start playing under the
     /// new song.
     @ObservationIgnored private var onlineResolveToken = 0
-    /// FLAC 精确引擎后端（在线 .flac 流）。见 FLACStreamEngine 文档。
-    @ObservationIgnored private var flacEngine: FLACStreamEngine?
-    /// FLAC 后端的 0.2 s 进度 tick（与 AVPlayer 的 periodic observer 等价）。
-    @ObservationIgnored private var flacTickTimer: Timer?
 
     init(
         library: LibraryStore,
@@ -480,16 +474,6 @@ final class AudioPlayerService {
         case .systemPlayer:
             // `MPMusicPlayerController` has no rate control; the row is disabled.
             systemPlayer.play()
-        case .flacStream:
-            guard let engine = flacEngine, engine.isPrepared else {
-                playCurrent(startAt: currentTime, autoplay: true)
-                return
-            }
-            if duration > 0, currentTime >= duration - 0.35 {
-                playCurrent(startAt: 0, autoplay: true)
-                return
-            }
-            engine.play()
         case .none:
             if currentSong != nil {
                 playCurrent(startAt: currentTime, autoplay: true)
@@ -510,8 +494,6 @@ final class AudioPlayerService {
             avPlayer?.pause()
         case .systemPlayer:
             systemPlayer.pause()
-        case .flacStream:
-            flacEngine?.pause()
         case .none:
             break
         }
@@ -609,7 +591,7 @@ final class AudioPlayerService {
                     }
                 }
             }
-        case .systemPlayer, .flacStream, .none:
+        case .systemPlayer, .none:
             pause(recordPlayed: false)
         }
     }
@@ -770,13 +752,6 @@ final class AudioPlayerService {
             if seconds.isFinite, seconds >= 0 {
                 currentTime = seconds
             }
-        case .flacStream:
-            if let engine = flacEngine {
-                let seconds = engine.currentTime
-                if seconds.isFinite, seconds >= 0 {
-                    currentTime = seconds
-                }
-            }
         case .none:
             break
         }
@@ -877,17 +852,6 @@ final class AudioPlayerService {
             seekTarget = target
             systemSeekStartedAt = ProcessInfo.processInfo.systemUptime
             systemPlayer.currentPlaybackTime = target
-        case .flacStream:
-            // FLAC 引擎的 seek 是本地算术（SEEKTABLE 字节偏移 + 丢弃差值样本），
-            // 瞬时完成，不需要 watchdog/preview 语义。
-            guard let engine = flacEngine, engine.isPrepared else {
-                isPreviewingSeek = false
-                return
-            }
-            let wasPlaying = isPlaying
-            isSeekInFlight = false
-            isPreviewingSeek = false
-            engine.seek(to: target, autoplay: wasPlaying)
         case .none:
             isPreviewingSeek = false
         }
@@ -1599,15 +1563,6 @@ final class AudioPlayerService {
         case .systemPlayer:
             isPlaying = systemPlayer.playbackState == .playing
             isBuffering = false
-        case .flacStream:
-            isPlaying = flacEngine?.isPlaying ?? false
-            isBuffering = false
-            if let engine = flacEngine {
-                let seconds = engine.currentTime
-                if seconds.isFinite, seconds >= 0 {
-                    currentTime = seconds
-                }
-            }
         case .none:
             break
         }
@@ -1952,112 +1907,6 @@ final class AudioPlayerService {
         }
     }
 
-    /// 在线 FLAC 流：准备自研精确引擎后端（见 FLACStreamEngine）。
-    ///
-    /// seek 由 SEEKTABLE 字节偏移 + 差值样本丢弃实现，采样级精确、瞬时、只拉
-    /// 目标段；进度时钟是 AVAudioPlayerNode 的采样计数。引擎起不来或运行中
-    /// 致命失败时回退 AVPlayer（保留旧的 approximate + 后台接管行为）。
-    private func prepareFLACStreamEngine(url: URL, song: Song, startAt: TimeInterval, autoplay: Bool) {
-        carryOverPlayerForCrossfade()
-        teardownCurrentBackend()
-        crossfadeTriggered = false
-        currentStreamURL = url
-        // 本后端没有 approximate 概念：时钟即采样计数。
-        currentAssetUsesPreciseTiming = true
-        let engine = FLACStreamEngine(url: url)
-        flacEngine = engine
-        backend = .flacStream
-        duration = max(song.duration, 0)
-        isBuffering = true
-        let songID = song.id
-
-        engine.onEnded = { [weak self] in
-            guard let self, self.currentSong?.id == songID, self.backend == .flacStream else { return }
-            self.currentTime = max(self.duration, self.currentTime)
-            self.updateNowPlayingElapsed()
-            self.handleTrackEnded()
-        }
-        engine.onError = { [weak self] message in
-            guard let self,
-                  self.currentSong?.id == songID,
-                  self.backend == .flacStream,
-                  self.flacEngine === engine else { return }
-            AppLog.log("FLAC engine fatal error; falling back to AVPlayer: \(message)")
-            self.fallbackToAVPlayer(url: url, song: song, startAt: self.currentTime, autoplay: self.isPlaying)
-        }
-
-        engine.prepare { [weak self] result in
-            guard let self else { return }
-            guard self.backend == .flacStream,
-                  self.flacEngine === engine,
-                  self.currentSong?.id == songID else {
-                engine.stop()
-                return
-            }
-            switch result {
-            case .success:
-                self.isBuffering = false
-                self.startFLACTickTimer()
-                self.currentTime = min(max(0, startAt), max(self.duration - 0.1, 0))
-                engine.start(at: self.currentTime, autoplay: autoplay)
-                self.isPlaying = autoplay
-                self.syncPlaybackAnchor()
-                self.updateNowPlaying()
-                AppLog.log("FLAC engine backend started for \(song.title)")
-            case .failure(let error):
-                AppLog.log("FLAC engine prepare failed; falling back to AVPlayer: \(error.localizedDescription)")
-                self.fallbackToAVPlayer(url: url, song: song, startAt: startAt, autoplay: autoplay)
-            }
-        }
-    }
-
-    /// FLAC 引擎不可用时的 AVPlayer 回退。
-    private func fallbackToAVPlayer(url: URL, song: Song, startAt: TimeInterval, autoplay: Bool) {
-        guard backend == .flacStream, currentSong?.id == song.id else { return }
-        stopFLACTickTimer()
-        flacEngine?.stop()
-        flacEngine = nil
-        backend = .none
-        prepareAVPlayer(url: url, song: song, startAt: startAt, autoplay: autoplay, preciseTiming: false)
-        schedulePreciseSwap()
-    }
-
-    private func startFLACTickTimer() {
-        stopFLACTickTimer()
-        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.handleFLACTimeUpdate()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        flacTickTimer = timer
-    }
-
-    private func stopFLACTickTimer() {
-        flacTickTimer?.invalidate()
-        flacTickTimer = nil
-    }
-
-    /// FLAC 后端的进度 tick：与 handleAVTimeUpdate 等价的推进逻辑。
-    /// 交叉淡入淡出暂不适用本后端（guard 见 maybeTriggerCrossfade），
-    /// 播完走 checkPlaybackEnd 正常推进队列。
-    private func handleFLACTimeUpdate() {
-        guard backend == .flacStream, let engine = flacEngine else { return }
-        let seconds = engine.currentTime
-        guard seconds.isFinite else { return }
-        if !isPreviewingSeek {
-            currentTime = max(0, seconds)
-            syncPlaybackAnchor()
-        }
-        if !isPreviewingSeek {
-            ensureLyricsMatchCurrentSong()
-            updateLyricIndex()
-        }
-        updateNowPlayingElapsed()
-        updateWidgetSnapshot()
-        checkPlaybackEnd(at: seconds)
-    }
-
     private func prepareAVPlayer(
         url: URL,
         song: Song,
@@ -2211,24 +2060,16 @@ final class AudioPlayerService {
                 )
                 self.isPreviewOnly = resolution.isPreview
                 self.currentStreamQuality = resolution.quality
-                // FLAC 在线流走自研精确引擎（SEEKTABLE + Range 拉取 + libFLAC
-                // 解码），seek 采样级精确且只拉目标段；引擎起不来时回退 AVPlayer。
-                if FLACStreamEngine.isSupportedURL(resolution.url) {
-                    self.prepareFLACStreamEngine(
-                        url: resolution.url,
-                        song: song,
-                        startAt: self.currentTime,
-                        autoplay: autoplay
-                    )
-                } else {
-                    self.prepareAVPlayer(
-                        url: resolution.url,
-                        song: song,
-                        startAt: self.currentTime,
-                        autoplay: autoplay,
-                        preciseTiming: false
-                    )
-                }
+                // 在线流（含 .flac）统一走 AVPlayer：原地 seek 秒回，弱网下
+                // 由 schedulePreciseSwap 后台准备 precise asset（或 1GB 下载
+                // 缓存通道）无缝接管，落点由 finishSeeking 的校正兜底。
+                self.prepareAVPlayer(
+                    url: resolution.url,
+                    song: song,
+                    startAt: self.currentTime,
+                    autoplay: autoplay,
+                    preciseTiming: false
+                )
                 // 解析与播放并行：precise asset 的全文件解析要十几秒，
                 // 从起播就开始准备，用户拖动时大概率已就绪可无缝接管。
                 self.schedulePreciseSwap()
@@ -2760,9 +2601,6 @@ final class AudioPlayerService {
 
     private func teardownCurrentBackend(keepingSystemQueue: Bool = false) {
         cancelPreciseSwap()
-        stopFLACTickTimer()
-        flacEngine?.stop()
-        flacEngine = nil
         bufferWatchdog?.cancel()
         bufferWatchdog = nil
         isBuffering = false
@@ -3271,11 +3109,6 @@ final class AudioPlayerService {
             systemPlayer.currentPlaybackTime = 0
             systemPlayer.play()
             isPlaying = true
-            syncPlaybackAnchor()
-        case .flacStream:
-            flacEngine?.seek(to: 0, autoplay: true)
-            isPlaying = true
-            currentTime = 0
             syncPlaybackAnchor()
         case .none:
             playCurrent(startAt: 0, autoplay: true)

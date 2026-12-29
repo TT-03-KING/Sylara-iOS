@@ -37,13 +37,12 @@ targets:
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: SylaraIOS/Support/SylaraIOS.entitlements
         ENABLE_PREVIEWS: YES
-        # libFLAC 通过显式 modulemap 以 `import FLACCore` 引入。
-        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Vendor/libFLAC"
-        # XcodeGen 2.46 在 Xcode 26.3 下对「本地 path 包 + library.static 依赖」
-        # 生成的链接参数只剩一个孤立 `-l`（-framework MelismaKit 与
-        # -lFLACCore 双双缺失，clang 把 -o 的输出路径当输入文件报
-        # "no such file or directory"）。这里显式补上，重复链接无害。
-        OTHER_LDFLAGS: "$(inherited) -framework MelismaKit -lFLACCore"
+        # 自研 FLAC 引擎（FLACCore 静态库依赖）已整体移除：它是 CI 链接阶段
+        # 孤立 `-l`（吃掉 -o，把输出路径当输入文件报 no such file or
+        # directory）的最大嫌疑，且 libFLAC C 目标经 XcodeGen→xcodebuild
+        # 链接参数推导链路反复翻车。在线流（含 .flac）统一回到 AVPlayer +
+        # 下载缓存（SylaraStreamCache 1GB LRU）+ precise swap 通道。
+        OTHER_LDFLAGS: "$(inherited) -framework MelismaKit"
         # 本地 SPM 包的动态 framework 编进 PackageFrameworks 子目录；XcodeGen
         # 生成的链接 -F 缺这条路径 → ld: framework 'MelismaKit' not found。
         FRAMEWORK_SEARCH_PATHS: "$(inherited) $(BUILT_PRODUCTS_DIR)/PackageFrameworks"
@@ -54,38 +53,8 @@ targets:
       - package: melismakit
         product: MelismaKit
       - target: SylaraWidgets
-      - target: FLACCore
-  # libFLAC 1.5.0（BSD-style，Xiph.Org）C 静态库：在线 FLAC 精确解码引擎的
-  # 解码核心（stream decoder）。FLAC__NO_ASM 关闭汇编/intrin 路径，纯 C 跨
-  # arm64 编译；PACKAGE_VERSION 由 format.c 用于版本字符串。
-  FLACCore:
-    type: library.static
-    platform: iOS
-    sources:
-      # 只编译 .c：public/include 与 src 下 protected/private 头存在同名文件
-      # （all.h/format.h/stream_decoder.h…），作为 sources 会生成两份头拷贝命令
-      # 冲突（Multiple commands produce include/xxx.h）。头文件查找全部走
-      # HEADER_SEARCH_PATHS，Swift 侧走 module.modulemap。
-      - path: Vendor/libFLAC/src/libFLAC
-        excludes:
-          - "include"
-          - "deduplication"
-          - "*.am"
-          - "*.in"
-          - "*.m4"
-          - "*.rc"
-          - "CMakeLists.txt"
-    settings:
-      base:
-        GCC_C_LANGUAGE_STANDARD: c11
-        # 配置宏全部集中在 Vendor/libFLAC/config.h（-DHAVE_CONFIG_H 引入）。
-        # 之前经 OTHER_CFLAGS 传 -DPACKAGE_VERSION=\"1.5.0\"，引号被
-        # xcodegen→Xcode→rsp 链条吃掉，宏展开成裸浮点字面量报错；
-        # FLAC__HAS_OGG 被代码级引用必须定义为 0，同理进 config.h。
-        # NDEBUG=1 裁掉 #ifndef NDEBUG 的调试 fprintf（命令行默认不带）。
-        OTHER_CFLAGS: "$(inherited) -DHAVE_CONFIG_H -DFLAC__NO_ASM -DNDEBUG=1"
-        HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/libFLAC $(SRCROOT)/Vendor/libFLAC/include $(SRCROOT)/Vendor/libFLAC/src/libFLAC/include"
-        SKIP_INSTALL: YES
+  # libFLAC 1.5.0（BSD-style，Xiph.Org）C 静态库目标已随自研 FLAC 引擎一并
+  # 移除；Vendor/libFLAC 目录保留，需要时可按 Git 历史恢复。
   SylaraWidgets:
     type: app-extension
     platform: iOS
