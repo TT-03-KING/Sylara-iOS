@@ -54,16 +54,19 @@ targets:
     type: library.static
     platform: iOS
     sources:
-      # deduplication/*.c 是被 #include 的片段，不能独立编译，必须排除。
+      # 只编译 .c：public/include 与 src 下 protected/private 头存在同名文件
+      # （all.h/format.h/stream_decoder.h…），作为 sources 会生成两份头拷贝命令
+      # 冲突（Multiple commands produce include/xxx.h）。头文件查找全部走
+      # HEADER_SEARCH_PATHS，Swift 侧走 module.modulemap。
       - path: Vendor/libFLAC/src/libFLAC
         excludes:
+          - "include"
           - "deduplication"
           - "*.am"
           - "*.in"
           - "*.m4"
           - "*.rc"
           - "CMakeLists.txt"
-      - path: Vendor/libFLAC/include
     settings:
       base:
         GCC_C_LANGUAGE_STANDARD: c11
