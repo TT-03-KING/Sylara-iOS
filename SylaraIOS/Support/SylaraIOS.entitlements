@@ -7,5 +7,9 @@
 		<string>group.com.sylara.ios</string>
 		<string>group.com.SideStore.SideStore</string>
 	</array>
+	<!-- CarPlay 音频类 App 授权：SideStore 个人签名不含此权限，车机不会显示 App，
+	     但手机端不受影响；换成有授权的签名后即可启用。 -->
+	<key>com.apple.developer.carplay-audio</key>
+	<true/>
 </dict>
 </plist>

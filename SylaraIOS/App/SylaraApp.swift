@@ -58,6 +58,10 @@ struct SylaraApp: App {
         _player = State(initialValue: player)
         self.container = container
 
+        // CarPlay scene 由系统按 Info.plist 单独实例化，拿不到 SwiftUI 的
+        // @Environment；把服务引用注入桥接，车机连接时才能读到播放状态与曲库。
+        CarPlayBridge.shared.configure(player: player, library: library)
+
         library.prepare()
         let songs = (try? library.fetchSongs()) ?? []
         player.restoreLastSessionImmediately(from: songs)
