@@ -58,7 +58,8 @@ final class FLACRemoteSource: @unchecked Sendable {
         // 2) 校验 fLaC magic（显式字节数组比较，避开 Data slice 语义歧义）。
         let magicData = try readExact(offset: 0, length: 4)
         let magic = [UInt8](magicData.prefix(4))
-        guard magic == [0x66, 0x6C, 0x61, 0x63] else {
+        // 官方 magic 是 "fLaC"（大写 L、大写 C）= 66 4C 61 43，不是 "flac"。
+        guard magic == [0x66, 0x4C, 0x61, 0x43] else {
             let preview = magic.map { String(format: "%02X", $0) }.joined(separator: " ")
             throw FLACEngineError.notFLAC("magic=\(preview) diag=\(lastDiagnostics)")
         }

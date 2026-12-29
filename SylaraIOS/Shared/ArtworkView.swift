@@ -23,6 +23,7 @@ final class ArtworkImageCache {
     static let shared = ArtworkImageCache()
     private let images = NSCache<NSString, UIImage>()
     private let colors = NSCache<NSString, UIColor>()
+    private let luminances = NSCache<NSString, NSNumber>()
     private let blurredImages = NSCache<NSString, UIImage>()
     private let imageContext = CIContext(options: [.useSoftwareRenderer: false])
     private var artworkVersions: [UUID: String] = [:]
@@ -388,6 +389,42 @@ final class ArtworkImageCache {
         )
         colors.setObject(vivid, forKey: key)
         return vivid
+    }
+
+    /// 封面平均相对亮度（0=黑，1=白），供歌词墨色自适应对比度使用。
+    /// 同步缓存命中，不触发解码；返回 nil 表示封面尚未缓存。
+    func meanLuminance(for song: Song) -> CGFloat? {
+        let key = cacheKey(for: song, prefix: "lum")
+        if let cached = luminances.object(forKey: key) {
+            return CGFloat(cached.doubleValue)
+        }
+        guard let image = image(for: song) else { return nil }
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format)
+        let average = renderer.image { _ in
+            image.draw(in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        guard let cg = average.cgImage,
+              let context = CGContext(
+                  data: nil,
+                  width: 1,
+                  height: 1,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 4,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard let data = context.data else { return nil }
+        let pixels = data.bindMemory(to: UInt8.self, capacity: 4)
+        let r = CGFloat(pixels[0]) / 255
+        let g = CGFloat(pixels[1]) / 255
+        let b = CGFloat(pixels[2]) / 255
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        luminances.setObject(NSNumber(value: Double(lum)), forKey: key)
+        return lum
     }
 
     func blurredImage(for song: Song) -> UIImage? {

@@ -105,6 +105,8 @@ enum MelismaLyricsSurface {
 struct MelismaLyricsPlayer: View {
     @Environment(AudioPlayerService.self) private var player
     @Environment(AppSettings.self) private var settings
+    /// 亮封面用深色墨（true），暗封面用浅色墨（false）；随当前歌曲封面亮度自适应。
+    @State private var prefersDarkInk = false
 
     let document: MelismaKit.LyricsDocument
     var onReturnToCover: (() -> Void)? = nil
@@ -128,30 +130,71 @@ struct MelismaLyricsPlayer: View {
         config.behavior.interaction.showsTapHighlight = false
         config.behavior.interaction.showsHoverBackground = false
 
-        // 高亮稳健性：默认 dark 调色板只靠同一白色的 0.36 → 1.0 透明度差区分
-        // 「已唱 / 未唱」，且 LyricsPlayer 默认对整个视图套 SwiftUI
-        // .blendMode(.plusLighter)。iOS 真机双图层 Plus Lighter 合成行为在
-        // 不同系统/设备上可能不一致，系统「增强对比度」也会把低透明度字提亮，
-        // 结果就是某个设备上看不出扫亮。这里改成：
-        // 1) 关闭 SwiftUI plusLighter，走普通 alpha 合成（深色面板上观感一致）；
-        // 2) 锁死深色墨色，不随 traitCollection 判定浮动；
-        // 3) 已唱暖白 / 未唱冷灰白，颜色与透明度双重区分。
+        // 高亮稳健性：关闭 plusLighter，走普通 alpha 合成；墨色按封面平均亮度
+        // 在深墨/浅墨两套高对比调色板间切换，并抬高未唱/翻译行的 alpha 下限，
+        // 避免亮封面把白字吃掉、暗封面把未唱灰字吃掉（与背景融为一体）。
         config.appearance.compositing.surfaceBlendMode = .normal
-        var palette = MelismaKit.LyricsPalette.dark
-        palette.mainActive = MelismaKit.LyricsColor(1, 0.98, 0.92, alpha: 1)
-        palette.mainInactive = MelismaKit.LyricsColor(0.78, 0.80, 0.86, alpha: 0.32)
+        // 默认 contentOpacity=0.8 会把所有行（含正在唱的高亮行）整体再压暗 20%。
+        config.appearance.contentOpacity = 1.0
+        config.appearance.inactiveRowOpacity = 0.95
+        var palette = prefersDarkInk
+            ? MelismaKit.LyricsPalette.light
+            : MelismaKit.LyricsPalette.dark
+        if prefersDarkInk {
+            // 亮封面：深墨 + 高 alpha，已唱/未唱靠明度与暖冷双重区分。
+            palette.mainActive = MelismaKit.LyricsColor(0.05, 0.06, 0.08, alpha: 1)
+            palette.mainInactive = MelismaKit.LyricsColor(0.10, 0.11, 0.14, alpha: 0.68)
+            palette.lineTimingInactive = MelismaKit.LyricsColor(0.10, 0.11, 0.14, alpha: 0.70)
+            palette.secondary = MelismaKit.LyricsColor(0.14, 0.15, 0.18, alpha: 0.64)
+            palette.lineTimingSecondary = palette.secondary
+            palette.backgroundActive = MelismaKit.LyricsColor(0.08, 0.09, 0.11, alpha: 0.80)
+            palette.backgroundInactive = MelismaKit.LyricsColor(0.14, 0.15, 0.18, alpha: 0.50)
+            palette.backgroundKaraoke = MelismaKit.LyricsColor(0.06, 0.07, 0.09, alpha: 0.86)
+            palette.footer = MelismaKit.LyricsColor(0.14, 0.15, 0.18, alpha: 0.60)
+        } else {
+            // 暗封面：暖白高亮 / 冷白未唱（alpha 从 0.32 提到 0.70）。
+            palette.mainActive = MelismaKit.LyricsColor(1, 0.98, 0.92, alpha: 1)
+            palette.mainInactive = MelismaKit.LyricsColor(0.88, 0.90, 0.95, alpha: 0.70)
+            palette.lineTimingInactive = MelismaKit.LyricsColor(0.88, 0.90, 0.95, alpha: 0.72)
+            palette.secondary = MelismaKit.LyricsColor(0.84, 0.87, 0.93, alpha: 0.66)
+            palette.lineTimingSecondary = palette.secondary
+            palette.backgroundActive = MelismaKit.LyricsColor(0.95, 0.95, 0.97, alpha: 0.82)
+            palette.backgroundInactive = MelismaKit.LyricsColor(0.82, 0.84, 0.90, alpha: 0.55)
+            palette.backgroundKaraoke = MelismaKit.LyricsColor(0.95, 0.95, 0.97, alpha: 0.86)
+            palette.footer = MelismaKit.LyricsColor(0.82, 0.84, 0.90, alpha: 0.60)
+        }
         config.appearance.palette = palette
         return config
     }
 
     var body: some View {
-        LyricsPlayer(
-            document: document,
-            time: player.currentTime,
-            isPlaying: player.isPlaying,
-            configuration: configuration
-        )
-        .onSurfaceTap { onReturnToCover?() }
+        ZStack {
+            // 轻量遮罩平滑封面局部明暗波动，保证文字不与背景融为一体。
+            (prefersDarkInk ? Color.white.opacity(0.10) : Color.black.opacity(0.22))
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            LyricsPlayer(
+                document: document,
+                time: player.currentTime,
+                isPlaying: player.isPlaying,
+                configuration: configuration
+            )
+            .onSurfaceTap { onReturnToCover?() }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: player.currentSong?.id) {
+            await updateInkForCurrentCover()
+        }
+    }
+
+    /// 封面缓存就绪后按平均相对亮度决定墨色；阈值 0.58 经验上避开中间灰封面反复跳变。
+    private func updateInkForCurrentCover() async {
+        guard let song = player.currentSong else {
+            prefersDarkInk = false
+            return
+        }
+        _ = await ArtworkImageCache.shared.imageAsync(for: song, maxSide: 600)
+        let luminance = ArtworkImageCache.shared.meanLuminance(for: song)
+        prefersDarkInk = (luminance ?? 0.35) > 0.58
     }
 }
