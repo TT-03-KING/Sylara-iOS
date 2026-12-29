@@ -67,6 +67,10 @@ final class FLACStreamEngine {
     private(set) var totalSamples: UInt64 = 0
     private var baseEmittedSample: Int64 = 0
     private var lastKnownSeconds: TimeInterval = 0
+    /// seek 后新位置 PCM 尚未攒够：旧音频继续播放，时钟暂报目标位置。
+    private var awaitingSwap = false
+    /// 待切换的新一代 PCM（首帧绝对样本号一并记录）。
+    private var stagedChunks: [(AVAudioPCMBuffer, Int64)] = []
     private var pendingAutoplay = false
     private var scheduledInGeneration = 0
     private var didReportEnd = false
@@ -243,25 +247,27 @@ final class FLACStreamEngine {
         isPlaying = false
     }
 
-    /// 采样级精确 seek：libFLAC `seek_absolute` + 预攒 PCM 再开播。
+    /// 采样级精确 seek：libFLAC `seek_absolute` + 攒够新位置 PCM 后原子切换。
+    ///
+    /// 关键：不在此刻调用 `playerNode.stop()`。旧音频继续播到切换瞬间，
+    /// 避免「Range 请求 + 解码」期间出现静音断档（拖动后卡顿一下）。
     func seek(to seconds: TimeInterval, autoplay: Bool) {
         guard isPrepared, sampleRate > 0, pcmFormat != nil else { return }
         let total = Double(totalSamples) / Double(sampleRate)
         let clamped = min(max(0, seconds), max(total, 0))
         let targetSample = Int64(clamped * Double(sampleRate))
+        discardStagedChunks()
         stateLock.lock()
         seekGeneration += 1
         pendingSeekSample = targetSample
         inFlightChunks = 0
         decodeFinished = false
         stateLock.unlock()
-        // 主线程一次 stop：清空全部已调度缓冲并把播放器时间线归零。
-        playerNode.stop()
         didReportEnd = false
+        awaitingSwap = true
         lastKnownSeconds = clamped
         scheduledInGeneration = 0
         pendingAutoplay = autoplay
-        isPlaying = false
         if autoplay {
             startAudioEngineIfNeeded()
         }
@@ -270,6 +276,8 @@ final class FLACStreamEngine {
 
     /// 拆除：停音频、标记停止、在 decodeQueue 销毁 decoder 并配对 release。
     func stop() {
+        discardStagedChunks()
+        awaitingSwap = false
         stateLock.lock()
         stopped = true
         seekGeneration += 1
@@ -305,6 +313,7 @@ final class FLACStreamEngine {
 
     private func readPositionSeconds() -> TimeInterval {
         guard isPrepared, sampleRate > 0 else { return lastKnownSeconds }
+        if awaitingSwap { return lastKnownSeconds }
         if isPlaying, engineStarted, audioEngine.isRunning,
            let nodeTime = playerNode.lastRenderTime,
            let time = playerNode.playerTime(forNodeTime: nodeTime),
@@ -562,10 +571,17 @@ final class FLACStreamEngine {
                 self.releaseChunk()
                 return
             }
+            if self.awaitingSwap {
+                // 旧音频继续响，新位置 PCM 暂存；攒够后一次性原子切换。
+                self.stagedChunks.append((buffer, chunkFirstSample))
+                if self.stagedChunks.count >= Self.primeChunks {
+                    self.commitStagedSwap()
+                }
+                return
+            }
             if self.scheduledInGeneration == 0 {
                 self.baseEmittedSample = chunkFirstSample
             }
-            let isFirstPrime = self.scheduledInGeneration < Self.primeChunks
             self.scheduledInGeneration += 1
             self.playerNode.scheduleBuffer(buffer) { [weak self] in
                 DispatchQueue.main.async {
@@ -574,18 +590,47 @@ final class FLACStreamEngine {
                     self.checkPlaybackEnd()
                 }
             }
-            // 先攒够 primeChunks 块 PCM 再开播，根除「前几秒无声」。
-            if isFirstPrime,
-               self.scheduledInGeneration >= Self.primeChunks,
-               self.pendingAutoplay,
-               !self.isPlaying {
-                self.startAudioEngineIfNeeded()
-                self.playerNode.play()
-                self.isPlaying = true
-                self.pendingAutoplay = false
-                AppLog.log("FLAC engine playback started with \(Self.primeChunks) primed chunks")
+        }
+    }
+
+    /// 攒够新位置 PCM 后：停旧音频 → 排入新块 → 恢复播放，一次性完成。
+    private func commitStagedSwap() {
+        guard !stagedChunks.isEmpty else { return }
+        let chunks = stagedChunks
+        stagedChunks = []
+        let shouldPlay = pendingAutoplay
+        pendingAutoplay = false
+        awaitingSwap = false
+        // 旧音频一直响到这里才停，切换期间没有网络/解码造成的静音洞。
+        playerNode.stop()
+        baseEmittedSample = chunks.first?.1 ?? 0
+        scheduledInGeneration = chunks.count
+        for (buffer, _) in chunks {
+            playerNode.scheduleBuffer(buffer) { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.releaseChunk()
+                    self.checkPlaybackEnd()
+                }
             }
         }
+        if shouldPlay {
+            startAudioEngineIfNeeded()
+            playerNode.play()
+            isPlaying = true
+        } else {
+            playerNode.pause()
+            isPlaying = false
+        }
+        AppLog.log("FLAC engine swapped seamlessly at \(String(format: "%.2f", lastKnownSeconds))s")
+    }
+
+    /// 丢弃未提交的新一代暂存块（用户连续拖动 / stop 时调用）。
+    private func discardStagedChunks() {
+        for _ in stagedChunks {
+            releaseChunk()
+        }
+        stagedChunks = []
     }
 
     private func releaseChunk() {
