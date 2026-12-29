@@ -7,7 +7,6 @@ import WidgetKit
 struct SylaraWidgetBundle: WidgetBundle {
     var body: some Widget {
         NowPlayingWidget()
-        NowPlayingBlurredWidget()
         HelloBoldWidget()
         HelloRoundedWidget()
         HelloSerifWidget()
@@ -257,43 +256,14 @@ struct NowPlayingEntry: TimelineEntry {
 
 // MARK: - Widget 声明
 
-/// 2×2 两套可选样式。Widget 协议要求无参 init，所以各用独立 Widget 类型，
-/// 通过枚举参数把样式传给同一个视图实现。
-enum SmallWidgetStyle {
-    /// 封面放大到与组件完全等大，只有一层封面，文字压在封面底部。
-    case coverFillsWidget
-    /// 底层高斯模糊封面做背景，上层保持方框封面 + 下方文字。
-    case blurredBackdrop
-}
-
 struct NowPlayingWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "SylaraNowPlaying", provider: NowPlayingProvider()) { entry in
-            NowPlayingWidgetView(
-                snapshot: entry.snapshot,
-                progress: entry.progress,
-                smallStyle: .coverFillsWidget
-            )
+            NowPlayingWidgetView(snapshot: entry.snapshot, progress: entry.progress)
         }
         .configurationDisplayName("正在播放")
         .description("当前播放的歌曲与接下来的队列。")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
-    }
-}
-
-/// 第二套 2×2：高斯模糊封面铺底，上层方框封面 + 文字，避免两层清晰封面重叠。
-struct NowPlayingBlurredWidget: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "SylaraNowPlayingBlurred", provider: NowPlayingProvider()) { entry in
-            NowPlayingWidgetView(
-                snapshot: entry.snapshot,
-                progress: entry.progress,
-                smallStyle: .blurredBackdrop
-            )
-        }
-        .configurationDisplayName("正在播放 · 模糊底")
-        .description("2×2 高斯模糊封面打底，上层方形封面。")
-        .supportedFamilies([.systemSmall])
     }
 }
 
@@ -380,7 +350,6 @@ enum CoverArtwork {
 struct NowPlayingWidgetView: View {
     let snapshot: WidgetSnapshot
     var progress: Double = 0
-    var smallStyle: SmallWidgetStyle = .coverFillsWidget
     @Environment(\.widgetFamily) private var widgetFamily
 
     var body: some View {
@@ -392,29 +361,11 @@ struct NowPlayingWidgetView: View {
                 content
             }
         }
-        // 背景按 family / 样式分开：满铺 2×2 把封面直接放进 containerBackground
-        // 才能真正贴到组件四边（body 内容会被系统内缩）；模糊底 2×2 是
-        // 「高斯模糊封面 + 上层方封面」；2×4 用主题色；锁屏保持磨砂。
+        // 2×2 把封面、底部渐变和歌名/歌手全放进 containerBackground，
+        // 才能真正贴到组件边缘（body 内容会被系统内缩一圈）；
+        // 2×4 用主题色；锁屏保持磨砂。
         .widgetBackground(backdrop: widgetBackdrop)
         .widgetURL(URL(string: "sylara://nowplaying"))
-    }
-
-    /// 模糊封面打底 + 平均色罩一层，保证文字可读。
-    private func blurredCoverBackground(for snapshot: WidgetSnapshot) -> some View {
-        ZStack {
-            if let image = CoverArtwork.image(for: snapshot) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: 42)
-                    .overlay(CoverArtwork.tint(for: snapshot).opacity(0.42))
-                    .saturation(1.25)
-            } else {
-                CoverArtwork.tint(for: snapshot)
-                    .opacity(0.85)
-            }
-        }
-        .clipped()
     }
 
     @ViewBuilder
@@ -424,13 +375,9 @@ struct NowPlayingWidgetView: View {
             mediumView
         case .accessoryRectangular:
             lockScreenView
-        case .systemSmall:
-            switch smallStyle {
-            case .coverFillsWidget: smallCoverFillView
-            case .blurredBackdrop: smallBlurredBackdropView
-            }
         default:
-            smallCoverFillView
+            // 2×2 的封面与文字都在 containerBackground 里贴边绘制。
+            Color.clear
         }
     }
 
@@ -453,19 +400,16 @@ struct NowPlayingWidgetView: View {
             .frame(maxWidth: .infinity)
     }
 
-    /// 容器背景按样式分流：
-    /// - 满铺 2×2：封面 + 底部渐变直接作为 containerBackground 铺满整个组件。
-    /// - 模糊底 2×2：高斯模糊封面铺底，上层才是方形封面 + 文字。
-    /// - 2×4：右栏用封面平均色做主题色；锁屏 accessory 保持磨砂。
+    /// 容器背景按 family 分流：
+    /// - 2×2：封面 + 底部渐变 + 歌名/歌手全部放在背景层，贴满组件四边，
+    ///   文字也能压到最下边缘（body 内容会被系统内缩一圈，放 body 里下不来）。
+    /// - 2×4：用封面平均色做主题色；锁屏 accessory 保持磨砂。
     @ViewBuilder
     private var widgetBackdrop: some View {
         if widgetFamily == .accessoryRectangular {
             Rectangle().fill(.ultraThinMaterial)
-        } else if widgetFamily == .systemSmall && smallStyle == .coverFillsWidget {
-            // iOS 17+ 的 containerBackground 才真正铺满整个组件外形；body 内容
-            // 会被系统留出一圈内边距。把封面和底部渐变直接放进背景层，才能
-            // 让封面贴到组件四边，不在底部/四周露出平均色灰框。
-            ZStack {
+        } else if widgetFamily == .systemSmall {
+            ZStack(alignment: .bottom) {
                 coverImage
                     .clipped()
                 LinearGradient(
@@ -473,9 +417,15 @@ struct NowPlayingWidgetView: View {
                     startPoint: .center,
                     endPoint: .bottom
                 )
+                if !snapshot.title.isEmpty || !snapshot.artist.isEmpty {
+                    VStack(spacing: 2) {
+                        titleText
+                        artistText
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 4)
+                }
             }
-        } else if widgetFamily == .systemSmall && smallStyle == .blurredBackdrop {
-            blurredCoverBackground(for: snapshot)
         } else {
             CoverArtwork.tint(for: snapshot)
         }
@@ -496,40 +446,7 @@ struct NowPlayingWidgetView: View {
         }
     }
 
-    /// 2×2 样式一：封面与底部渐变已放在 `widgetBackdrop`（真正贴满组件边缘），
-    /// 这里只负责把歌名/歌手压在封面底部，不再画第二层封面，否则会被系统
-    /// 内容内边距缩进一圈，露出灰色的平均色外框。
-    private var smallCoverFillView: some View {
-        VStack(spacing: 2) {
-            titleText
-            artistText
-        }
-        .padding(.horizontal, 8)
-        .padding(.bottom, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-    }
-
-    /// 2×2 样式二：高斯模糊封面铺底，上层是独立的方形封面 + 下方文字，
-    /// 两层有明确的虚实关系，不再是两张清晰封面叠在一起。
-    private var smallBlurredBackdropView: some View {
-        GeometryReader { geo in
-            let side = min(geo.size.width, geo.size.height) * 0.68
-            VStack(spacing: 6) {
-                coverImage
-                    .frame(width: side, height: side)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-                VStack(spacing: 2) {
-                    titleText
-                    artistText
-                }
-                .padding(.horizontal, 8)
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-        }
-    }
-
-    /// 桌面 2×4：左边当前歌封面铺满整栏（零留白），文字压在封面底部；
+    /// 桌面 2×4：左边当前歌封面铺满整栏（纯封面，不压文字）；
     /// 右边接下来四首。队列四行等分整栏高度，行内封面同步放大到接近行高。
     private var mediumView: some View {
         GeometryReader { geo in
@@ -538,24 +455,10 @@ struct NowPlayingWidgetView: View {
             let rowHeight = geo.size.height / 4
 
             HStack(alignment: .top, spacing: gap) {
-                ZStack(alignment: .bottom) {
-                    coverImage
-                        .frame(width: columnWidth, height: geo.size.height)
-                        .clipped()
-                    LinearGradient(
-                        colors: [.clear, .black.opacity(0.82)],
-                        startPoint: .center,
-                        endPoint: .bottom
-                    )
-                    VStack(spacing: 2) {
-                        titleText
-                        artistText
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 18)
-                }
-                .frame(width: columnWidth, height: geo.size.height)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                coverImage
+                    .frame(width: columnWidth, height: geo.size.height)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(snapshot.upcoming.prefix(4).enumerated()), id: \.offset) { _, song in
