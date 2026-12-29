@@ -377,7 +377,7 @@ final class FLACStreamEngine {
 
             guard let decoder else { break }
             let ok = FLAC__stream_decoder_process_single(decoder)
-            if !ok {
+            if ok == 0 { // FLAC__bool (Int32)：不能直接当 Swift Bool 用
                 let state = FLAC__stream_decoder_get_state(decoder)
                 stateLock.lock()
                 let aborted = abortDecode
@@ -414,11 +414,14 @@ final class FLACStreamEngine {
 
     // MARK: - libFLAC 回调（engineQueue）
 
+    // 注意：Xcode 27 的 clang importer 把 read 回调的 `FLAC__byte **buffer`
+    // 呈现为单层缓冲指针（decoder 预分配的缓冲区），直接 memcpy 即可，
+    // 不要再解引用替换指针——与开源 Swift+libFLAC 集成的通用写法一致。
     private func readCallback(
-        into buffer: UnsafeMutablePointer<UnsafeMutablePointer<FLAC__byte>?>?,
+        into buffer: UnsafeMutablePointer<FLAC__byte>,
         requested: UnsafeMutablePointer<Int>?
     ) -> FLAC__StreamDecoderReadStatus {
-        guard let buffer, let requested else {
+        guard let requested else {
             return FLACConstant.readAborted
         }
         let want = min(requested.pointee, 65_536)
@@ -434,10 +437,10 @@ final class FLACStreamEngine {
             stateLock.lock()
             cursorByteOffset += UInt64(data.count)
             stateLock.unlock()
-            // 写进 decoder 提供的缓冲（不替换指针，解码器在回调返回后立即消费）。
+            // 写进 decoder 预分配的缓冲（回调返回后解码器立即消费该内容）。
             data.withUnsafeBytes { raw in
-                if let base = raw.baseAddress, let destination = buffer.pointee {
-                    memcpy(destination, base, data.count)
+                if let base = raw.baseAddress {
+                    memcpy(buffer, base, data.count)
                 }
             }
             requested.pointee = data.count
@@ -650,7 +653,7 @@ final class FLACStreamEngine {
             }
         }
         routeChangeObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioEngine.configurationChangeNotification,
+            forName: .AVAudioEngineConfigurationChange,
             object: audioEngine,
             queue: .main
         ) { [weak self] _ in
