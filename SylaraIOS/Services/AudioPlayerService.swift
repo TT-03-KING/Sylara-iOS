@@ -1259,10 +1259,14 @@ final class AudioPlayerService {
                 }
             }
         }
-        avPlayer.replaceCurrentItem(with: item)
-        // item 已挂到主播放器，临时预热播放器（若还在）不再需要。
+        // 关键：同一 AVPlayerItem 不能同时挂在两个播放器上（编程错误，真机
+        // 直接崩溃——正是拖进度条触发 precise swap 接管时的崩溃）。先把 item
+        // 从临时预热播放器上摘下来，再挂到主播放器。
+        remotePrewarmPlayer?.replaceCurrentItem(with: nil)
+        cachedPrewarmPlayer?.replaceCurrentItem(with: nil)
         remotePrewarmPlayer = nil
         cachedPrewarmPlayer = nil
+        avPlayer.replaceCurrentItem(with: item)
         if let timeObserver {
             avPlayer.removeTimeObserver(timeObserver)
         }

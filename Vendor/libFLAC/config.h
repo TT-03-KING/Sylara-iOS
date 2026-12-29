@@ -18,5 +18,9 @@
 #define HAVE_STDINT_H 1
 #define HAVE_INTTYPES_H 1
 #define HAVE_LROUND 1
+/* iOS stdio 原生支持 POSIX fseeko/ftello。不定义时 compat.h 会把
+ * fseeko 宏映射成 fseek、FLAC__off_t 映射成 long——与 iOS 26 SDK 的
+ * stdio 声明冲突（conflicting types for 'fseek'）。 */
+#define HAVE_FSEEKO 1
 
 #endif /* SYLARA_FLAC_CONFIG_H */
