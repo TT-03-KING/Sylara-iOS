@@ -168,19 +168,13 @@ struct MelismaLyricsPlayer: View {
     }
 
     var body: some View {
-        ZStack {
-            // 轻量遮罩平滑封面局部明暗波动，保证文字不与背景融为一体。
-            (prefersDarkInk ? Color.white.opacity(0.10) : Color.black.opacity(0.22))
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-            LyricsPlayer(
-                document: document,
-                time: player.currentTime,
-                isPlaying: player.isPlaying,
-                configuration: configuration
-            )
-            .onSurfaceTap { onReturnToCover?() }
-        }
+        LyricsPlayer(
+            document: document,
+            time: player.currentTime,
+            isPlaying: player.isPlaying,
+            configuration: configuration
+        )
+        .onSurfaceTap { onReturnToCover?() }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: player.currentSong?.id) {
             await updateInkForCurrentCover()

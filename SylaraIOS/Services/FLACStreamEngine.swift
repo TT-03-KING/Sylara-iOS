@@ -49,6 +49,9 @@ final class FLACStreamEngine {
     private var decodeSampleRate: Int = 0
     private var pendingSeekSample: Int64?
     private var seekGeneration = 0
+    /// seek_absolute 内部会同步调用 write_callback 丢弃差值样本；期间不得
+    /// emit 可播放块，否则旧样本号抢先成为新一代 baseEmittedSample，时钟错位。
+    private var seekingInProgress = false
     private var inFlightChunks = 0
     private var nextSampleToEmit: Int64 = 0
     private var decodeFinished = false
@@ -341,7 +344,13 @@ final class FLACStreamEngine {
                 stateLock.lock()
                 pendingSeekSample = nil
                 stateLock.unlock()
+                stateLock.lock()
+                seekingInProgress = true
+                stateLock.unlock()
                 let ok = FLAC__stream_decoder_seek_absolute(decoder, UInt64(max(0, seek)))
+                stateLock.lock()
+                seekingInProgress = false
+                stateLock.unlock()
                 if ok == 0 {
                     stateLock.lock()
                     decodeFailed = true
@@ -476,6 +485,11 @@ final class FLACStreamEngine {
         guard blocksize > 0, frameChannels > 0, pcmFormat != nil else {
             return FLACConstant.writeContinue
         }
+        // seek_absolute 内部的差值丢弃回调：只让 libFLAC 完成定位，不 emit 播放块。
+        stateLock.lock()
+        let seeking = seekingInProgress
+        stateLock.unlock()
+        if seeking { return FLACConstant.writeContinue }
         let scale = Float(Int64(1) << Int(max(1, Int(header.bits_per_sample)) - 1))
         stateLock.lock()
         let rate = decodeSampleRate
