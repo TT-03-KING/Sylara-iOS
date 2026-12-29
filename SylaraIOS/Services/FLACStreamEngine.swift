@@ -158,7 +158,7 @@ final class FLACStreamEngine {
                         return engine.lengthCallback(into: length)
                     },
                     { _, client in
-                        guard let engine = FLACStreamEngine.engine(from: client) else { return false }
+                        guard let engine = FLACStreamEngine.engine(from: client) else { return 0 }
                         return engine.eofCallback()
                     },
                     { _, frame, buffers, client in
@@ -457,11 +457,12 @@ final class FLACStreamEngine {
         return FLAC__StreamDecoderLengthStatus(rawValue: 0)
     }
 
-    private func eofCallback() -> Bool {
+    /// libFLAC 的 `FLAC__bool` 是 Int32，不是 Swift Bool。
+    private func eofCallback() -> FLAC__bool {
         stateLock.lock()
         let offset = cursorByteOffset
         stateLock.unlock()
-        return offset >= UInt64(max(source.fileSize, 0))
+        return offset >= UInt64(max(source.fileSize, 0)) ? 1 : 0
     }
 
     private func writeCallback(
