@@ -20,18 +20,8 @@ let package = Package(
         .target(name: "MelismaFormats", dependencies: ["MelismaModel", "MelismaTTML"], resources: [.copy("PrivacyInfo.xcprivacy")]),
         .target(name: "MelismaBackground", resources: [.copy("Shaders"), .copy("PrivacyInfo.xcprivacy")]),
         .target(name: "MelismaControls", resources: [.copy("PrivacyInfo.xcprivacy")]),
-        .executableTarget(name: "MelismaKitDemo", dependencies: ["MelismaKit", "MelismaBackground"], resources: [.copy("Resources")]),
-        .target(name: "MelismaKitBenchCore", dependencies: ["MelismaKit"]),
-        .executableTarget(name: "MelismaKitProbe", dependencies: ["MelismaKit", "MelismaKitBenchCore"]),
-        .executableTarget(name: "MelismaKitBench", dependencies: ["MelismaKit", "MelismaKitBenchCore", "MelismaStage", "MelismaBackground"]),
-        .executableTarget(name: "MelismaKitParity", dependencies: ["MelismaKit", "MelismaKitBenchCore"]),
-        .testTarget(name: "MelismaModelTests", dependencies: ["MelismaModel"]),
-        .testTarget(name: "MelismaTTMLTests", dependencies: ["MelismaModel", "MelismaTTML"]),
-        .testTarget(name: "MelismaKitTests", dependencies: ["MelismaKit", "MelismaKitBenchCore"], resources: [.copy("Fixtures")]),
-        .testTarget(name: "MelismaFormatsTests", dependencies: ["MelismaFormats", "MelismaModel"]),
-        .testTarget(name: "MelismaBackgroundTests", dependencies: ["MelismaBackground"]),
-        .testTarget(name: "MelismaStageTests", dependencies: ["MelismaStage", "MelismaKit", "MelismaBackground"]),
-        .testTarget(name: "MelismaControlsTests", dependencies: ["MelismaControls"]),
+        // Sylara local patch: 仅声明 App 使用的库 target，移除上游 demo/bench/test
+        // target（本地包未拷贝 Tests/，否则 Xcode 解析包图会因缺失目录报 exit 74）。
     ],
     swiftLanguageModes: [.v5]
 )
