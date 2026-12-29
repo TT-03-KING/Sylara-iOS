@@ -220,12 +220,15 @@ final class FLACRemoteSource: @unchecked Sendable {
                 contentType = response.value(forHTTPHeaderField: "Content-Type") ?? "-"
             }
             if let self {
-                self.lastDiagnostics = "status=\(status) type=\(contentType) bytes=\(data?.count ?? -1) err=\(error?.localizedDescription ?? "none")"
+                let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+                let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? "-"
+                self.lastDiagnostics = "status=\(statusCode) type=\(contentType) bytes=\(data?.count ?? -1) err=\(error?.localizedDescription ?? "none")"
             }
             guard error == nil else { return }
-            guard (200..<300).contains(status) else { return }
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else { return }
             payload = data
-            if let contentRange = response?.allHeaderFields["Content-Range"] as? String,
+            if let contentRange = http.allHeaderFields["Content-Range"] as? String,
                let totalToken = contentRange.split(separator: "/").last,
                let parsed = Int64(totalToken) {
                 total = parsed
