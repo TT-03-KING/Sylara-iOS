@@ -6,12 +6,12 @@ options:
   xcodeVersion: "16.0"
   objectVersion: 56
   createIntermediateGroups: true
-# MelismaKit（AGPL-3.0）：Apple Music 式逐字歌词渲染（Core Text + Metal）。
+# MelismaKit（AGPL-3.0，v1.3.0 本地化）：Apple Music 式逐字歌词渲染（Core Text + Metal）。
+# 本地补丁：逐行水平居中、间奏三点居中、点击整块歌词回封面回调、禁用长按上下文菜单与按压高亮。
 # 仅自签自用不分发，AGPL 义务不触发。
 packages:
   melismakit:
-    url: https://github.com/kmgcc/melismakit.git
-    from: 1.0.0
+    path: Vendor/MelismaKit
 settings:
   base:
     SWIFT_VERSION: "5.9"

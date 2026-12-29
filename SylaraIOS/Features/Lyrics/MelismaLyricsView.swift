@@ -4,8 +4,9 @@ import MelismaKit
 
 /// Sylara 歌词模型 → MelismaKit 文档转换 + Apple Music 式逐字歌词渲染面。
 ///
-/// 对齐说明：MelismaKit 是 Apple Music 风格组件，行文本默认**居中**排版
-/// （对唱第二声部右分列），无需额外配置。
+/// 对齐说明：上游 MelismaKit 非对唱行默认左对齐，本项目使用本地化补丁
+/// （Vendor/MelismaKit）把每行与间奏三点改为水平居中，并在宿主配置里把
+/// 焦点行放到视口纵向正中；保留原逐字扫亮、景深模糊与弹簧动效。
 enum MelismaLyricsSurface {
     /// Metal 不可用（理论上仅模拟器/无 GPU 环境）时整体回退到旧歌词列表。
     static let isSupported: Bool = MTLCreateSystemDefaultDevice() != nil
@@ -98,20 +99,34 @@ enum MelismaLyricsSurface {
 ///
 /// **刻意不接 `.onLineTap` seek**：Sylara 的手势契约是「点歌词任意位置 =
 /// 关闭面板回封面」（点封面开歌词、点歌词返回，一个手势切换两种状态）。
-/// Melisma 的行点击是跳转播放位置，且其内部 UIKit/Metal 手势优先级高于
-/// 父级 SwiftUI 手势——接了它，「点歌词回封面」就被吃掉了。保持点击回
-/// 封面不变；若以后要行级跳转，用 `.onLongPress`（不与点击冲突）另行评估。
+/// 本地化的 MelismaKit 在 `LyricsView.handleTap` 里先触发 `.onSurfaceTap`
+/// 并直接返回，因此既不会跳播放位置，也不会把视图弹回当前播放句。
+/// 长按手势与内置 Copy 上下文菜单已在本地库中移除。
 struct MelismaLyricsPlayer: View {
     @Environment(AudioPlayerService.self) private var player
 
     let document: MelismaKit.LyricsDocument
+    var onReturnToCover: (() -> Void)? = nil
+
+    /// 焦点行纵向居中；关闭按压/悬停高亮方框。
+    private var configuration: MelismaKit.LyricsConfiguration {
+        var config = MelismaKit.LyricsConfiguration()
+        config.layout.focusAnchor = .center
+        config.layout.focusPosition = 0.5
+        config.layout.focusOffset = 0
+        config.behavior.interaction.showsTapHighlight = false
+        config.behavior.interaction.showsHoverBackground = false
+        return config
+    }
 
     var body: some View {
         LyricsPlayer(
             document: document,
             time: player.currentTime,
-            isPlaying: player.isPlaying
+            isPlaying: player.isPlaying,
+            configuration: configuration
         )
+        .onSurfaceTap { onReturnToCover?() }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

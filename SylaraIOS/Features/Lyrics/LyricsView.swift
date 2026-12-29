@@ -93,8 +93,11 @@ struct LyricsView: View {
     /// than the type checker could infer in one expression.
     @ViewBuilder private var lyricList: some View {
         if MelismaLyricsSurface.isSupported, let melismaDocument {
-            // 不传行点击 seek：保持「点歌词回封面」手势（见 MelismaLyricsPlayer 注释）。
-            MelismaLyricsPlayer(document: melismaDocument)
+            // 点击歌词任意位置回封面（见 MelismaLyricsPlayer 注释）；不接行点击 seek。
+            MelismaLyricsPlayer(
+                document: melismaDocument,
+                onReturnToCover: onReturnToCover
+            )
         } else {
             GeometryReader { geometry in
                 lyricRows(in: geometry.size)
