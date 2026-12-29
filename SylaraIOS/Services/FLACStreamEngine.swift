@@ -152,7 +152,7 @@ final class FLACStreamEngine {
                 let status = FLAC__stream_decoder_init_stream(
                     decoder,
                     { _, buffer, bytes, client in
-                        guard let engine = Self.engine(from: client) else {
+                        guard let engine = FLACStreamEngine.engine(from: client) else {
                             bytes?.pointee = 0
                             return FLACConstant.readAborted
                         }
@@ -160,14 +160,14 @@ final class FLACStreamEngine {
                     },
                     nil, nil, nil, nil, // 非 seekable stream：seek 由引擎自己管理游标
                     { _, frame, buffers, client in
-                        guard let engine = Self.engine(from: client) else {
+                        guard let engine = FLACStreamEngine.engine(from: client) else {
                             return FLACConstant.writeAbort
                         }
                         return engine.writeCallback(frame: frame, buffers: buffers)
                     },
                     nil, // metadata callback：SEEKTABLE/STREAMINFO 已由 source 自行解析
                     { _, status, client in
-                        guard let engine = Self.engine(from: client) else { return }
+                        guard let engine = FLACStreamEngine.engine(from: client) else { return }
                         engine.reportDecoderError(status)
                     },
                     Unmanaged.passUnretained(self).toOpaque()
