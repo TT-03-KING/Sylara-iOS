@@ -114,6 +114,11 @@ struct MelismaLyricsPlayer: View {
         config.layout.focusAnchor = .center
         config.layout.focusPosition = 0.5
         config.layout.focusOffset = 0
+        // 收紧入场/切行弹簧：默认 springBounce=0.6 在切到歌词面板时过冲明显，
+        // 保留逐字扫亮与景深模糊，只把位置弹簧压到接近临界阻尼。
+        config.motion.springDuration = 0.40
+        config.motion.springBounce = 0.12
+        config.motion.dynamicSpringDuration = false
         config.behavior.interaction.showsTapHighlight = false
         config.behavior.interaction.showsHoverBackground = false
         return config

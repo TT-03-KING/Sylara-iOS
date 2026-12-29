@@ -392,9 +392,9 @@ struct NowPlayingWidgetView: View {
                 content
             }
         }
-        // 背景按 family / 样式分开：满铺 2×2 只有一层封面（背景用主题色兜底，
-        // 不再叠一张封面）；模糊底 2×2 才是「高斯模糊封面 + 上层方封面」；
-        // 2×4 右栏用主题色；锁屏 accessory 保持磨砂。
+        // 背景按 family / 样式分开：满铺 2×2 把封面直接放进 containerBackground
+        // 才能真正贴到组件四边（body 内容会被系统内缩）；模糊底 2×2 是
+        // 「高斯模糊封面 + 上层方封面」；2×4 用主题色；锁屏保持磨砂。
         .widgetBackground(backdrop: widgetBackdrop)
         .widgetURL(URL(string: "sylara://nowplaying"))
     }
@@ -454,13 +454,26 @@ struct NowPlayingWidgetView: View {
     }
 
     /// 容器背景按样式分流：
-    /// - 满铺 2×2：只有一层封面，背景用主题色兜底（圆角处露的是纯色，不是第二张封面）。
+    /// - 满铺 2×2：封面 + 底部渐变直接作为 containerBackground 铺满整个组件。
     /// - 模糊底 2×2：高斯模糊封面铺底，上层才是方形封面 + 文字。
     /// - 2×4：右栏用封面平均色做主题色；锁屏 accessory 保持磨砂。
     @ViewBuilder
     private var widgetBackdrop: some View {
         if widgetFamily == .accessoryRectangular {
             Rectangle().fill(.ultraThinMaterial)
+        } else if widgetFamily == .systemSmall && smallStyle == .coverFillsWidget {
+            // iOS 17+ 的 containerBackground 才真正铺满整个组件外形；body 内容
+            // 会被系统留出一圈内边距。把封面和底部渐变直接放进背景层，才能
+            // 让封面贴到组件四边，不在底部/四周露出平均色灰框。
+            ZStack {
+                coverImage
+                    .clipped()
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.82)],
+                    startPoint: .center,
+                    endPoint: .bottom
+                )
+            }
         } else if widgetFamily == .systemSmall && smallStyle == .blurredBackdrop {
             blurredCoverBackground(for: snapshot)
         } else {
@@ -483,30 +496,17 @@ struct NowPlayingWidgetView: View {
         }
     }
 
-    /// 2×2 样式一：封面放大到与组件**等大**，整块组件就是这一张封面，
-    /// 没有第二张封面垫在底下（背景只留纯主题色兜圆角）。歌名/歌手压在
-    /// 封面底部，底部内边距给足，避免被圆角裁掉。
+    /// 2×2 样式一：封面与底部渐变已放在 `widgetBackdrop`（真正贴满组件边缘），
+    /// 这里只负责把歌名/歌手压在封面底部，不再画第二层封面，否则会被系统
+    /// 内容内边距缩进一圈，露出灰色的平均色外框。
     private var smallCoverFillView: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .bottom) {
-                coverImage
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-                LinearGradient(
-                    colors: [.clear, .black.opacity(0.82)],
-                    startPoint: .center,
-                    endPoint: .bottom
-                )
-                VStack(spacing: 2) {
-                    titleText
-                    artistText
-                }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 14)
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .clipShape(ContainerRelativeShape())
+        VStack(spacing: 2) {
+            titleText
+            artistText
         }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
     /// 2×2 样式二：高斯模糊封面铺底，上层是独立的方形封面 + 下方文字，
