@@ -70,7 +70,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         )
         let items = songs.map { song -> CPListItem in
             let item = CPListItem(text: song.title, detailText: song.displayArtist)
-            item.image = ArtworkImageCache.shared.image(for: song)
+            item.setImage(ArtworkImageCache.shared.image(for: song))
             item.handler = { [weak self] _, completion in
                 MainActor.assumeIsolated {
                     guard let self, let player = CarPlayBridge.shared.player else {
@@ -88,14 +88,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             title: "我喜欢的音乐",
             sections: items.isEmpty ? [] : [CPListSection(items: items)]
         )
-        template.tabSystemItem = .favorites
+        template.tabSystemItem = UITabBarItem.SystemItem.favorites
         return template
     }
 
     private func makeQueueTemplate(player: AudioPlayerService) -> CPListTemplate {
         let items = player.queue.enumerated().map { index, song -> CPListItem in
             let item = CPListItem(text: song.title, detailText: song.displayArtist)
-            item.image = ArtworkImageCache.shared.image(for: song)
+            item.setImage(ArtworkImageCache.shared.image(for: song))
             item.handler = { [weak self] _, completion in
                 MainActor.assumeIsolated {
                     guard let self, let player = CarPlayBridge.shared.player else {
