@@ -317,25 +317,21 @@ enum CoverArtwork {
         }
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
         average.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-        let byte = { CGFloat($0) * 255 }
         // 全黑封面等极端情况兜底一个中性色——比原来的 0.16 亮一档。
-        let minComponent = min(byte(red), min(byte(green), byte(blue)))
-        let color: UIColor
-        if minComponent < 12 {
-            color = UIColor(white: 0.30, alpha: 1)
-        } else {
-            // 平均色整体偏暗（暗色封面尤其明显），做一次 gamma 提亮，
-            // 保留色相的同时把桌面背景从“发黑”拉到“有色”。
-            func lifted(_ byte: UInt8) -> CGFloat {
-                min(1, pow(CGFloat(byte) / 255, 0.78) * 1.10)
-            }
-            color = UIColor(
-                red: lifted(UInt8(min(255, byte(red)))),
-                green: lifted(UInt8(min(255, byte(green)))),
-                blue: lifted(UInt8(min(255, byte(blue)))),
-                alpha: 1
-            )
+        if min(red, green, blue) < 12.0 / 255.0 {
+            return Color(UIColor(white: 0.30, alpha: 1))
         }
+        // 平均色整体偏暗（暗色封面尤其明显），做一次 gamma 提亮（输入 0…1），
+        // 保留色相的同时把桌面背景从“发黑”拉到“有色”。
+        func lifted(_ value: CGFloat) -> CGFloat {
+            min(1, pow(value, 0.78) * 1.10)
+        }
+        let color = UIColor(
+            red: lifted(red),
+            green: lifted(green),
+            blue: lifted(blue),
+            alpha: 1
+        )
         colorCache.setObject(color, forKey: key)
         return Color(color)
     }
