@@ -418,10 +418,10 @@ final class FLACStreamEngine {
     // 呈现为单层缓冲指针（decoder 预分配的缓冲区），直接 memcpy 即可，
     // 不要再解引用替换指针——与开源 Swift+libFLAC 集成的通用写法一致。
     private func readCallback(
-        into buffer: UnsafeMutablePointer<FLAC__byte>,
+        into buffer: UnsafeMutablePointer<FLAC__byte>?,
         requested: UnsafeMutablePointer<Int>?
     ) -> FLAC__StreamDecoderReadStatus {
-        guard let requested else {
+        guard let buffer, let requested else {
             return FLACConstant.readAborted
         }
         let want = min(requested.pointee, 65_536)
