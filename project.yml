@@ -39,6 +39,11 @@ targets:
         ENABLE_PREVIEWS: YES
         # libFLAC 通过显式 modulemap 以 `import FLACCore` 引入。
         SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Vendor/libFLAC"
+        # XcodeGen 2.46 在 Xcode 26.3 下对「本地 path 包 + library.static 依赖」
+        # 生成的链接参数只剩一个孤立 `-l`（-framework MelismaKit 与
+        # -lFLACCore 双双缺失，clang 把 -o 的输出路径当输入文件报
+        # "no such file or directory"）。这里显式补上，重复链接无害。
+        OTHER_LDFLAGS: "$(inherited) -framework MelismaKit -lFLACCore"
     dependencies:
       - sdk: AVFoundation.framework
       - sdk: MediaPlayer.framework
