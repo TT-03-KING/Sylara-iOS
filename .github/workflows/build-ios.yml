@@ -101,6 +101,11 @@ jobs:
         run: |
           echo "===== errors ====="
           grep -nE "error:" build.log || echo "no error: lines captured"
+          # 每条编译错误转成 check-run annotation（::error:: 指令）：匿名 API
+          # 可读，本地无法编译时不用再手动贴日志。
+          grep -E "error:" build.log | head -60 | while IFS= read -r line; do
+            echo "::error::${line:0:400}"
+          done
           echo "===== tail ====="
           tail -n 120 build.log
 
