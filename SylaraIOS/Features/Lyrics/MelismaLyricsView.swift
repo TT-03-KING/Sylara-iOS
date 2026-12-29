@@ -104,6 +104,7 @@ enum MelismaLyricsSurface {
 /// 长按手势与内置 Copy 上下文菜单已在本地库中移除。
 struct MelismaLyricsPlayer: View {
     @Environment(AudioPlayerService.self) private var player
+    @Environment(AppSettings.self) private var settings
 
     let document: MelismaKit.LyricsDocument
     var onReturnToCover: (() -> Void)? = nil
@@ -114,6 +115,11 @@ struct MelismaLyricsPlayer: View {
         config.layout.focusAnchor = .center
         config.layout.focusPosition = 0.5
         config.layout.focusOffset = 0
+        // 接上设置里的歌词字号/字重：MelismaKit 默认 fontSize=nil 会按视口
+        // 宽度自适应，设置项被完全忽略（用户调了没反应的原因）。
+        // translationSize 派生 0.55×，翻译行随主行一起缩放。
+        config.typography.fontSize = settings.lyricsFontSize
+        config.typography.fontWeight = .css(Double(settings.lyricsFontWeight))
         // 收紧入场/切行弹簧：默认 springBounce=0.6 在切到歌词面板时过冲明显，
         // 保留逐字扫亮与景深模糊，只把位置弹簧压到接近临界阻尼。
         config.motion.springDuration = 0.40

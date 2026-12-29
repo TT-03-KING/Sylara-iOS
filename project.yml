@@ -37,6 +37,8 @@ targets:
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: SylaraIOS/Support/SylaraIOS.entitlements
         ENABLE_PREVIEWS: YES
+        # libFLAC 通过显式 modulemap 以 `import FLACCore` 引入。
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Vendor/libFLAC"
     dependencies:
       - sdk: AVFoundation.framework
       - sdk: MediaPlayer.framework
@@ -44,6 +46,30 @@ targets:
       - package: melismakit
         product: MelismaKit
       - target: SylaraWidgets
+      - target: FLACCore
+  # libFLAC 1.5.0（BSD-style，Xiph.Org）C 静态库：在线 FLAC 精确解码引擎的
+  # 解码核心（stream decoder）。FLAC__NO_ASM 关闭汇编/intrin 路径，纯 C 跨
+  # arm64 编译；PACKAGE_VERSION 由 format.c 用于版本字符串。
+  FLACCore:
+    type: library.static
+    platform: iOS
+    sources:
+      # deduplication/*.c 是被 #include 的片段，不能独立编译，必须排除。
+      - path: Vendor/libFLAC/src/libFLAC
+        excludes:
+          - "deduplication"
+          - "*.am"
+          - "*.in"
+          - "*.m4"
+          - "*.rc"
+          - "CMakeLists.txt"
+      - path: Vendor/libFLAC/include
+    settings:
+      base:
+        GCC_C_LANGUAGE_STANDARD: c11
+        OTHER_CFLAGS: "$(inherited) -DFLAC__NO_ASM -DPACKAGE_VERSION=\"1.5.0\" -DHAVE_LROUND -DHAVE_STDINT_H"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/libFLAC/include $(SRCROOT)/Vendor/libFLAC/src/libFLAC/include"
+        SKIP_INSTALL: YES
   SylaraWidgets:
     type: app-extension
     platform: iOS

@@ -1,0 +1,8 @@
+module FLACCore {
+    header "include/FLAC/ordinals.h"
+    header "include/FLAC/export.h"
+    header "include/FLAC/callback.h"
+    header "include/FLAC/format.h"
+    header "include/FLAC/stream_decoder.h"
+    export *
+}

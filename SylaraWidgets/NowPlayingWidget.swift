@@ -301,29 +301,25 @@ enum CoverArtwork {
         return image
     }
 
-    /// 封面的平均色（CIAverageColor）。
+    /// 封面的平均色：Core Graphics 缩采样到 8×8 再逐像素平均。
+    ///
+    /// 之前的 CIAverageColor + kCFNull workingColorSpace 渲染在扩展进程里
+    /// 输出全 0（命中暗色兜底），表现为“4×2 背景不管放哪首歌都是灰黑”。
+    /// CoreGraphics 位图上下文是确定性路径，无色彩管理管线可坑。
     static func tint(for snapshot: WidgetSnapshot) -> Color {
         guard let image = image(for: snapshot) else { return Color(white: 0.16) }
         let key = cacheKey(snapshot.artworkFile ?? "none", snapshot: snapshot, prefix: "tint")
         if let cached = colorCache.object(forKey: key) {
             return Color(cached)
         }
-        var rgba = [UInt8](repeating: 0, count: 4)
-        if let input = CIImage(image: image),
-           let filter = CIFilter(name: "CIAverageColor", parameters: [kCIInputImageKey: input]),
-           let output = filter.outputImage {
-            let context = CIContext(options: [.workingColorSpace: kCFNull as Any])
-            context.render(
-                output,
-                toBitmap: &rgba,
-                rowBytes: 4,
-                bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                format: .RGBA8,
-                colorSpace: nil
-            )
+        guard let average = averageColor(of: image) else {
+            return Color(white: 0.30)
         }
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        average.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        let byte = { CGFloat($0) * 255 }
         // 全黑封面等极端情况兜底一个中性色——比原来的 0.16 亮一档。
-        let minComponent = min(rgba[0], min(rgba[1], rgba[2]))
+        let minComponent = min(byte(red), min(byte(green), byte(blue)))
         let color: UIColor
         if minComponent < 12 {
             color = UIColor(white: 0.30, alpha: 1)
@@ -334,14 +330,50 @@ enum CoverArtwork {
                 min(1, pow(CGFloat(byte) / 255, 0.78) * 1.10)
             }
             color = UIColor(
-                red: lifted(rgba[0]),
-                green: lifted(rgba[1]),
-                blue: lifted(rgba[2]),
+                red: lifted(UInt8(min(255, byte(red)))),
+                green: lifted(UInt8(min(255, byte(green)))),
+                blue: lifted(UInt8(min(255, byte(blue)))),
                 alpha: 1
             )
         }
         colorCache.setObject(color, forKey: key)
         return Color(color)
+    }
+
+    /// 缩采样到 8×8 并逐像素平均，返回线性平均色。
+    private static func averageColor(of image: UIImage) -> UIColor? {
+        guard let cgImage = image.cgImage else { return nil }
+        let size = 8
+        var pixels = [UInt8](repeating: 0, count: size * size * 4)
+        let result = pixels.withUnsafeMutableBytes { raw -> UIColor? in
+            guard let context = CGContext(
+                data: raw.baseAddress,
+                width: size,
+                height: size,
+                bitsPerComponent: 8,
+                bytesPerRow: size * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            context.interpolationQuality = .medium
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: size, height: size))
+            var red = 0, green = 0, blue = 0
+            let buffer = raw.bindMemory(to: UInt8.self)
+            let total = size * size
+            for index in stride(from: 0, to: buffer.count, by: 4) {
+                red += Int(buffer[index])
+                green += Int(buffer[index + 1])
+                blue += Int(buffer[index + 2])
+            }
+            let scale = CGFloat(total * 255)
+            return UIColor(
+                red: CGFloat(red) / scale,
+                green: CGFloat(green) / scale,
+                blue: CGFloat(blue) / scale,
+                alpha: 1
+            )
+        }
+        return result
     }
 }
 
@@ -427,7 +459,15 @@ struct NowPlayingWidgetView: View {
                 }
             }
         } else {
-            CoverArtwork.tint(for: snapshot)
+            // 2×4：封面平均色主题底 + 底部轻渐变，右栏白字始终可读。
+            ZStack {
+                CoverArtwork.tint(for: snapshot)
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.32)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
         }
     }
 
