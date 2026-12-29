@@ -44,6 +44,9 @@ targets:
         # -lFLACCore 双双缺失，clang 把 -o 的输出路径当输入文件报
         # "no such file or directory"）。这里显式补上，重复链接无害。
         OTHER_LDFLAGS: "$(inherited) -framework MelismaKit -lFLACCore"
+        # 本地 SPM 包的动态 framework 编进 PackageFrameworks 子目录；XcodeGen
+        # 生成的链接 -F 缺这条路径 → ld: framework 'MelismaKit' not found。
+        FRAMEWORK_SEARCH_PATHS: "$(inherited) $(BUILT_PRODUCTS_DIR)/PackageFrameworks"
     dependencies:
       - sdk: AVFoundation.framework
       - sdk: MediaPlayer.framework
