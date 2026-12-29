@@ -70,13 +70,13 @@ targets:
     settings:
       base:
         GCC_C_LANGUAGE_STANDARD: c11
-        # FLAC__HAS_OGG 会被代码级引用（FLAC_API_SUPPORTS_OGG_FLAC = FLAC__HAS_OGG
-        # / if(FLAC__HAS_OGG == 0)），必须显式定义为 0（无 config.h 时编译宏补位）。
-        # HAVE_INTTYPES_H 决定 compat.h 是否 include <inttypes.h>——漏了它，
-        # stream_decoder.c 调试输出里的 PRIu64 悬空报 expected ')'。
-        # NDEBUG 关掉 #ifndef NDEBUG 的调试 fprintf（Xcode 命令行默认不带）。
-        OTHER_CFLAGS: "$(inherited) -DFLAC__NO_ASM -DFLAC__HAS_OGG=0 -DHAVE_INTTYPES_H -DNDEBUG=1 -DPACKAGE_VERSION=\"1.5.0\" -DHAVE_LROUND -DHAVE_STDINT_H"
-        HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/libFLAC/include $(SRCROOT)/Vendor/libFLAC/src/libFLAC/include"
+        # 配置宏全部集中在 Vendor/libFLAC/config.h（-DHAVE_CONFIG_H 引入）。
+        # 之前经 OTHER_CFLAGS 传 -DPACKAGE_VERSION=\"1.5.0\"，引号被
+        # xcodegen→Xcode→rsp 链条吃掉，宏展开成裸浮点字面量报错；
+        # FLAC__HAS_OGG 被代码级引用必须定义为 0，同理进 config.h。
+        # NDEBUG=1 裁掉 #ifndef NDEBUG 的调试 fprintf（命令行默认不带）。
+        OTHER_CFLAGS: "$(inherited) -DHAVE_CONFIG_H -DFLAC__NO_ASM -DNDEBUG=1"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/libFLAC $(SRCROOT)/Vendor/libFLAC/include $(SRCROOT)/Vendor/libFLAC/src/libFLAC/include"
         SKIP_INSTALL: YES
   SylaraWidgets:
     type: app-extension
