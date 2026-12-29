@@ -248,25 +248,12 @@ final class AudioPlayerService {
     /// 当前流的 URL 与 asset 是否带 precise timing（见 `prepareAVPlayer`）。
     @ObservationIgnored private var currentStreamURL: URL?
     @ObservationIgnored private var currentAssetUsesPreciseTiming = false
-    /// 后台 precise 重建任务：起播后静默解析远程 FLAC，就绪后无缝接管。
-    @ObservationIgnored private var preciseSwapTask: Task<Void, Never>?
-    @ObservationIgnored private var preciseSwapToken = 0
-    /// 当前解析中的 precise asset 及其 URL（同一首歌只解析一次；重复调度
-    /// 复用进行中的任务，绝不从头重启——日志证明重启互相踢掉，解析永远
-    /// 跑不完，接管从未发生）。
-    @ObservationIgnored private var preciseSwapAsset: AVURLAsset?
-    @ObservationIgnored private var preciseSwapURL: URL?
-    /// 第二条接管通道：后台整曲下载到本地缓存，完成后用本地 asset（建索引
-    /// 瞬时）接管——不依赖 CDN 支持精确解析。谁先就绪谁接管。
-    @ObservationIgnored private var streamCacheTask: Task<Void, Never>?
-    @ObservationIgnored private var streamCacheURL: URL?
-    /// 未挂载到任何 AVPlayer 的 item 不会自行加载媒体数据，status 恒为
-    /// `.unknown`——`load(.duration)` 只解析出 duration 这一个属性，媒体
-    /// 缓冲要靠播放器驱动（日志(29)(30) 实锤：52MB 已下载到本地的 FLAC 和
-    /// 2MB 的 MP3 都 10s not ready）。两个通道的候选 item 先挂到各自的
-    /// 临时播放器（rate=0 不出声）驱动加载，ready 后再无缝接管主播放器。
-    @ObservationIgnored private var remotePrewarmPlayer: AVPlayer?
-    @ObservationIgnored private var cachedPrewarmPlayer: AVPlayer?
+    /// FLAC 精确引擎后端（在线 .flac 流，libFLAC + AVAudioEngine）。
+    @ObservationIgnored private var flacEngine: FLACStreamEngine?
+    /// FLAC 后端的 0.2 s 进度 tick（与 AVPlayer 的 periodic observer 等价）。
+    @ObservationIgnored private var flacTickTimer: Timer?
+    /// 引擎失败后的回退下载任务：整曲下载进 1GB 缓存后从本地精确起播。
+    @ObservationIgnored private var fallbackCacheTask: Task<Void, Never>?
     /// Whether the song was playing when the in-flight seek paused it.
     ///
     /// `seek(to:)` pauses before moving so the decoder flushes; this is what the
@@ -304,6 +291,8 @@ final class AudioPlayerService {
         case none
         case avPlayer
         case systemPlayer
+        /// 自研 FLAC 精确引擎（libFLAC + AVAudioEngine）：seek 采样级精确。
+        case flacStream
     }
 
     /// Identifies the online stream resolution in flight, so a slow answer for a
@@ -474,6 +463,16 @@ final class AudioPlayerService {
         case .systemPlayer:
             // `MPMusicPlayerController` has no rate control; the row is disabled.
             systemPlayer.play()
+        case .flacStream:
+            guard let engine = flacEngine, engine.isPrepared else {
+                playCurrent(startAt: currentTime, autoplay: true)
+                return
+            }
+            if duration > 0, currentTime >= duration - 0.35 {
+                playCurrent(startAt: 0, autoplay: true)
+                return
+            }
+            engine.play()
         case .none:
             if currentSong != nil {
                 playCurrent(startAt: currentTime, autoplay: true)
@@ -494,6 +493,8 @@ final class AudioPlayerService {
             avPlayer?.pause()
         case .systemPlayer:
             systemPlayer.pause()
+        case .flacStream:
+            flacEngine?.pause()
         case .none:
             break
         }
@@ -591,7 +592,7 @@ final class AudioPlayerService {
                     }
                 }
             }
-        case .systemPlayer, .none:
+        case .systemPlayer, .flacStream, .none:
             pause(recordPlayed: false)
         }
     }
@@ -752,6 +753,13 @@ final class AudioPlayerService {
             if seconds.isFinite, seconds >= 0 {
                 currentTime = seconds
             }
+        case .flacStream:
+            if let engine = flacEngine {
+                let seconds = engine.currentTime
+                if seconds.isFinite, seconds >= 0 {
+                    currentTime = seconds
+                }
+            }
         case .none:
             break
         }
@@ -852,6 +860,16 @@ final class AudioPlayerService {
             seekTarget = target
             systemSeekStartedAt = ProcessInfo.processInfo.systemUptime
             systemPlayer.currentPlaybackTime = target
+        case .flacStream:
+            // FLAC 引擎 seek = libFLAC seek_absolute + 预攒 PCM，瞬时精确。
+            guard let engine = flacEngine, engine.isPrepared else {
+                isPreviewingSeek = false
+                return
+            }
+            let wasPlaying = isPlaying
+            isSeekInFlight = false
+            isPreviewingSeek = false
+            engine.seek(to: target, autoplay: wasPlaying)
         case .none:
             isPreviewingSeek = false
         }
@@ -919,7 +937,7 @@ final class AudioPlayerService {
         seekTarget = nil
         nearEndTickCount = 0
         seekCorrections = 0
-        cancelPreciseSwap()
+        cancelFallbackCache()
         // Bumping the token invalidates a completion that is still in flight, so
         // it cannot resettle the position of the song that replaced it.
         seekToken += 1
@@ -947,189 +965,31 @@ final class AudioPlayerService {
         }
     }
 
-    /// 后台用 precise asset 静默重建一个新 item，就绪并精确定位到**接管那一刻
-    /// 的播放头**后，`replaceCurrentItem` 无缝接管当前播放。
-    ///
-    /// 在线 FLAC 的普通 asset 只有近似随机访问：seek 秒回，但解码器可能落在
-    /// 按平均码率估算的字节偏移上，歌词与声音长期错位；precise asset 能把
-    /// 解码器钉在拖动位置，但要在弱网下解析整个远程文件（十几秒甚至更久），
-    /// 直接重建会卡住播放。所以两条通道与播放并行：起播（`prepareOnlineSong`）
-    /// 与每次 seek 完成后都调度（幂等，进行中的任务不会被重启），一就绪就
-    /// 接管——接管那一刻读当前播放头再定位，不会跳回旧目标。切歌与
-    /// teardown（`resetSeekState`/`teardownCurrentBackend`）会取消两条通道。
-    private func schedulePreciseSwap() {
-        guard currentSong?.source == .online,
-              !currentAssetUsesPreciseTiming,
-              let url = currentStreamURL,
-              let song = currentSong else { return }
-        scheduleRemotePreciseSwap(url: url, songID: song.id)
-        scheduleCachedStreamSwap(url: url, songID: song.id)
-    }
-
-    /// 通道一：远程 asset 开 precise 标志解析建索引。CDN 若带 seektable 或
-    /// 带宽充裕，这条路最快；解析慢/失败则由通道二兜底。
-    private func scheduleRemotePreciseSwap(url: URL, songID: UUID) {
-        // 幂等：同一首歌、同一流地址，且解析仍在进行中 → 什么都不做。
-        // 解析（远程 FLAC 精确建索引）是最贵的一步，起播后只需跑一次；
-        // 之后每次 seek 再调度都直接复用——接管那一刻读实时播放头，
-        // 期间的 seek 已经反映在 currentTime 里，目标自然是最新的。
-        // 旧实现每次调度都 cancel + 新建 asset，解析互相踢掉永远跑不完。
-        if preciseSwapTask != nil, preciseSwapURL == url {
-            return
+    /// 把整首歌下载进 1GB 缓存（FLAC 引擎失败时的回退通道）。
+    /// 下载完成后从本地文件起播，本地 precise asset 解析毫秒级，全程采样级
+    /// 精确；不需要预热播放器、后台接管或跨播放器搬运 AVPlayerItem。
+    private nonisolated static func downloadToCache(url: URL) async throws -> URL {
+        let destination = streamCacheFileURL(for: url)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            return destination
         }
-        preciseSwapToken += 1
-        let token = preciseSwapToken
-        let asset = preciseSwapAsset ?? AVURLAsset(
-            url: url,
-            options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        let (temporary, response) = try await URLSession.shared.download(from: url)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            throw NSError(
+                domain: "SylaraStreamCache",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "流缓存下载失败"]
+            )
+        }
+        try FileManager.default.createDirectory(
+            at: destination.deletingLastPathComponent(),
+            withIntermediateDirectories: true
         )
-        preciseSwapAsset = asset
-        preciseSwapURL = url
-        preciseSwapTask?.cancel()
-        preciseSwapTask = Task { @MainActor [weak self] in
-            let startedAt = Date()
-            AppLog.log("Precise swap started (parsing precise asset)")
-            // 关键：**没有挂到 AVPlayer 上的 item 不会自行加载**，status 永远
-            // 停在 .unknown——之前轮询 10 天 0 次成功的根因就在这。显式
-            // `load(.duration)` 才真正驱动 precise 标志的全文件解析；解析完
-            // 再建 item，status 立即为 readyToPlay。带 90s 上限防弱网挂死。
-            await Self.loadDurationWithTimeout(asset, seconds: 90)
-            let parseSeconds = Date().timeIntervalSince(startedAt)
-            let item = AVPlayerItem(asset: asset)
-            guard let self else { return }
-            defer { if token == self.preciseSwapToken { self.preciseSwapTask = nil } }
-            // 关键：把 item 挂到临时播放器（rate=0 不出声）才真正驱动媒体
-            // 加载；未挂载的 item status 恒为 .unknown，轮询永远等不到。
-            self.remotePrewarmPlayer = AVPlayer(playerItem: item)
-            // waitForReady 兜底（挂载后远程 precise item 通常数秒内就绪）。
-            let ready = await Self.waitForReady(item, timeout: 10)
-            guard !Task.isCancelled, token == self.preciseSwapToken else { return }
-            let elapsed = Int(Date().timeIntervalSince(startedAt))
-            guard ready,
-                  self.backend == .avPlayer,
-                  self.currentSong?.id == songID,
-                  self.avPlayer?.currentItem != nil else {
-                self.remotePrewarmPlayer = nil
-                AppLog.log(
-                    ready
-                        ? "Precise swap superseded after \(elapsed)s"
-                        : "Precise swap timed out after \(elapsed)s (asset parse \(String(format: "%.1f", parseSeconds))s); keeping approximate playback"
-                )
-                return
-            }
-            // 定位到接管那一刻的播放头：期间发生过的 seek 已反映在
-            // `currentTime` 里，不会把播放拽回调度时的旧位置。
-            let target = self.currentTime
-            await item.seek(
-                to: CMTime(seconds: target, preferredTimescale: 600),
-                toleranceBefore: .zero,
-                toleranceAfter: .zero
-            )
-            guard !Task.isCancelled, token == self.preciseSwapToken,
-                  self.backend == .avPlayer,
-                  self.currentSong?.id == songID else {
-                self.remotePrewarmPlayer = nil
-                return
-            }
-            AppLog.log(
-                "Precise swap parse took \(String(format: "%.1f", Date().timeIntervalSince(startedAt)))s"
-            )
-            self.swapInPreciseItem(item, at: target, source: "remote")
-        }
-    }
-
-    /// 通道二：后台把整首歌下载到本地缓存，完成后用**本地** asset（建索引
-    /// 瞬时）接管。远程 FLAC 头部嵌着封面图/元数据块，普通 asset 的 seek 按
-    /// 平均码率估算字节偏移会整体偏移一个常数——解码器落在错误位置而时钟
-    /// 报告目标值，歌词与声音错位。本地文件没有这个问题。
-    ///
-    /// - 起播 3 秒后才开始，让播放流先占住带宽；
-    /// - 下载与远程解析并行，谁先就绪谁接管（先接管的把 `currentAssetUses
-    ///   PreciseTiming` 置真，另一条通道自动放弃 swap 但下载照常完成入库）；
-    /// - 缓存按 URL 哈希命名、总量 1GB 预算 LRU 淘汰，同一首歌下次播放
-    ///   秒接管；
-    /// - 切歌/teardown 取消下载。
-    private func scheduleCachedStreamSwap(url: URL, songID: UUID) {
-        if streamCacheTask != nil, streamCacheURL == url { return }
-        streamCacheURL = url
-        streamCacheTask?.cancel()
-        let startedToken = preciseSwapToken
-        streamCacheTask = Task { @MainActor [weak self] in
-            defer { if startedToken == self?.preciseSwapToken { self?.streamCacheTask = nil } }
-            // 起播流量先行。
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard !Task.isCancelled else { return }
-            do {
-                let destination = Self.streamCacheFileURL(for: url)
-                if !FileManager.default.fileExists(atPath: destination.path) {
-                    let (temporary, response) = try await URLSession.shared.download(from: url)
-                    guard let http = response as? HTTPURLResponse,
-                          (200..<300).contains(http.statusCode) else {
-                        AppLog.log(
-                            "Stream cache download rejected: status=\((response as? HTTPURLResponse)?.statusCode ?? -1)"
-                        )
-                        return
-                    }
-                    try FileManager.default.createDirectory(
-                        at: destination.deletingLastPathComponent(),
-                        withIntermediateDirectories: true
-                    )
-                    try? FileManager.default.removeItem(at: destination)
-                    try FileManager.default.moveItem(at: temporary, to: destination)
-                    Self.trimStreamCacheBudget()
-                }
-                var sizeMB = 0
-                if let values = try? destination.resourceValues(forKeys: [.fileSizeKey]),
-                   let bytes = values.fileSize {
-                    sizeMB = Int(bytes / 1_000_000)
-                }
-                AppLog.log("Stream cache ready: \(sizeMB)MB \(destination.lastPathComponent)")
-
-                let asset = AVURLAsset(
-                    url: destination,
-                    options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
-                )
-                // 同远程通道：未挂载的 item 不加载，先显式驱动本地解析
-                // （本地毫秒级），再建 item。
-                await Self.loadDurationWithTimeout(asset, seconds: 10)
-                let item = AVPlayerItem(asset: asset)
-                // 同远程通道：item 必须挂到临时播放器（rate=0 不出声）才驱动
-                // 加载，未挂载的 item status 恒为 .unknown。
-                self?.cachedPrewarmPlayer = AVPlayer(playerItem: item)
-                guard await Self.waitForReady(item, timeout: 10) else {
-                    self?.cachedPrewarmPlayer = nil
-                    AppLog.log("Stream cache swap aborted: local item not ready")
-                    return
-                }
-                guard let self, !Task.isCancelled else { return }
-                guard self.backend == .avPlayer,
-                      self.currentSong?.id == songID,
-                      !self.currentAssetUsesPreciseTiming,
-                      self.avPlayer?.currentItem != nil else {
-                    return
-                }
-                // 定位到接管那一刻的播放头（期间发生过的 seek 已在 currentTime 里）。
-                let target = self.currentTime
-                await item.seek(
-                    to: CMTime(seconds: target, preferredTimescale: 600),
-                    toleranceBefore: .zero,
-                    toleranceAfter: .zero
-                )
-                guard !Task.isCancelled,
-                      self.backend == .avPlayer,
-                      self.currentSong?.id == songID,
-                      !self.currentAssetUsesPreciseTiming else {
-                    self.cachedPrewarmPlayer = nil
-                    return
-                }
-                AppLog.log("Stream cache swap targeting \(String(format: "%.2f", target))s")
-                self.swapInPreciseItem(item, at: target, source: "cached download")
-            } catch is CancellationError {
-                // 正常：切歌/teardown 取消。
-            } catch {
-                AppLog.log("Stream cache download failed: \(error.localizedDescription)")
-            }
-        }
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: temporary, to: destination)
+        trimStreamCacheBudget()
+        return destination
     }
 
     /// 流缓存文件名：URL 的稳定哈希 + 原扩展名。
@@ -1165,125 +1025,6 @@ final class AudioPlayerService {
             try? FileManager.default.removeItem(at: url)
             total -= size
         }
-    }
-
-    /// 驱动 `AVURLAsset` 的（precise 标志）全文件解析，带超时：超时即取消
-    /// 加载任务（`asset.load` 响应取消抛出），避免弱网挂死。同一 asset 实例
-    /// 的部分加载状态保留，下次重试更快。
-    private nonisolated static func loadDurationWithTimeout(
-        _ asset: AVURLAsset,
-        seconds: TimeInterval
-    ) async {
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { _ = try? await asset.load(.duration) }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            }
-            await group.next()
-            group.cancelAll()
-        }
-    }
-
-    /// 轮询等待 AVPlayerItem 就绪；超时/失败返回 false。轮询而不是 KVO，
-    /// 是为了让取消语义保持简单（Task.isCancelled 即退出）。
-    private nonisolated static func waitForReady(
-        _ item: AVPlayerItem,
-        timeout: TimeInterval
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if Task.isCancelled { return false }
-            switch item.status {
-            case .readyToPlay:
-                return true
-            case .failed:
-                return false
-            default:
-                break
-            }
-            try? await Task.sleep(nanoseconds: 150_000_000)
-        }
-        return false
-    }
-
-    /// 无缝换上 precise item：解绑旧观察 → `replaceCurrentItem` → 重挂周期
-    /// 时钟观察 → 按当前播放状态恢复。新 item 已就绪并定位到目标，所以切换
-    /// 后立即从精确位置发声（与近似位置的差距就是这次的小跳变）。
-    private func swapInPreciseItem(_ item: AVPlayerItem, at target: TimeInterval, source: String) {
-        guard let avPlayer, backend == .avPlayer else { return }
-        let wasPlaying = isPlaying
-        itemStatusObservation?.invalidate()
-        itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
-            Task { @MainActor in
-                guard let self, observed === self.avPlayer?.currentItem else { return }
-                if observed.status == .failed {
-                    AppLog.log(
-                        "Precise swap item failed: \(observed.error?.localizedDescription ?? "unknown")"
-                    )
-                }
-            }
-        }
-        // 关键：同一 AVPlayerItem 不能同时挂在两个播放器上（编程错误，真机
-        // 直接崩溃——正是拖进度条触发 precise swap 接管时的崩溃）。先把 item
-        // 从临时预热播放器上摘下来，再挂到主播放器。
-        remotePrewarmPlayer?.replaceCurrentItem(with: nil)
-        cachedPrewarmPlayer?.replaceCurrentItem(with: nil)
-        remotePrewarmPlayer = nil
-        cachedPrewarmPlayer = nil
-        avPlayer.replaceCurrentItem(with: item)
-        if let timeObserver {
-            avPlayer.removeTimeObserver(timeObserver)
-        }
-        timeObserver = avPlayer.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.2, preferredTimescale: 600),
-            queue: .main
-        ) { [weak self] time in
-            let observedItem = item
-            Task { @MainActor [weak self] in
-                guard let self, self.avPlayer?.currentItem === observedItem else { return }
-                self.handleAVTimeUpdate(time)
-            }
-        }
-        currentTime = target
-        syncPlaybackAnchor()
-        currentAssetUsesPreciseTiming = true
-        updateLyricIndex()
-        AppLog.log(
-            "Precise swap done via \(source) at \(String(format: "%.2f", target))s (wasPlaying=\(wasPlaying))"
-        )
-        if wasPlaying {
-            startPlaybackWithFade(crossfadeFadeIn: false)
-        } else {
-            avPlayer.pause()
-        }
-        updateNowPlayingElapsed()
-        // 精确接管完成：远程解析任务不再需要（下载通道由它自己的
-        // currentAssetUsesPreciseTiming 守卫放弃 swap，但会继续把文件缓存完）。
-        cancelRemotePreciseSwap()
-    }
-
-    /// 只取消远程解析通道（接管成功后调用；下载通道继续完成缓存）。
-    private func cancelRemotePreciseSwap() {
-        preciseSwapToken += 1
-        preciseSwapTask?.cancel()
-        preciseSwapTask = nil
-        preciseSwapAsset = nil
-        preciseSwapURL = nil
-        remotePrewarmPlayer = nil
-    }
-
-    /// 取消两条通道（切歌 / teardown）。
-    private func cancelPreciseSwap() {
-        preciseSwapToken += 1
-        preciseSwapTask?.cancel()
-        preciseSwapTask = nil
-        preciseSwapAsset = nil
-        preciseSwapURL = nil
-        remotePrewarmPlayer = nil
-        streamCacheTask?.cancel()
-        streamCacheTask = nil
-        streamCacheURL = nil
-        cachedPrewarmPlayer = nil
     }
 
     /// Takes the position the player actually landed on once a seek is done, so
@@ -1371,7 +1112,6 @@ final class AudioPlayerService {
         updateLyricIndex()
         resumeIfNeeded(resumePlayback)
         updateNowPlayingElapsed()
-        schedulePreciseSwap()
     }
 
     /// Restarts audio that was paused by `seek(to:)`.
@@ -1563,6 +1303,15 @@ final class AudioPlayerService {
         case .systemPlayer:
             isPlaying = systemPlayer.playbackState == .playing
             isBuffering = false
+        case .flacStream:
+            isPlaying = flacEngine?.isPlaying ?? false
+            isBuffering = false
+            if let engine = flacEngine {
+                let seconds = engine.currentTime
+                if seconds.isFinite, seconds >= 0 {
+                    currentTime = seconds
+                }
+            }
         case .none:
             break
         }
@@ -1907,6 +1656,138 @@ final class AudioPlayerService {
         }
     }
 
+    /// 在线 FLAC 流：准备自研精确引擎（libFLAC seek_absolute + AVAudioEngine）。
+    /// 引擎不适用/失败时回退「下载进 1GB 缓存 → 本地 precise AVPlayer」，
+    /// 保证回退路径同样是采样级精确，绝不退回远程近似流。
+    private func prepareFLACStreamEngine(url: URL, song: Song, startAt: TimeInterval, autoplay: Bool) {
+        carryOverPlayerForCrossfade()
+        teardownCurrentBackend()
+        crossfadeTriggered = false
+        currentStreamURL = url
+        currentAssetUsesPreciseTiming = true
+        let engine = FLACStreamEngine(url: url)
+        flacEngine = engine
+        backend = .flacStream
+        duration = max(song.duration, 0)
+        isBuffering = true
+        let songID = song.id
+
+        engine.onEnded = { [weak self] in
+            guard let self, self.currentSong?.id == songID, self.backend == .flacStream else { return }
+            self.currentTime = max(self.duration, self.currentTime)
+            self.updateNowPlayingElapsed()
+            self.handleTrackEnded()
+        }
+        engine.onError = { [weak self] message in
+            guard let self,
+                  self.currentSong?.id == songID,
+                  self.backend == .flacStream,
+                  self.flacEngine === engine else { return }
+            AppLog.log("FLAC engine failed; falling back to cached local playback: \(message)")
+            self.fallbackToCachedPlayback(url: url, song: song, startAt: self.currentTime, autoplay: self.isPlaying)
+        }
+
+        engine.prepare { [weak self] result in
+            guard let self else { return }
+            guard self.backend == .flacStream,
+                  self.flacEngine === engine,
+                  self.currentSong?.id == songID else {
+                engine.stop()
+                return
+            }
+            switch result {
+            case .success:
+                self.isBuffering = false
+                self.startFLACTickTimer()
+                engine.start(at: startAt, autoplay: autoplay)
+                self.currentTime = min(max(0, startAt), max(self.duration - 0.1, 0))
+                self.isPlaying = autoplay
+                self.syncPlaybackAnchor()
+                self.updateNowPlaying()
+                AppLog.log("FLAC engine backend started for \(song.title)")
+            case .failure(let error):
+                AppLog.log("FLAC engine prepare failed: \(error.localizedDescription)")
+                self.fallbackToCachedPlayback(url: url, song: song, startAt: startAt, autoplay: autoplay)
+            }
+        }
+    }
+
+    /// 引擎失败兜底：整曲下载进 1GB 缓存，再从本地文件用 precise asset 起播。
+    /// 本地文件建索引毫秒级，全程采样级精确，且单一 AVPlayer/单一 item，
+    /// 不触碰已禁用的预热/接管机制。
+    private func fallbackToCachedPlayback(url: URL, song: Song, startAt: TimeInterval, autoplay: Bool) {
+        guard currentSong?.id == song.id else { return }
+        stopFLACTickTimer()
+        flacEngine?.stop()
+        flacEngine = nil
+        backend = .none
+        isBuffering = true
+        isPlaying = false
+        let songID = song.id
+        fallbackCacheTask?.cancel()
+        fallbackCacheTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let local = try await Self.downloadToCache(url: url)
+                guard !Task.isCancelled, self.currentSong?.id == songID else { return }
+                AppLog.log("FLAC fallback cache ready: \(local.lastPathComponent)")
+                self.prepareAVPlayer(
+                    url: local,
+                    song: song,
+                    startAt: startAt,
+                    autoplay: autoplay,
+                    preciseTiming: true
+                )
+            } catch {
+                guard !Task.isCancelled, self.currentSong?.id == songID else { return }
+                self.isBuffering = false
+                self.isPlaying = false
+                AppLog.log("FLAC fallback cache failed: \(error.localizedDescription)")
+                self.library.errorPresentation = AppErrorPresentation(
+                    title: "无法播放",
+                    message: "这首歌的音源暂时无法读取，请检查网络后重试。"
+                )
+            }
+        }
+    }
+
+    private func cancelFallbackCache() {
+        fallbackCacheTask?.cancel()
+        fallbackCacheTask = nil
+    }
+
+    private func startFLACTickTimer() {
+        stopFLACTickTimer()
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleFLACTimeUpdate()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        flacTickTimer = timer
+    }
+
+    private func stopFLACTickTimer() {
+        flacTickTimer?.invalidate()
+        flacTickTimer = nil
+    }
+
+    /// FLAC 后端的进度 tick：与 handleAVTimeUpdate 等价的推进逻辑。
+    private func handleFLACTimeUpdate() {
+        guard backend == .flacStream, let engine = flacEngine else { return }
+        let seconds = engine.currentTime
+        guard seconds.isFinite else { return }
+        if !isPreviewingSeek {
+            currentTime = max(0, seconds)
+            syncPlaybackAnchor()
+            ensureLyricsMatchCurrentSong()
+            updateLyricIndex()
+        }
+        updateNowPlayingElapsed()
+        updateWidgetSnapshot()
+        checkPlaybackEnd(at: seconds)
+    }
+
     private func prepareAVPlayer(
         url: URL,
         song: Song,
@@ -1936,14 +1817,9 @@ final class AudioPlayerService {
         // reports. The flag makes AVFoundation parse enough of the stream to seek
         // precisely.
         //
-        // Online streams keep `preciseTiming: false`: a remote FLAC asset with
-        // the precise flag can stay `.unknown` until a large part of the file
-        // has downloaded — at start *and* on the first seek (the rebuild attempt
-        // timed out or failed outright on weak networks). Seeks go in-place on
-        // this fast asset so the UI reacts instantly; afterwards
-        // `schedulePreciseSwap` silently rebuilds with the precise asset and
-        // takes over seamlessly, which is what actually pins the decoder to the
-        // dropped position.
+        // 在线非 FLAC 流用 `preciseTiming: false` 秒开；在线 FLAC 由
+        // FLACStreamEngine 处理，引擎失败时下载进本地缓存后以
+        // `preciseTiming: true` 起播（本地索引毫秒级，采样级精确）。
         let asset = preciseTiming
             ? AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             : AVURLAsset(url: url)
@@ -2060,19 +1936,25 @@ final class AudioPlayerService {
                 )
                 self.isPreviewOnly = resolution.isPreview
                 self.currentStreamQuality = resolution.quality
-                // 在线流（含 .flac）统一走 AVPlayer：原地 seek 秒回，弱网下
-                // 由 schedulePreciseSwap 后台准备 precise asset（或 1GB 下载
-                // 缓存通道）无缝接管，落点由 finishSeeking 的校正兜底。
-                self.prepareAVPlayer(
-                    url: resolution.url,
-                    song: song,
-                    startAt: self.currentTime,
-                    autoplay: autoplay,
-                    preciseTiming: false
-                )
-                // 解析与播放并行：precise asset 的全文件解析要十几秒，
-                // 从起播就开始准备，用户拖动时大概率已就绪可无缝接管。
-                self.schedulePreciseSwap()
+                // 网易云 .flac 走自研 FLAC 精确引擎（Range + libFLAC
+                // seek_absolute）；引擎不适用或失败时回退「下载进 1GB 缓存
+                // 后本地精确起播」。其余在线流直接 AVPlayer。
+                if FLACStreamEngine.isSupportedURL(resolution.url) {
+                    self.prepareFLACStreamEngine(
+                        url: resolution.url,
+                        song: song,
+                        startAt: self.currentTime,
+                        autoplay: autoplay
+                    )
+                } else {
+                    self.prepareAVPlayer(
+                        url: resolution.url,
+                        song: song,
+                        startAt: self.currentTime,
+                        autoplay: autoplay,
+                        preciseTiming: false
+                    )
+                }
                 // Said once per song start, not as a dialog: the song is
                 // playing, the user just needs to know it will stop early and
                 // why. When the entitlement account had to be bypassed, that
@@ -2600,7 +2482,10 @@ final class AudioPlayerService {
     }
 
     private func teardownCurrentBackend(keepingSystemQueue: Bool = false) {
-        cancelPreciseSwap()
+        cancelFallbackCache()
+        stopFLACTickTimer()
+        flacEngine?.stop()
+        flacEngine = nil
         bufferWatchdog?.cancel()
         bufferWatchdog = nil
         isBuffering = false
@@ -3109,6 +2994,11 @@ final class AudioPlayerService {
             systemPlayer.currentPlaybackTime = 0
             systemPlayer.play()
             isPlaying = true
+            syncPlaybackAnchor()
+        case .flacStream:
+            flacEngine?.seek(to: 0, autoplay: true)
+            isPlaying = true
+            currentTime = 0
             syncPlaybackAnchor()
         case .none:
             playCurrent(startAt: 0, autoplay: true)
