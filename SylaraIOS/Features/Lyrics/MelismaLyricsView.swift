@@ -121,6 +121,20 @@ struct MelismaLyricsPlayer: View {
         config.motion.dynamicSpringDuration = false
         config.behavior.interaction.showsTapHighlight = false
         config.behavior.interaction.showsHoverBackground = false
+
+        // 高亮稳健性：默认 dark 调色板只靠同一白色的 0.36 → 1.0 透明度差区分
+        // 「已唱 / 未唱」，且 LyricsPlayer 默认对整个视图套 SwiftUI
+        // .blendMode(.plusLighter)。iOS 真机双图层 Plus Lighter 合成行为在
+        // 不同系统/设备上可能不一致，系统「增强对比度」也会把低透明度字提亮，
+        // 结果就是某个设备上看不出扫亮。这里改成：
+        // 1) 关闭 SwiftUI plusLighter，走普通 alpha 合成（深色面板上观感一致）；
+        // 2) 锁死深色墨色，不随 traitCollection 判定浮动；
+        // 3) 已唱暖白 / 未唱冷灰白，颜色与透明度双重区分。
+        config.appearance.compositing.surfaceBlendMode = .normal
+        var palette = MelismaKit.LyricsPalette.dark
+        palette.mainActive = MelismaKit.LyricsColor(1, 0.98, 0.92, alpha: 1)
+        palette.mainInactive = MelismaKit.LyricsColor(0.78, 0.80, 0.86, alpha: 0.32)
+        config.appearance.palette = palette
         return config
     }
 
