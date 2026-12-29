@@ -34,6 +34,8 @@ final class FLACRemoteSource: @unchecked Sendable {
     private(set) var seekPoints: [SeekPoint] = []
     private(set) var isOpen = false
     private(set) var fileSize: Int64 = 0
+    /// 最近一次请求的诊断信息（状态码/内容类型/字节量），open 失败时打进日志。
+    private(set) var lastDiagnostics = ""
 
     private let lock = NSLock()
     private var windowData: Data = Data()
@@ -56,6 +58,11 @@ final class FLACRemoteSource: @unchecked Sendable {
                 throw FLACEngineError.network("头部拉取失败（\(head?.count ?? 0) bytes）")
             }
             guard head.starts(with: [0x66, 0x6C, 0x61, 0x63]) else { // "fLaC"
+                let preview = head.prefix(16).map { String(format: "%02X", $0) }.joined(separator: " ")
+                AppLog.log(
+                    "FLAC head mismatch: bytes=\(head.count) preview=\(preview) "
+                        + "diag=\(lastDiagnostics) url=\(url.absoluteString)"
+                )
                 throw FLACEngineError.notFLAC
             }
             if let info = try parseMetadata(head) {
@@ -200,22 +207,34 @@ final class FLACRemoteSource: @unchecked Sendable {
         var request = URLRequest(url: url)
         let end = offset &+ UInt64(length) &- 1
         request.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
+        request.timeoutInterval = 15
         let semaphore = DispatchSemaphore(value: 0)
         var payload: Data?
+        var status = -1
+        var contentType = "-"
+        var total = Int64(0)
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             defer { semaphore.signal() }
+            if let response = response as? HTTPURLResponse {
+                status = response.statusCode
+                contentType = response.value(forHTTPHeaderField: "Content-Type") ?? "-"
+            }
+            if let self {
+                self.lastDiagnostics = "status=\(status) type=\(contentType) bytes=\(data?.count ?? -1) err=\(error?.localizedDescription ?? "none")"
+            }
             guard error == nil else { return }
-            guard let response = response as? HTTPURLResponse else { return }
-            guard (200..<300).contains(response.statusCode) else { return }
+            guard (200..<300).contains(status) else { return }
             payload = data
-            if let self,
-               let contentRange = response.allHeaderFields["Content-Range"] as? String,
+            if let contentRange = response?.allHeaderFields["Content-Range"] as? String,
                let totalToken = contentRange.split(separator: "/").last,
                let parsed = Int64(totalToken) {
-                self.fileSize = parsed
+                total = parsed
             }
         }.resume()
         semaphore.wait()
+        if total > 0, fileSize == 0 {
+            fileSize = total
+        }
         return payload
     }
 }
