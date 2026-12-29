@@ -53,9 +53,23 @@ final class FLACStreamEngine {
     // 解码与数据源（engineQueue）。
     private let engineQueue = DispatchQueue(label: "sylara.flac.engine", qos: .userInitiated)
     private let source: FLACRemoteSource
-    private var decoder: OpaquePointer?
+    // FLAC__StreamDecoder 经 typedef struct 导入为 Swift 结构体类型（不是
+    // OpaquePointer），以指针传递。
+    private var decoder: UnsafeMutablePointer<FLAC__StreamDecoder>?
     private var aheadSemaphore = DispatchSemaphore(value: 0)
     private var decodeLoopRunning = false
+
+    /// libFLAC 状态常量：C enum 的 Swift case 名被去前缀/转义不可靠，
+    /// 统一按 libFLAC format.h 中的枚举值用 rawValue 构造。
+    private enum FLACConstant {
+        static let readContinue = FLAC__StreamDecoderReadStatus(rawValue: 0)
+        static let readEndOfStream = FLAC__StreamDecoderReadStatus(rawValue: 1)
+        static let readAborted = FLAC__StreamDecoderReadStatus(rawValue: 2)
+        static let writeContinue = FLAC__StreamDecoderWriteStatus(rawValue: 0)
+        static let writeAbort = FLAC__StreamDecoderWriteStatus(rawValue: 1)
+        static let initOK = FLAC__StreamDecoderInitStatus(rawValue: 0)
+        static let stateEndOfStream = FLAC__StreamDecoderState(rawValue: 4)
+    }
 
     // 引擎状态。cursor/baseSample/discardCount 由 engineQueue 读写；
     // MainActor 只在 seek 发起时改 generation，读取 baseSample 时加锁。
@@ -139,15 +153,15 @@ final class FLACStreamEngine {
                     decoder,
                     { _, buffer, bytes, client in
                         guard let engine = Self.engine(from: client) else {
-                            bytes.pointee = 0
-                            return FLAC__STREAM_DECODER_READ_STATUS_ABORTED
+                            bytes?.pointee = 0
+                            return FLACConstant.readAborted
                         }
                         return engine.readCallback(into: buffer, requested: bytes)
                     },
                     nil, nil, nil, nil, // 非 seekable stream：seek 由引擎自己管理游标
                     { _, frame, buffers, client in
                         guard let engine = Self.engine(from: client) else {
-                            return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT
+                            return FLACConstant.writeAbort
                         }
                         return engine.writeCallback(frame: frame, buffers: buffers)
                     },
@@ -158,7 +172,7 @@ final class FLACStreamEngine {
                     },
                     Unmanaged.passUnretained(self).toOpaque()
                 )
-                guard status == FLAC__STREAM_DECODER_INIT_STATUS_OK else {
+                guard status == FLACConstant.initOK else {
                     FLAC__stream_decoder_delete(decoder)
                     throw FLACEngineError.decode("init_stream 失败：\(status.rawValue)")
                 }
@@ -318,7 +332,8 @@ final class FLACStreamEngine {
     private func readPositionSeconds() -> TimeInterval {
         guard isPrepared, sampleRate > 0 else { return lastKnownSeconds }
         if isPlaying, engineStarted, audioEngine.isRunning,
-           let time = playerNode.playerTime(forNodeTime: playerNode.lastRenderTime),
+           let nodeTime = playerNode.lastRenderTime,
+           let time = playerNode.playerTime(forNodeTime: nodeTime),
            time.sampleTime >= 0 {
             stateLock.lock()
             let base = baseSample
@@ -375,7 +390,7 @@ final class FLACStreamEngine {
                     stateLock.unlock()
                     continue
                 }
-                if state == FLAC__STREAM_DECODER_END_OF_STREAM {
+                if state == FLACConstant.stateEndOfStream {
                     stateLock.lock()
                     decodeFinished = true
                     stateLock.unlock()
@@ -404,12 +419,12 @@ final class FLACStreamEngine {
         requested: UnsafeMutablePointer<Int>?
     ) -> FLAC__StreamDecoderReadStatus {
         guard let buffer, let requested else {
-            return FLAC__STREAM_DECODER_READ_STATUS_ABORTED
+            return FLACConstant.readAborted
         }
         let want = min(requested.pointee, 65_536)
         guard want > 0 else {
             requested.pointee = 0
-            return FLAC__STREAM_DECODER_READ_STATUS_CONTINUE
+            return FLACConstant.readContinue
         }
         do {
             stateLock.lock()
@@ -427,8 +442,8 @@ final class FLACStreamEngine {
             }
             requested.pointee = data.count
             return data.isEmpty
-                ? FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM
-                : FLAC__STREAM_DECODER_READ_STATUS_CONTINUE
+                ? FLACConstant.readEndOfStream
+                : FLACConstant.readContinue
         } catch {
             stateLock.lock()
             decodeFailed = true
@@ -438,7 +453,7 @@ final class FLACStreamEngine {
             DispatchQueue.main.async { [weak self] in
                 self?.onError?(message)
             }
-            return FLAC__STREAM_DECODER_READ_STATUS_ABORTED
+            return FLACConstant.readAborted
         }
     }
 
@@ -448,15 +463,15 @@ final class FLACStreamEngine {
         buffers: UnsafePointer<UnsafePointer<FLAC__int32>?>?
     ) -> FLAC__StreamDecoderWriteStatus {
         guard let frame, let buffers else {
-            return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT
+            return FLACConstant.writeAbort
         }
         let header = frame.pointee.header
         let blocksize = Int(header.blocksize)
         let frameChannels = Int(header.channels)
         guard blocksize > 0, frameChannels > 0 else {
-            return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE
+            return FLACConstant.writeContinue
         }
-        let scale = Float(Int64(1) << Int(max(1, Int(header.bitDepth)) - 1))
+        let scale = Float(Int64(1) << Int(max(1, Int(header.bits_per_sample)) - 1))
         let chunkFrames = Int(Double(sampleRate) * Self.chunkSeconds)
         var staging: [[Float32]] = []
         var index = 0
@@ -465,7 +480,7 @@ final class FLACStreamEngine {
             let discard = discardSamples
             let finished = decodeFinished || decodeFailed
             stateLock.unlock()
-            if finished { return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE }
+            if finished { return FLACConstant.writeContinue }
             if discard > 0 {
                 // seek 差值样本：只解码丢弃，不出声（解码远快于实时）。
                 let take = min(Int(discard), blocksize - index)
@@ -498,7 +513,7 @@ final class FLACStreamEngine {
         if let first = staging.first, first.count > 0 {
             emitChunk(staging, frames: first.count)
         }
-        return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE
+        return FLACConstant.writeContinue
     }
 
     /// 把一块 PCM 交给 MainActor 调度播放；未消费块满则阻塞直到消费一块。
@@ -635,7 +650,7 @@ final class FLACStreamEngine {
             }
         }
         routeChangeObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioEngineConfigurationChange.notification,
+            forName: AVAudioEngine.configurationChangeNotification,
             object: audioEngine,
             queue: .main
         ) { [weak self] _ in
