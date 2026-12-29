@@ -56,6 +56,11 @@ final class FLACStreamEngine {
     // FLAC__StreamDecoder 经 typedef struct 导入为 Swift 结构体类型（不是
     // OpaquePointer），以指针传递。
     private var decoder: UnsafeMutablePointer<FLAC__StreamDecoder>?
+    /// 传给 libFLAC 回调的 clientData：`Unmanaged.passRetained(self)` 的指针。
+    /// 它持有引擎的强引用直到 decoder 被销毁——保证解码循环与 C 回调执行期间
+    /// 引擎绝不先于 decoder 释放（passUnretained 会在切歌/回退时产生
+    /// use-after-free 崩溃）。销毁时必须配对 release，指针本身用 stateLock 保护。
+    private var clientOpaque: UnsafeMutableRawPointer?
     private var aheadSemaphore = DispatchSemaphore(value: 0)
     private var decodeLoopRunning = false
 
@@ -109,12 +114,23 @@ final class FLACStreamEngine {
 
     deinit {
         // 解码循环 [weak self] 会随释放退出；decoder 与观察者就地收尾。
+        // deinit 时 clientOpaque 若仍在（prepare 成功但未走 stop），同样要
+        // 配对 release——decoder 的销毁块里引擎必须活到 delete 完成。
+        stateLock.lock()
+        let opaqueToRelease = clientOpaque
+        clientOpaque = nil
+        stateLock.unlock()
         if let decoder {
             let decoderToFree = decoder
-            engineQueue.async {
+            engineQueue.async { [weak self] in
                 FLAC__stream_decoder_finish(decoderToFree)
                 FLAC__stream_decoder_delete(decoderToFree)
+                if let opaqueToRelease {
+                    Unmanaged<FLACStreamEngine>.fromOpaque(opaqueToRelease).release()
+                }
             }
+        } else if let opaqueToRelease {
+            Unmanaged<FLACStreamEngine>.fromOpaque(opaqueToRelease).release()
         }
         if let interruptionObserver {
             NotificationCenter.default.removeObserver(interruptionObserver)
@@ -149,6 +165,11 @@ final class FLACStreamEngine {
                 guard let decoder else {
                     throw FLACEngineError.decode("decoder 分配失败")
                 }
+                // passRetained 持有引擎直到 decoder 销毁（见 clientOpaque 注释）。
+                let clientOpaque = Unmanaged.passRetained(self).toOpaque()
+                stateLock.lock()
+                self.clientOpaque = clientOpaque
+                stateLock.unlock()
                 let status = FLAC__stream_decoder_init_stream(
                     decoder,
                     { _, buffer, bytes, client in
@@ -170,10 +191,12 @@ final class FLACStreamEngine {
                         guard let engine = FLACStreamEngine.engine(from: client) else { return }
                         engine.reportDecoderError(status)
                     },
-                    Unmanaged.passUnretained(self).toOpaque()
+                    clientOpaque
                 )
                 guard status == FLACConstant.initOK else {
                     FLAC__stream_decoder_delete(decoder)
+                    Unmanaged<FLACStreamEngine>.fromOpaque(clientOpaque).release()
+                    self.clientOpaque = nil
                     throw FLACEngineError.decode("init_stream 失败：\(status.rawValue)")
                 }
                 self.decoder = decoder
@@ -260,10 +283,18 @@ final class FLACStreamEngine {
         self.decoder = nil
         stateLock.unlock()
         aheadSemaphore.signal()
+        stateLock.lock()
+        let opaque = clientOpaque
+        clientOpaque = nil
+        stateLock.unlock()
         if let decoder {
             engineQueue.async { [weak self] in
                 FLAC__stream_decoder_finish(decoder)
                 FLAC__stream_decoder_delete(decoder)
+                // 配对释放 passRetained：decoder 已销毁，回调不可能再进来。
+                if let opaque {
+                    Unmanaged<FLACStreamEngine>.fromOpaque(opaque).release()
+                }
                 self?.decodeLoopRunning = false
             }
         }

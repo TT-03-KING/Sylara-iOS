@@ -57,11 +57,14 @@ final class FLACRemoteSource: @unchecked Sendable {
             guard let head, head.count >= 4 else {
                 throw FLACEngineError.network("头部拉取失败（\(head?.count ?? 0) bytes）")
             }
-            guard head.starts(with: [0x66, 0x6C, 0x61, 0x63]) else { // "fLaC"
+            // 显式取前 4 字节构造数组比较，不用 starts(with:)：排除 Data 切片
+            // startIndex 等集合语义带来的任何歧义；诊断里带上 startIndex。
+            let magic = [UInt8](head.prefix(4))
+            guard magic == [0x66, 0x6C, 0x61, 0x63] else { // "fLaC"
                 let preview = head.prefix(16).map { String(format: "%02X", $0) }.joined(separator: " ")
                 AppLog.log(
-                    "FLAC head mismatch: bytes=\(head.count) preview=\(preview) "
-                        + "diag=\(lastDiagnostics) url=\(url.absoluteString)"
+                    "FLAC head mismatch: bytes=\(head.count) startIndex=\(head.startIndex) "
+                        + "preview=\(preview) diag=\(lastDiagnostics) url=\(url.absoluteString)"
                 )
                 throw FLACEngineError.notFLAC
             }
