@@ -24,19 +24,6 @@ targets:
     platform: iOS
     sources:
       - path: SylaraIOS
-      # libFLAC 1.5.0 的 C 源码直接编进 App target（不建 library.static
-      # 目标）：XcodeGen 的静态库依赖曾生成孤立 `-l` 吃掉 -o 导致真机
-      # 链接失败。只编 .c，头文件走 HEADER_SEARCH_PATHS，Swift 侧走
-      # Vendor/libFLAC/module.modulemap（import FLACCore）。
-      - path: Vendor/libFLAC/src/libFLAC
-        excludes:
-          - "include"
-          - "deduplication"
-          - "*.am"
-          - "*.in"
-          - "*.m4"
-          - "*.rc"
-          - "CMakeLists.txt"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sylara.ios
@@ -50,13 +37,6 @@ targets:
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: SylaraIOS/Support/SylaraIOS.entitlements
         ENABLE_PREVIEWS: YES
-        # libFLAC 通过显式 modulemap 以 `import FLACCore` 引入；配置宏集中在
-        # Vendor/libFLAC/config.h（-DHAVE_CONFIG_H 引入），不经 OTHER_CFLAGS
-        # 传字符串宏（引号会被构建链吃掉）。
-        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Vendor/libFLAC"
-        HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/libFLAC $(SRCROOT)/Vendor/libFLAC/include $(SRCROOT)/Vendor/libFLAC/src/libFLAC/include"
-        OTHER_CFLAGS: "$(inherited) -DHAVE_CONFIG_H -DFLAC__NO_ASM -DNDEBUG=1"
-        GCC_C_LANGUAGE_STANDARD: c11
         # 链接参数不写任何手动 flag，全部交给 SwiftPM/xcodebuild 自动链接：
         # 本地包产品未声明 type: .dynamic 时按静态库处理，xcodebuild 会自动
         # 把目标文件接进链接并自带 -F PackageFrameworks，手动 -framework
@@ -68,8 +48,8 @@ targets:
       - package: melismakit
         product: MelismaKit
       - target: SylaraWidgets
-  # libFLAC 1.5.0（BSD-style，Xiph.Org）的 C 源码直接编入 SylaraIOS 目标，
-  # 不设独立静态库 target（避开 XcodeGen 孤立 -l 链接坑）。
+  # 在线 FLAC 走 1GB 本地缓存 + 本地 precise AVPlayer，自研 libFLAC 引擎已移除；
+  # Vendor/libFLAC 目录保留，需要时可按 Git 历史恢复。
   SylaraWidgets:
     type: app-extension
     platform: iOS
