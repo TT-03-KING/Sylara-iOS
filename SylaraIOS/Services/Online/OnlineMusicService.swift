@@ -59,6 +59,8 @@ final class OnlineMusicService {
     /// overwrite the results of the query that replaced it.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var lyricsCache: [String: OnlineLyricsPayload] = [:]
+    @ObservationIgnored private var commentsCache: [String: OnlineCommentsPage] = [:]
+    @ObservationIgnored private var commentPrefetchTask: Task<Void, Never>?
     @ObservationIgnored private var lyricsMisses: Set<String> = []
     @ObservationIgnored private var artworkCache: [String: Data] = [:]
     /// 个人主页的统计数字（等级/听歌/关注/粉丝）。这些数字 rarely change in a
@@ -767,12 +769,37 @@ final class OnlineMusicService {
         beforeTime: Double = 0
     ) async throws -> OnlineCommentsPage {
         guard let contentAPI else { throw OnlineMusicError.notConfigured }
-        return try await contentAPI.comments(
+        // 第一页按曲目+排序缓存：切回来或预取命中时点开评论页直接秒出
+        let cacheKey = "\(trackID)|\(sort.rawValue)"
+        if offset == 0, beforeTime == 0, let cached = commentsCache[cacheKey] {
+            return cached
+        }
+        let page = try await contentAPI.comments(
             trackID: trackID,
             sort: sort,
             offset: offset,
             beforeTime: beforeTime
         )
+        if offset == 0, beforeTime == 0 {
+            // 只留最近 100 首歌的首页评论，避免长时间使用累积内存
+            if commentsCache.count >= 100, let oldest = commentsCache.keys.first {
+                commentsCache.removeValue(forKey: oldest)
+            }
+            commentsCache[cacheKey] = page
+        }
+        return page
+    }
+
+    /// 切歌 2 秒后后台预取第一页热评；已切走或本地无对应在线曲目则静默放弃。
+    func prefetchComments(for song: Song) {
+        commentPrefetchTask?.cancel()
+        guard externalID(matching: song) != nil else { return }
+        commentPrefetchTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard let trackID = self.externalID(matching: song) else { return }
+            _ = try? await self.comments(trackID: trackID, sort: .hot)
+        }
     }
 
     func likeComment(_ like: Bool, trackID: String, commentID: Int) async throws {

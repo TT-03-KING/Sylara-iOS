@@ -1517,6 +1517,7 @@ final class AudioPlayerService {
         ensureLyricsLoaded(for: song)
         prepareAutoMixPlan(for: song)
         prepareMotionCover(for: song)
+        onlineService.prefetchComments(for: song)
     }
 
     /// 预取动态封面并刷新锁屏 payload。

@@ -942,15 +942,16 @@ extension NeteaseMusicProvider {
         return String(cookie[range.upperBound...].prefix { $0 != ";" })
     }
 
-    /// Base for eapi requests: the `interface.` host for the public service,
-    /// the configured base otherwise.
+    /// Base for eapi requests: use the configured API host directly.
+    ///
+    /// Previously this forced `music.163.com` onto `interface.music.163.com`,
+    /// which on some lines resolves to a slow edge node (5~146s per request)
+    /// while `music.163.com` serves `/eapi/` in ~0.1~0.5s. The desktop build
+    /// hit the same issue and switched all eapi calls to `music.163.com`.
+    /// Users can still opt into the interface host via the API base URL setting.
     private var eapiHost: String {
-        let host = baseURL.host ?? "music.163.com"
-        if host == "music.163.com" { return "https://interface.music.163.com" }
-        if host.hasPrefix("interface.") { return "\(baseURL.scheme ?? "https")://\(host)" }
-        return baseURL.absoluteString.hasSuffix("/")
-            ? String(baseURL.absoluteString.dropLast())
-            : baseURL.absoluteString
+        let raw = baseURL.absoluteString
+        return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
     }
 
     /**
